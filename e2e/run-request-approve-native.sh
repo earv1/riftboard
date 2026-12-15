@@ -95,9 +95,15 @@ else echo "FAIL: the approved joiner never read the founder's content"; fail=1; 
 grep -q 'approving request from "e2e joiner"' "$WORK/founder.log" \
   && echo "OK: founder logged approving the named request" \
   || { echo "FAIL: founder log missing the approving-request line"; fail=1; }
-grep -q "read key acquired" "$WORK/joiner.log" \
-  && echo "OK: joiner logged acquiring the read key" \
-  || { echo "FAIL: joiner log missing the read-key-acquired line"; fail=1; }
+# riftpipe logs "read key acquired" after it writes the content the key unlocks, so secret.txt can land
+# before the line does: poll for it.
+ok=0
+for _ in $(seq 1 20); do
+  grep -q "read key acquired" "$WORK/joiner.log" && { ok=1; break; }
+  sleep 0.25
+done
+if [ "$ok" = 1 ]; then echo "OK: joiner logged acquiring the read key"
+else echo "FAIL: joiner log missing the read-key-acquired line"; fail=1; fi
 
 echo "from the joiner" > "$JOINER/reply.txt"
 ok=0
