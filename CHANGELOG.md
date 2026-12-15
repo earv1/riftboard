@@ -5,7 +5,7 @@ All notable changes to riftboard are recorded here. The format follows
 
 ## [Unreleased]
 
-## [0.1.0] - YYYY-MM-DD
+## [0.1.0] - 2026-12-15
 
 First release as its own project.
 
