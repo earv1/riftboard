@@ -9,7 +9,7 @@ description = "The kanban app's wasm bundle: a thin passthrough that links riftp
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-riftpipe-web = { git = "https://github.com/earv1/riftpipe", tag = "v0.1.0" }
+riftpipe-web = { git = "https://github.com/earv1/riftpipe", tag = "v0.1.1" }
 
 # Standalone wasm crate, outside the root native workspace (riftpipe's web/ is a git dependency: docs/riftpipe.md).
 [workspace]
