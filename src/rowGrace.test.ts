@@ -9,7 +9,7 @@ Deno.test("trackRowMissing — a new row-missing card starts its grace; a tracke
   // "a"'s row arrived; when it goes missing again its grace starts over.
   const third = trackRowMissing(second, ["b"], 4_000, false);
   assert.deepEqual([...third], [["b", 3_000]]);
-  assert.deepEqual([...trackRowMissing(third, ["a", "b"], 9_000, false)], [["b", 3_000], ["a", 9_000]]);
+  assert.deepEqual([...trackRowMissing(third, ["a", "b"], 9_000, false)], [["a", 9_000], ["b", 3_000]]);
 });
 
 Deno.test("trackRowMissing — immediate (a board's first paint, no peer connected): new cards show at once, tracked ones keep their time", () => {
