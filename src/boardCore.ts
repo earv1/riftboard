@@ -136,6 +136,26 @@ export function createBoard(deps: BoardDeps) {
     new Table(deps.fsOf(project), { ...TICKETS, dir: "tickets" });
   const tp = (id: string, rel?: string) => (rel ? `tickets/${id}/${rel}` : `tickets/${id}`);
 
+  /** The last queued edit of each card (`<project>/<id>`), settled either way. */
+  const cardEditQueues = new Map<string, Promise<void>>();
+  /** `edit`, run only after every earlier edit of the same card has settled. `patchCard`, `editCard`
+   *  and `setTags` each read `tickets/<id>/row.toml` and then write it: two of them interleaved on one
+   *  card would each write back the fields it read before the other's write, undoing that edit. */
+  function oneEditPerCard<A extends unknown[], T>(
+    edit: (project: string, id: string, ...rest: A) => Promise<T>,
+  ): (project: string, id: string, ...rest: A) => Promise<T> {
+    return (project, id, ...rest) => {
+      const key = `${project}/${id}`;
+      const run = (cardEditQueues.get(key) ?? Promise.resolve()).then(() => edit(project, id, ...rest));
+      const settled = run.then(() => {}, () => {});
+      cardEditQueues.set(key, settled);
+      settled.then(() => {
+        if (cardEditQueues.get(key) === settled) cardEditQueues.delete(key);
+      });
+      return run;
+    };
+  }
+
   /** `project`'s archive table (`archive/<id>/row.toml`): the tickets spec, another dir. */
   const archiveOf = (project: string): Table =>
     new Table(deps.fsOf(project), { ...TICKETS, dir: ARCHIVE_DIR });
@@ -371,11 +391,11 @@ export function createBoard(deps: BoardDeps) {
   // On an archived card (an open drawer, a peer's late edit) this writes tickets/<id>/: a late edit the archived card reads through (decision: maintainer/plans/plan-archive.md rule 5).
   // A title or description edit needs tickets/<id>/card.md: without it (the card was archived or
   // deleted under an open pop-up) it would write a card.md holding only that field, so it throws.
-  async function patchCard(
+  const patchCard = oneEditPerCard(async (
     project: string,
     id: string,
     patch: Partial<Pick<Card, "title" | "column" | "position">> & { description?: string },
-  ): Promise<Card> {
+  ): Promise<Card> => {
     const bfs = deps.fsOf(project);
     const touchedText = patch.title !== undefined || patch.description !== undefined;
     const oldCardMd = await bfs.read(tp(id, "card.md"));
@@ -414,7 +434,7 @@ export function createBoard(deps: BoardDeps) {
       settlerOf(project).queue(id, "description", oldDescription, description);
     }
     return card;
-  }
+  });
 
   /** Move card `id` to the bottom of `column` (must be one of its board's columns). Moving into
    *  the Done column marks it done, out of it open. */
@@ -435,7 +455,7 @@ export function createBoard(deps: BoardDeps) {
    *  A new column puts the card at its bottom. Throws on an absent card, an unknown column, a bad
    *  tag or a bad assignee, with nothing written. Logs what changed, like `patchCard` and `setTags`
    *  (an assignee change as card.assign, `assignee` null when unassigned). */
-  const editCard = async (project: string, id: string, edit: CardEdit): Promise<Card> => {
+  const editCard = oneEditPerCard(async (project: string, id: string, edit: CardEdit): Promise<Card> => {
     const b = await getBoard(project);
     if (edit.column !== undefined && !b.columns.includes(edit.column)) {
       throw new Error(`no column “${edit.column}” (columns: ${b.columns.join(", ")})`);
@@ -485,11 +505,11 @@ export function createBoard(deps: BoardDeps) {
       description: newDescription,
       subtasks: subtaskProgress(newDescription),
     };
-  };
+  });
 
   /** Add / remove tags on card `id` (one row patch: add = field set, remove = field deleted) and
    *  log ONE card.tag event of what actually changed. Throws if the card is absent. */
-  const setTags = async (project: string, id: string, add: string[], remove: string[]): Promise<Card> => {
+  const setTags = oneEditPerCard(async (project: string, id: string, add: string[], remove: string[]): Promise<Card> => {
     await migrateLegacyMeta(project, id);
     const { columns } = parseBoardMd(await boardText(project));
     const card = await readLiveCard(project, id, columns);
@@ -500,7 +520,7 @@ export function createBoard(deps: BoardDeps) {
       await deps.logEvent("card.tag", { id, added, removed }, project);
     }
     return { ...card, tags: [...card.tags.filter((t) => !removed.includes(t)), ...added].sort() };
-  };
+  });
 
   async function addComment(project: string, id: string, text: string, author?: string): Promise<Comment> {
     const clean = text.trim();
