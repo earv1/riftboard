@@ -89,8 +89,8 @@ export async function askAccess({ mode, joinerReload }) {
       await row.waitFor({ timeout: 45000 });
       const text = await row.innerText();
       if (!text.includes(safety)) throw new Error(`inbox row ${JSON.stringify(text)} lacks B's safety code ${safety}`);
-      const pending = JSON.parse(await a.evaluate(() => globalThis.riftpipe.pendingRequests()));
-      if (pending.length !== 1) throw new Error(`one inbox entry per device, got ${JSON.stringify(pending)}`);
+      const rows = await a.locator(".req").allInnerTexts();
+      if (rows.length !== 1) throw new Error(`one inbox entry per device, got ${JSON.stringify(rows)}`);
     });
 
     await step("5 A approves; B reads A's card and B's edit reaches A", async () => {
