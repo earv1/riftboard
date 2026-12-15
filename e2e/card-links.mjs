@@ -10,11 +10,15 @@ const PORT = process.env.PORT || "8167";
 const base = `http://127.0.0.1:${PORT}/`;
 const TIMEOUT = 20000;
 
+// A failed step names the lines it threw at, innermost first (a helper's line, then its caller's):
+// Playwright's message is the same for every wait of a kind.
 const step = async (name, fn) => {
   try {
     await fn();
   } catch (err) {
-    throw new Error(`FAIL ${name}: ${redactCardLinkError(err)}`);
+    const lines = [...String(err instanceof Error ? err.stack : "").matchAll(/card-links\.mjs:(\d+)/g)].map((m) => m[1]);
+    const at = lines.length ? ` (card-links.mjs:${lines.join(" ← ")})` : "";
+    throw new Error(`FAIL ${name}${at}: ${redactCardLinkError(err)}`);
   }
 };
 
@@ -626,7 +630,7 @@ try {
         } catch (error) {
           diagnostic = error.message;
         }
-        if (diagnostic !== "FAIL synthetic clipboard failure: clipboard held <redacted>") {
+        if (!/^FAIL synthetic clipboard failure \(card-links\.mjs:[\d ←]+\): clipboard held <redacted>$/.test(diagnostic ?? "")) {
           throw new Error("the synthetic clipboard failure did not produce a redacted diagnostic");
         }
 

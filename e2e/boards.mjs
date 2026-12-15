@@ -44,6 +44,19 @@ export const BOARD = "my-board";
 /** A path inside the live board's OPFS tree: the board is the tree root, so no slug prefix. */
 export const boardPath = (...parts) => parts.join("/");
 
+/** Wait until the live board's file `path` (`riftpipe.readFile`) exists and `ok(text)` holds; resolves to that
+ *  text. It polls from Node because `page.waitForFunction` can't wait on a read: it takes the promise an async
+ *  predicate returns as truthy and returns at once. Throws `what` and the last text read on timeout. */
+export async function waitForFile(page, path, ok, what, { timeout = 8000 } = {}) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    const text = await page.evaluate((p) => window.riftpipe.readFile(p), path);
+    if (text !== null && ok(text)) return text;
+    if (Date.now() > end) throw new Error(`${what}: ${path} = ${JSON.stringify(text)} after ${timeout} ms`);
+    await page.waitForTimeout(50);
+  }
+}
+
 /** Wait until `page` shows a board's columns. On a browser with no board yet (the first-board
  *  form, `.first-board`), submit it with its default name "My Board" first. A page opened on a
  *  board link joins that board and never shows the form. */

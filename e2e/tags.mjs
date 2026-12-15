@@ -1,6 +1,6 @@
 // Tags e2e: chips on cards, drawer add/remove + Mark groomed, tag filter in both the board
 // view and the All view.
-import { launchBrowser, openBoard } from "./boards.mjs";
+import { launchBrowser, openBoard, waitForFile } from "./boards.mjs";
 const PORT = process.env.PORT || "8178";
 const base = `http://127.0.0.1:${PORT}/`;
 const fail = (m) => { console.error("FAIL:", m); process.exitCode = 1; throw new Error(m); };
@@ -50,15 +50,13 @@ try {
   console.log("✓ tag persisted as tag-bug = true in row.toml");
 
   await p.locator(".drawer .tag-chip .tag-remove").click();
-  await p.waitForFunction(
-    async (id) => !((await window.riftpipe.readFile(`tickets/${id}/row.toml`)) ?? "").includes("tag-bug"),
-    id,
-    { timeout: 8000 },
-  );
+  await waitForFile(p, `tickets/${id}/row.toml`, (row) => !row.includes("tag-bug"), "tag-remove kept tag-bug");
   console.log("✓ tag-remove clears tag-bug");
   await p.locator(".drawer .tag-input").fill("bug");
   await p.locator(".drawer .tag-input").press("Enter");
+  // The drawer can still show #bug from before the remove: wait for the file too.
   await p.waitForFunction(() => [...document.querySelectorAll(".drawer .tag-chip")].some((e) => e.textContent?.includes("#bug")), null, { timeout: 8000 });
+  await waitForFile(p, `tickets/${id}/row.toml`, (row) => row.includes("tag-bug = true"), "tag-input did not add tag-bug back");
   await p.locator(".drawer-close").click();
   await p.waitForSelector(".drawer", { state: "detached", timeout: 8000 });
 
@@ -93,12 +91,8 @@ try {
   await p.locator(".card .title-link", { hasText: "agent card" }).click();
   await p.waitForSelector(".drawer .detail-title", { timeout: 8000 });
   await p.locator(".drawer .groom-btn").click();
-  await p.waitForFunction(
-    async () => !((await window.riftpipe.readFile("tickets/tk_agent001/row.toml")) ?? "").includes("tag-ungroomed"),
-    null,
-    { timeout: 8000 },
-  );
-  if (!(await fsRead("tickets/tk_agent001/row.toml"))?.includes('column = "Todo"')) fail("grooming must not move the card");
+  const groomed = await waitForFile(p, "tickets/tk_agent001/row.toml", (row) => !row.includes("tag-ungroomed"), "Mark groomed kept tag-ungroomed");
+  if (!groomed.includes('column = "Todo"')) fail(`grooming must not move the card: row.toml = ${JSON.stringify(groomed)}`);
   await p.locator(".drawer-close").click();
   await p.waitForSelector(".drawer", { state: "detached", timeout: 8000 });
   console.log("✓ Mark groomed clears #ungroomed without moving the card");
