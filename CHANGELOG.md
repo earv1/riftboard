@@ -5,6 +5,8 @@ All notable changes to riftboard are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-15
+
 - The CLI binary is under a third of its size (macOS arm64: 243 MB → 68 MB): it no longer embeds the web
   app's npm toolchain (vite and the rest of deno.lock), only the CLI's own code and markdown-it.
 
