@@ -10,3 +10,4 @@ board-live/
 dist-cli/
 /target/
 /wasm/.cargo/
+/e2e/.npm-cache/
