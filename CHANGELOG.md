@@ -24,6 +24,8 @@ All notable changes to riftboard are recorded here. The format follows
   Activity log), to write a whole row again; nothing rewrites a row by itself. `riftboard list` shows these
   cards as `[Unknown · <why>]` (`--column Unknown` lists just them), `show` prints the problem, and
   `riftboard edit --column` or `move` repairs one. Such a card used to sit in the first column looking healthy.
+  A card with no row.toml waits 5 s before it shows there, so a peer's new card whose row.toml is still syncing
+  doesn't flash in Unknown (at once on a board's first paint with no peer connected).
 
 ### Changed
 - One access request: "Ask to edit", on Restricted and Viewer boards alike ("Ask to join" is gone). The owner

@@ -203,7 +203,10 @@ shows in an **Unknown** column, first on the board and styled as a warning, that
 does. Each card there says why: `row.toml missing` (card.md with no row.toml or legacy meta.toml),
 `row.toml unreadable` (lines that aren't `key = value`, and no column read), `column missing` (a row
 without `column`, as an overlapping edit once wrote: tk_f18c1d98), or `column “X” doesn't exist` (another
-device put it there before a rename or remove reached it). Such a card reads as open. Nothing rewrites its
+device put it there before a rename or remove reached it). Such a card reads as open. A card with no row.toml
+waits 5 s off the board first (`src/rowGrace.ts`): a peer's new card can sync its card.md before its row.toml,
+and should land in its column, not flash in Unknown. It shows at once on a board's first paint with no peer
+connected (no sync can bring its row); every other problem shows at once. Nothing rewrites its
 row by itself (a peer may still be mid-sync): a drag to a column, "Restore to <column>" (the column the
 Activity log last gave it, `src/history.ts` `lastKnownRow`, with the assignee the log knows when the row has
 none), or `riftboard edit --column` / `riftboard move` writes a whole row (`column`, `position`, `done`;

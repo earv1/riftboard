@@ -55,7 +55,8 @@ try {
       for (const [title, text] of Object.entries(broken)) await window.riftpipe.writeFile(`tickets/${ids[title]}/row.toml`, text);
       await window.riftpipe.deleteFile(`tickets/${ids[deleted]}/row.toml`);
     }, { broken: BROKEN, deleted: DELETED });
-    await p.waitForTimeout(3000);
+    // Past the row-missing card's grace (rowGrace.ts ROW_MISSING_GRACE_MS).
+    await p.waitForTimeout(6500);
     await p.mouse.move(0, 0);
     await p.screenshot({ path: `${OUT}/board-${vp.name}.png` });
     console.log(`${OUT}/board-${vp.name}.png`);
