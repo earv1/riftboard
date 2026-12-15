@@ -59,7 +59,7 @@ Stages, in order, each printed with its own elapsed time:
 1. **Clean-tree check.** A dirty working tree is refused (`ALLOW_DIRTY=1` builds anyway, tagged
    `<commit>-dirty`); a dirty build can never go live — only `--staging` or `--no-deploy` accept it.
 2. **Gate** — `deploy/ci/gate.sh` through hal-check (normal tier: on nas-worker when its slot is free,
-   else hal), under `HAL_SLOT=fastloop` so it gets its own source and target volumes on each daemon and
+   else hal), under `HAL_SLOT=riftboard-fastloop` so it gets its own source and target volumes on each daemon and
    never queues behind another worktree's `hal-check` runs. A passing gate hands back the pinned
    riftpipe release binary and the bundle it just tested (`--artifacts`).
 3. **Image** — `deploy/riftboard.Dockerfile` built `FROM` those artifacts (no second compile, no
