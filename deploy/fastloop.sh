@@ -5,7 +5,7 @@
 #   deploy/fastloop.sh --next-tag            print the default tag and exit
 #
 #   1. refuses uncommitted changes (ALLOW_DIRTY=1 builds anyway, marked <commit>-dirty; a dirty build never goes live)
-#   2. gate: deploy/ci/gate.sh through hal-check, on nas-worker when its slot is free, else hal (HAL_SLOT=fastloop:
+#   2. gate: deploy/ci/gate.sh through hal-check, on nas-worker when its slot is free, else hal (HAL_SLOT=riftboard-fastloop:
 #      its own source/target volumes on each daemon, so it never queues behind other worktrees' hal-check runs);
 #      a passing gate hands back the binary + bundle it tested
 #   3. image: deploy/riftboard.Dockerfile FROM those artifacts, pushed as riftboard:<tag> — default: the highest
@@ -61,7 +61,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/fastloop.XXXXXX")"; trap 'rm -rf "$WORK"' EXI
 
 echo "[fastloop] gate on hal (commit $COMMIT)" >&2
 GATE_ARGS=""; [ "$IMAGE_STAGE" = 1 ] && GATE_ARGS=--artifacts
-if ! HAL_SLOT=fastloop deploy/hal-check.sh -- "deploy/ci/gate.sh $GATE_ARGS" >"$WORK/artifacts.tar"; then
+if ! HAL_SLOT=riftboard-fastloop deploy/hal-check.sh -- "deploy/ci/gate.sh $GATE_ARGS" >"$WORK/artifacts.tar"; then
   echo "[fastloop] gate FAILED after $((SECONDS - T0))s: nothing built or deployed" >&2; exit 1
 fi
 G=$((SECONDS - T0)); echo "[fastloop] gate passed: ${G}s" >&2
