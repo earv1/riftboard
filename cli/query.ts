@@ -1,6 +1,6 @@
 // riftboard's card filters, sorting and line/JSON formatting — pure helpers over cards already
 // loaded from one or more projects' boards (cli/riftboard.ts does the loading).
-import type { Card } from "../src/boardFormat.ts";
+import { type Card, rowProblemText } from "../src/boardFormat.ts";
 
 export type CardRow = Card & { project: string; updated: string | null; archived?: boolean };
 
@@ -31,12 +31,13 @@ export function filterCards(rows: CardRow[], f: Filter): CardRow[] {
   });
 }
 
-/** Sorted copy. board = project slug, then the column's index in that board (`columnOrder`,
- *  unknown columns last), then position, then id. position = position, project, id.
+/** Sorted copy. board = project slug, then the column's index in that board (`columnOrder`; the
+ *  Unknown column, cards with a `rowProblem`, first, as the web app shows it), then position, then id. position = position, project, id.
  *  updated = updated time, then id. title = title (localeCompare), then id. `desc` reverses
  *  the order, EXCEPT that cards with a null `updated` always come last (asc and desc). */
 export function sortCards(rows: CardRow[], by: SortBy, desc: boolean, columnOrder: Record<string, string[]>): CardRow[] {
   const colIndex = (r: CardRow): number => {
+    if (r.rowProblem !== undefined) return -1;
     const cols = columnOrder[r.project] ?? [];
     const i = cols.indexOf(r.column);
     return i < 0 ? cols.length : i;
@@ -83,14 +84,20 @@ export function sortCards(rows: CardRow[], by: SortBy, desc: boolean, columnOrde
 /** One line: `alpha/tk_1234abcd  [Todo]  ·  Fix login  [3/7]  @unseen  #bug  #ungroomed` (✓ for
  *  done; `[done/total]` only when the description has subtasks, `@<assignee>` only when assigned).
  *  An archived card:
- *  `alpha/tk_1234abcd  [Done · archived]  ✓  Old task`. */
+ *  `alpha/tk_1234abcd  [Done · archived]  ✓  Old task`. A card whose row doesn't place it on the
+ *  board: `alpha/tk_1234abcd  [Unknown · column missing]  ·  Lost task`. */
 export function formatCardLine(r: CardRow): string {
   const subtasks = r.subtasks.total > 0 ? `  [${r.subtasks.done}/${r.subtasks.total}]` : "";
   const assignee = r.assignee === null ? "" : `  @${r.assignee}`;
-  return `${r.project}/${r.id}  [${r.column}${r.archived ? " · archived" : ""}]  ${r.done ? "✓" : "·"}  ${r.title}${subtasks}${assignee}` + r.tags.map((t) => "  #" + t).join("");
+  const note = r.archived ? " · archived" : r.rowProblem !== undefined ? ` · ${rowProblemText(r.rowProblem)}` : "";
+  return `${r.project}/${r.id}  [${r.column}${note}]  ${r.done ? "✓" : "·"}  ${r.title}${subtasks}${assignee}` + r.tags.map((t) => "  #" + t).join("");
 }
 
-/** The JSON shape of a card row (`assignee` null when unassigned). */
+/** The JSON shape of a card row (`assignee` null when unassigned). A card whose row doesn't place it
+ *  on the board has `column` "Unknown" and `problem`, why (`rowProblemText`). */
 export function cardJson(r: CardRow): Record<string, unknown> {
-  return { project: r.project, id: r.id, title: r.title, column: r.column, position: r.position, done: r.done, tags: r.tags, assignee: r.assignee, subtasks: r.subtasks, updated: r.updated, archived: r.archived === true };
+  return {
+    project: r.project, id: r.id, title: r.title, column: r.column, position: r.position, done: r.done, tags: r.tags, assignee: r.assignee, subtasks: r.subtasks, updated: r.updated, archived: r.archived === true,
+    ...(r.rowProblem === undefined ? {} : { problem: rowProblemText(r.rowProblem) }),
+  };
 }

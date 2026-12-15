@@ -31,6 +31,7 @@ import {
   historyNow,
   isoFromFileStamp,
   relativeTime,
+  rowProblemText,
   type CardDetail as CardDetailT,
   type Viewer,
 } from "./api.ts";
@@ -446,6 +447,9 @@ export function CardDetail(props: {
 
               <div class="detail-meta">
                 <span class="detail-column">{detail()?.column}</span>
+                <Show when={detail()?.rowProblem}>
+                  {(problem) => <span class="detail-row-problem">{rowProblemText(problem())}</span>}
+                </Show>
                 <Show when={archived()}>
                   <span class="detail-archived" title={archivedAt() ? `Archived ${absoluteTime(archivedAt()!)}` : "Archived"}>
                     Archived · read-only

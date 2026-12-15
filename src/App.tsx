@@ -4,6 +4,7 @@ import {
   cleanLeftovers,
   addCard,
   patchCard,
+  editCard,
   flushPendingEdits,
   connectPeer,
   startNewBoard,
@@ -23,6 +24,7 @@ import {
   historyNow,
   startHistory,
   knownTitles,
+  lastKnownRow,
   lastChangeByCard,
   staleness,
   absoluteTime,
@@ -78,10 +80,11 @@ import {
   archiveDone,
   isDoneColumn,
   isArchived,
+  rowProblemText,
+  UNKNOWN_COLUMN,
 } from "./api.ts";
 import { archiveSearch, parseArchiveParam } from "./archive.ts";
 import { boardFilterStatus, matchesBoardSearch } from "./boardSearch.ts";
-import { placeLostCards } from "./columnEdit.ts";
 import {
   columnFilterLabel,
   filterSearch,
@@ -134,8 +137,7 @@ import { applyTheme, parseThemeChoice, THEME_KEY, THEMES, type ThemeChoice } fro
 /** A card, tagged with the board (`project` = its slug) it came from and a cross-board-unique
  *  key. `readonly`: another board's card, read from its local copy (only the live board is
  *  open for changes). */
-/** A card as the board shows it; `lostColumn`: the column its row holds, gone from its board (`placeLostCards`). */
-type ProjCard = Card & { project: string; key: string; readonly: boolean; lostColumn?: string };
+type ProjCard = Card & { project: string; key: string; readonly: boolean };
 
 /** The ws transport's live board: a signaling room, not on the board list. */
 const WS_BOARD = "board";
@@ -577,7 +579,7 @@ export function App() {
       setBoard(
         "cards",
         reconcile(
-          boards.flatMap((b) => placeLostCards(b.cards, b.columns).map((c) => ({ ...c, project: b.project, key: cardKey(b.project, c.id), readonly: b.project !== lv.slug }))),
+          boards.flatMap((b) => b.cards.map((c) => ({ ...c, project: b.project, key: cardKey(b.project, c.id), readonly: b.project !== lv.slug }))),
           { key: "key" },
         ),
       );
@@ -1246,19 +1248,26 @@ export function App() {
   const titleOf = (id: string) => board.cards.find((c) => c.id === id)?.title ?? pastTitles().get(id) ?? id;
   const viewer = (): Viewer => ({ me: myId(), owner: authState().author });
 
-  const cardsIn = (col: string): ProjCard[] => {
+  /** Whether the view filter (hidden boards, tags, search) leaves `card` on the board. */
+  const shownByFilter = (card: ProjCard): boolean => {
     const f = viewFilter();
-    return board.cards
-      .filter((c) =>
-        c.column === col && !(view().kind === "all" && f.hiddenBoards.includes(c.project)) &&
-        matchesTags(c.tags, f) && matchesBoardSearch(c, f.query)
-      )
-      .sort((a, b) => a.position - b.position || a.project.localeCompare(b.project));
+    return !(view().kind === "all" && f.hiddenBoards.includes(card.project)) && matchesTags(card.tags, f) && matchesBoardSearch(card, f.query);
   };
+  const byPosition = (a: ProjCard, b: ProjCard) => a.position - b.position || a.project.localeCompare(b.project);
+  const cardsIn = (col: string): ProjCard[] =>
+    board.cards.filter((c) => c.column === col && c.rowProblem === undefined && shownByFilter(c)).sort(byPosition);
+  /** The Unknown column's cards: those whose row doesn't place them on their board (`rowProblem`), as the
+   *  view filter leaves them. A card naming a column its board lacks waits until the live board's columns
+   *  have synced (until then they may be the defaults). */
+  const unknownCards = createMemo(() =>
+    board.cards
+      .filter((c) => c.rowProblem !== undefined && (c.rowProblem.kind !== "column-unknown" || columnsSynced()) && shownByFilter(c))
+      .sort(byPosition)
+  );
   /** The columns the view filter leaves on the board, in board order. */
   const visibleColumns = createMemo(() => board.columns.filter((c) => !viewFilter().hiddenColumns.includes(c)));
   /** The cards the filters leave on the board, every shown column: what the board search's status counts. */
-  const shownCount = createMemo(() => visibleColumns().reduce((n, col) => n + cardsIn(col).length, 0));
+  const shownCount = createMemo(() => visibleColumns().reduce((n, col) => n + cardsIn(col).length, unknownCards().length));
   /** Whether the view filter wants or excludes any tag. */
   const tagFiltered = () => viewFilter().tags.length > 0 || viewFilter().noTags.length > 0;
   /** Every tag on the board's cards, memoized for the filter chrome below. */
@@ -1281,15 +1290,31 @@ export function App() {
   const moveToColumn = async (key: string, col: string) => {
     if (readOnly() || !columnsSynced()) return;
     const card = board.cards.find((c) => c.key === key);
-    if (!card || card.readonly || (card.column === col && card.lostColumn === undefined)) return;
+    if (!card || card.readonly || (card.column === col && card.rowProblem === undefined)) return;
     if (!(board.colsOf[card.project] ?? []).includes(col)) {
       alert(`“${projectTitle(card.project)}” has no “${col}” column — the card stays in “${card.column}”.`);
       return;
     }
     const end = board.cards
-      .filter((c) => c.project === card.project && c.column === col)
+      .filter((c) => c.project === card.project && c.column === col && c.rowProblem === undefined)
       .reduce((m, c) => Math.max(m, c.position), 0) + 1;
     await patchCard(card.project, card.id, { column: col, position: end });
+  };
+  /** Where "Restore to <column>" puts a card in the Unknown column: the column (and assignee) the Activity
+   *  log last gave it (`lastKnownRow`), when that column is on its board and this device may write it. */
+  const restoreTarget = (card: ProjCard): { column: string; assignee: string | null } | null => {
+    if (card.rowProblem === undefined || card.readonly || readOnly() || !columnsSynced()) return null;
+    const known = lastKnownRow(historyEvents(), card.id);
+    return known !== null && (board.colsOf[card.project] ?? []).includes(known.column) ? known : null;
+  };
+  /** Restore a card in the Unknown column to `known` (`restoreTarget`): one row write with its column, its
+   *  position at that column's bottom, done, and the assignee the log knows when the row has none. */
+  const restoreCard = async (card: ProjCard, known: { column: string; assignee: string | null }) => {
+    try {
+      await editCard(card.project, card.id, { column: known.column, ...(card.assignee === null && known.assignee !== null ? { assignee: known.assignee } : {}) });
+    } catch (e) {
+      alert(e instanceof Error ? e.message : String(e));
+    }
   };
   /** Focus card `key`'s title (in `column`, when given), retrying while a reload paints it (up to ~3 s). */
   const focusCard = (key: string, column?: string, tries = 60) => {
@@ -1410,6 +1435,110 @@ export function App() {
     }
     void refresh();
   };
+
+  /** A card's tile on the board: in its column, or in the Unknown column with why it is there. */
+  const cardTile = (card: ProjCard) => (
+    <article
+      classList={{
+        card: true,
+        done: card.done,
+        dragging: draggedId() === card.key,
+        readonly: card.readonly,
+      }}
+      data-card-key={card.key}
+      draggable={!readOnly() && !card.readonly}
+      title={card.readonly ? `On “${projectTitle(card.project)}” — click to open that board` : undefined}
+      onClick={() => { if (card.readonly) void openOtherCard(card); }}
+      onDragStart={(e) => {
+        setDraggedId(card.key);
+        e.dataTransfer?.setData("text/plain", card.key);
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+      }}
+      onDragEnd={() => {
+        setDraggedId(null);
+        setDragOverCol(null);
+      }}
+    >
+      <Show when={view().kind === "all"}>
+        <div class="card-project">
+          <span class="project-tag" style={{ "--project-hue": String(projectHue(card.project)) }} title={card.project}>{projectTitle(card.project)}</span>
+        </div>
+      </Show>
+      <Show when={changedSince(card)}>
+        <span class="changed-dot" role="img" aria-label="Changed since you last opened it" title="Changed since you last opened it" />
+      </Show>
+      <span
+        class="title title-link"
+        role="button"
+        tabIndex={0}
+        onClick={() => { if (!card.readonly) showCard({ project: card.project, id: card.id }); }}
+        onKeyDown={(e) => {
+          if ((e.key === "Enter" || e.key === " ") && !card.readonly) {
+            e.preventDefault();
+            showCard({ project: card.project, id: card.id });
+          }
+        }}
+      >
+        {card.title}
+      </span>
+      <Show when={card.rowProblem}>
+        {(problem) => (
+          <div class="row-problem">
+            <span class="row-problem-reason">{rowProblemText(problem())}</span>
+            <Show when={restoreTarget(card)}>
+              {(known) => (
+                <button
+                  type="button"
+                  class="row-restore"
+                  title={`The Activity log last had this card in “${known().column}”: put it back there`}
+                  onClick={(e) => { e.stopPropagation(); void restoreCard(card, known()); }}
+                >
+                  Restore to {known().column}
+                </button>
+              )}
+            </Show>
+          </div>
+        )}
+      </Show>
+      <Show when={isDoingColumn(card.column) ? card.worker : undefined}>
+        {(w) => {
+          const last = createMemo(() => lastActivity(w(), card.id, historyEvents()));
+          return (
+            <div class="card-worker" title={`${w().who} picked this up ${absoluteTime(w().startedAt)}; last wrote to it ${absoluteTime(last())}`}>
+              <span class="worker-chip"><span class="visually-hidden">On it: </span>{w().who}</span>
+              <span class="worker-age"><span class="visually-hidden">last wrote </span>{relativeTime(notAfter(last(), historyNow()), historyNow())}</span>
+            </div>
+          );
+        }}
+      </Show>
+      <Show when={card.subtasks.total > 0 || staleOf(card)}>
+        <div class="card-meta">
+          <Show when={card.subtasks.total > 0}>
+            <SubtaskProgressBar progress={card.subtasks} />
+          </Show>
+          <Show when={staleOf(card)}>
+            {(s) => (
+              <span
+                classList={{ stale: true, very: s().very }}
+                title={`No change for ${s().days} days (last: ${absoluteTime(s().ts)})`}
+              >
+                <span aria-hidden="true">{s().days}d</span>
+                <span class="visually-hidden">no change for {s().days} days</span>
+              </span>
+            )}
+          </Show>
+        </div>
+      </Show>
+      <Show when={card.tags.length > 0 || card.assignee !== null}>
+        <div class="card-tags">
+          <Show when={card.assignee}>
+            {(a) => <span class="assignee-chip" title={`Assigned to ${a()}`}>@{a()}</span>}
+          </Show>
+          <For each={card.tags}>{(t) => <span classList={{ "tag-chip": true, ungroomed: t === UNGROOMED }}>#{t}</span>}</For>
+        </div>
+      </Show>
+    </article>
+  );
 
   /** The invite to the live board: its slug (a joiner's proposed label) and its link — the
    *  board's secret, put in a URL on purpose (the address bar never shows it). */
@@ -1902,6 +2031,19 @@ export function App() {
         when={archiveShown()}
         fallback={
       <main classList={{ columns: true, "with-activity": showActivity() }}>
+        <Show when={!noAccess() && unknownCards().length > 0}>
+          <section class="column unknown-column" aria-labelledby="unknown-column-title" aria-describedby="unknown-column-note">
+            <div class="column-head">
+              <h2 class="column-title" id="unknown-column-title">{UNKNOWN_COLUMN}</h2>
+            </div>
+            <p class="unknown-column-note" id="unknown-column-note">
+              {readOnly() ? "These cards' rows are broken." : "These cards' rows are broken. Drag one to a column to fix it."}
+            </p>
+            <div class="cards">
+              <For each={unknownCards()}>{(card) => cardTile(card)}</For>
+            </div>
+          </section>
+        </Show>
         <For each={visibleColumns()}>
           {(col) => (
             <section
@@ -2015,96 +2157,7 @@ export function App() {
               </Show>
               <div class="cards">
                 <For each={noAccess() ? [] : cardsIn(col)}>
-                  {(card) => (
-                    <article
-                      classList={{
-                        card: true,
-                        done: card.done,
-                        dragging: draggedId() === card.key,
-                        readonly: card.readonly,
-                      }}
-                      data-card-key={card.key}
-                      draggable={!readOnly() && !card.readonly}
-                      title={card.readonly ? `On “${projectTitle(card.project)}” — click to open that board` : undefined}
-                      onClick={() => { if (card.readonly) void openOtherCard(card); }}
-                      onDragStart={(e) => {
-                        setDraggedId(card.key);
-                        e.dataTransfer?.setData("text/plain", card.key);
-                        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-                      }}
-                      onDragEnd={() => {
-                        setDraggedId(null);
-                        setDragOverCol(null);
-                      }}
-                    >
-                      <Show when={view().kind === "all"}>
-                        <div class="card-project">
-                          <span class="project-tag" style={{ "--project-hue": String(projectHue(card.project)) }} title={card.project}>{projectTitle(card.project)}</span>
-                        </div>
-                      </Show>
-                      <Show when={changedSince(card)}>
-                        <span class="changed-dot" role="img" aria-label="Changed since you last opened it" title="Changed since you last opened it" />
-                      </Show>
-                      <span
-                        class="title title-link"
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => { if (!card.readonly) showCard({ project: card.project, id: card.id }); }}
-                        onKeyDown={(e) => {
-                          if ((e.key === "Enter" || e.key === " ") && !card.readonly) {
-                            e.preventDefault();
-                            showCard({ project: card.project, id: card.id });
-                          }
-                        }}
-                      >
-                        {card.title}
-                      </span>
-                      <Show when={card.lostColumn}>
-                        {(lost) => (
-                          <div class="lost-column" title="Renamed or removed while this card was in it: move the card to a column">
-                            column “{lost()}” no longer exists
-                          </div>
-                        )}
-                      </Show>
-                      <Show when={isDoingColumn(card.column) ? card.worker : undefined}>
-                        {(w) => {
-                          const last = createMemo(() => lastActivity(w(), card.id, historyEvents()));
-                          return (
-                            <div class="card-worker" title={`${w().who} picked this up ${absoluteTime(w().startedAt)}; last wrote to it ${absoluteTime(last())}`}>
-                              <span class="worker-chip"><span class="visually-hidden">On it: </span>{w().who}</span>
-                              <span class="worker-age"><span class="visually-hidden">last wrote </span>{relativeTime(notAfter(last(), historyNow()), historyNow())}</span>
-                            </div>
-                          );
-                        }}
-                      </Show>
-                      <Show when={card.subtasks.total > 0 || staleOf(card)}>
-                        <div class="card-meta">
-                          <Show when={card.subtasks.total > 0}>
-                            <SubtaskProgressBar progress={card.subtasks} />
-                          </Show>
-                          <Show when={staleOf(card)}>
-                            {(s) => (
-                              <span
-                                classList={{ stale: true, very: s().very }}
-                                title={`No change for ${s().days} days (last: ${absoluteTime(s().ts)})`}
-                              >
-                                <span aria-hidden="true">{s().days}d</span>
-                                <span class="visually-hidden">no change for {s().days} days</span>
-                              </span>
-                            )}
-                          </Show>
-                        </div>
-                      </Show>
-                      <Show when={card.tags.length > 0 || card.assignee !== null}>
-                        <div class="card-tags">
-                          <Show when={card.assignee}>
-                            {(a) => <span class="assignee-chip" title={`Assigned to ${a()}`}>@{a()}</span>}
-                          </Show>
-                          <For each={card.tags}>{(t) => <span classList={{ "tag-chip": true, ungroomed: t === UNGROOMED }}>#{t}</span>}</For>
-                        </div>
-                      </Show>
-                    </article>
-                  )}
+                  {(card) => cardTile(card)}
                 </For>
               </div>
               <Show when={!readOnly() && columnsSynced() && (board.colsOf[liveBoard()?.slug ?? ""] ?? []).includes(col)}>

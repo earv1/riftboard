@@ -40,7 +40,18 @@ export interface Card {
   /** Doing cards only (`worker.ts`): who picked it up (the author of its newest comment starting
    *  "started:") and when. Absent elsewhere, or when no comment says so. */
   worker?: CardWorker;
+  /** Why the card's row doesn't place it on its board (`rowProblem`); the card is then in
+   *  `UNKNOWN_COLUMN`, open. Absent on a card whose row names one of the board's columns. */
+  rowProblem?: RowProblem;
 }
+/** Why a live card's row (`tickets/<id>/row.toml`) doesn't place it on its board: no row.toml (and no
+ *  legacy meta.toml), a row.toml with no readable column, a row without a `column`, or a `column` the
+ *  board doesn't have. */
+export type RowProblem =
+  | { kind: "row-missing" }
+  | { kind: "row-unreadable" }
+  | { kind: "column-missing" }
+  | { kind: "column-unknown"; column: string };
 /** Who is on a Doing card (`worker.ts`). `who` is the comment file's author (sanitized); times are ISO 8601. */
 export interface CardWorker {
   who: string;
@@ -245,6 +256,57 @@ export function cardFromFiles(id: string, cardMdText: string, metaText: string, 
     description,
     subtasks: subtaskProgress(description),
   };
+}
+
+/** The column a card with a `rowProblem` shows in (the web app's Unknown column, `riftboard list`'s
+ *  `[Unknown]`). Never written to a row. */
+export const UNKNOWN_COLUMN = "Unknown";
+
+/** Why `rowText` (a card's row.toml or legacy meta.toml; null when it has neither) doesn't place the
+ *  card on a board with `columns`, or null when its `column` is one of them. A row.toml with lines that
+ *  aren't `key = value`, or whose `column` is an unclosed string, and no column read from it, is
+ *  unreadable; one that reads but has no `column` (an overlapping edit that wrote a partial row) is
+ *  missing its column. */
+export function rowProblem(rowText: string | null, columns: readonly string[]): RowProblem | null {
+  if (rowText === null) return { kind: "row-missing" };
+  const { column } = parseMeta(rowText);
+  if (column !== null && columns.includes(column)) return null;
+  let malformed = false;
+  for (const raw of rowText.split("\n")) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    const eq = line.indexOf("=");
+    const key = eq < 0 ? "" : line.slice(0, eq).trim();
+    const value = line.slice(eq + 1).trim();
+    if (!/^[A-Za-z0-9_-]+$/.test(key) || (key === "column" && value.startsWith('"') && (value.length < 2 || !value.endsWith('"')))) {
+      malformed = true;
+    }
+  }
+  if (malformed) return { kind: "row-unreadable" };
+  return column === null ? { kind: "column-missing" } : { kind: "column-unknown", column };
+}
+
+/** `problem` as the short line a card in the Unknown column shows, and `riftboard show` prints. */
+export function rowProblemText(problem: RowProblem): string {
+  switch (problem.kind) {
+    case "row-missing":
+      return "row.toml missing";
+    case "row-unreadable":
+      return "row.toml unreadable";
+    case "column-missing":
+      return "column missing";
+    case "column-unknown":
+      return `column “${problem.column}” doesn't exist`;
+  }
+}
+
+/** A live card (`tickets/<id>/`) from its files: `cardFromFiles`, or, when its row doesn't place it on
+ *  the board (`rowProblem`), in `UNKNOWN_COLUMN`, open, with the reason. `rowText` is null when the card
+ *  has no row.toml (and no legacy meta.toml). Nothing is written: only a user's move repairs the row. */
+export function liveCardFromFiles(id: string, cardMdText: string, rowText: string | null, columns: readonly string[]): Card {
+  const card = cardFromFiles(id, cardMdText, rowText ?? "", [...columns]);
+  const problem = rowProblem(rowText, columns);
+  return problem === null ? card : { ...card, column: UNKNOWN_COLUMN, done: false, rowProblem: problem };
 }
 
 /** Sanitize an author into a filename-safe slug `[a-z0-9-]+`, or `anon`. */

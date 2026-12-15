@@ -8,6 +8,7 @@ import {
   describe as describeEvent,
   deviceHandle,
   deviceLabel,
+  lastKnownRow,
   commentWho,
   eventWho,
   type HistoryEvent,
@@ -425,4 +426,25 @@ Deno.test("staleness — shown after 2 days, strong after 7; none for a missing 
   assert.deepEqual(staleness(ago(40), NOW), { days: 40, very: true });
   assert.equal(staleness(undefined, NOW), null);
   assert.equal(staleness("junk", NOW), null);
+});
+
+Deno.test("lastKnownRow — the column and assignee the log last gave a card, through column renames; null without a column", () => {
+  const ev = (kind: string, data: Record<string, unknown>) => ({ ts: "2026-12-15T10:00:00Z", device: "d", kind, ...data });
+  const evs = [
+    ev("card.create", { id: "a", column: "Todo", title: "A", assignee: "riftpipe" }),
+    ev("card.create", { id: "b", column: "Todo", title: "B" }),
+    ev("card.move", { id: "a", from: "Todo", to: "Doing" }),
+    ev("column.rename", { from: "Doing", to: "In progress", cards: 1 }),
+    ev("card.assign", { id: "a", assignee: "everyone" }),
+    ev("card.assign", { id: "b", assignee: "x" }),
+    ev("card.assign", { id: "b", assignee: null }),
+    ev("card.move", { id: "b", from: "Todo", to: "Done" }),
+    ev("card.archive", { id: "b", title: "B" }),
+    ev("card.unarchive", { id: "b", title: "B", to: "Todo" }),
+    ev("column.rename", { from: "Done", to: "Shipped", cards: 0 }),
+  ];
+  assert.deepEqual(lastKnownRow(evs, "a"), { column: "In progress", assignee: "everyone" });
+  assert.deepEqual(lastKnownRow(evs, "b"), { column: "Todo", assignee: null });
+  assert.equal(lastKnownRow(evs, "c"), null);
+  assert.equal(lastKnownRow([ev("card.assign", { id: "c", assignee: "x" })], "c"), null);
 });
