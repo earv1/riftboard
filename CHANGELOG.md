@@ -6,7 +6,7 @@ All notable changes to riftboard are recorded here. The format follows
 ## [Unreleased]
 
 ### Fixed
-- Asking for access ("Ask to join" on a Restricted board, "Ask to edit" on a Viewer board) works when the owner
+- Asking for access ("Ask to edit") works when the owner
   isn't looking at the board at that moment: the request reaches the owner when it opens or reloads the board, and
   a joiner that reloads keeps waiting with the same safety code (riftpipe v0.1.1).
 
