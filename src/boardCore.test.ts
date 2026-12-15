@@ -155,6 +155,30 @@ Deno.test("editCard — assignee: patches only that field (a peer's other fields
   assert.equal(fs.files.get(rowPath), rowBefore, "a bad assignee writes nothing");
 });
 
+Deno.test("editCard / setTags / patchCard — overlapping edits of one card run one at a time, so each keeps the others' fields", async () => {
+  const { fs, b } = mk();
+  await b.initBoard("alpha", "Alpha");
+  const card = await b.addCard("alpha", "Todo", "t");
+  const other = await b.addCard("alpha", "Todo", "u");
+  const rowPath = `alpha/tickets/${card.id}/row.toml`;
+  // Every read and write takes a macrotask, so unserialized edits would interleave their read and write.
+  const { read, write } = fs;
+  fs.read = async (p) => { await new Promise((r) => setTimeout(r, 1)); return read(p); };
+  fs.write = async (p, c) => { await new Promise((r) => setTimeout(r, 1)); return write(p, c); };
+
+  const failing = b.setTags("alpha", card.id, ["x"], ["x"]);
+  await Promise.all([
+    b.editCard("alpha", card.id, { assignee: "everyone" }),
+    b.setTags("alpha", card.id, ["p1"], []),
+    b.patchCard("alpha", card.id, { column: "Doing" }),
+    b.editCard("alpha", card.id, { assignee: "Gamma" }),
+    b.setTags("alpha", other.id, ["p2"], []),
+    assert.rejects(failing),
+  ]);
+  assert.equal(fs.files.get(rowPath), 'assignee = "Gamma"\ncolumn = "Doing"\ndone = false\nposition = 0\ntag-p1 = true\n', "every edit, in call order");
+  assert.ok((fs.files.get(`alpha/tickets/${other.id}/row.toml`) as string).includes("tag-p2 = true"));
+});
+
 Deno.test("archiveCard / unarchiveCard — the assignee goes with the card; a late tickets/<id>/row.toml's assignee wins on the archived card", async () => {
   const { fs, b } = mk();
   await b.initBoard("alpha", "Alpha");
