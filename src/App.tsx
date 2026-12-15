@@ -158,6 +158,9 @@ type BoardLinkNotice =
   | { kind: "ambiguous"; candidates: { slug: string; label: string }[] }
   | { kind: "invalid" };
 
+/** The Share dialog's button that copies the board's invite link (the one link that lets another device in). */
+const COPY_INVITE_LINK = "Copy invite link";
+
 function boardLinkNoticeText(notice: BoardLinkNotice) {
   if (notice.kind === "invalid") {
     return "This card link has an invalid board fingerprint. Ask the sender for a new card link.";
@@ -165,11 +168,13 @@ function boardLinkNoticeText(notice: BoardLinkNotice) {
   if (notice.kind === "ambiguous") {
     return <>This card link is ambiguous: its fingerprint matches {notice.candidates.map((b) => b.label).join(", ")}. Choose the intended board from the board list.</>;
   }
-  if (notice.slug === null) return "You don't have this link's board on this device. Ask its owner for an invite.";
+  // A board or card link holds no board secret (tk_91ba9229): only the invite link lets this device in.
+  const howToOpen = <> This link only names the board, so it opens only on devices that already have it. Ask the owner for the invite link (Share → <b>{COPY_INVITE_LINK}</b>) and paste it here:</>;
+  if (notice.slug === null) return <>You don't have this link's board on this device.{howToOpen}</>;
   const slug = <b class="missing-board-slug">{notice.slug}</b>;
   return notice.clash
-    ? <>You don't have this link's board on this device: your board {slug} is a different one. Ask its owner for an invite.</>
-    : <>You don't have board {slug} on this device. Ask its owner for an invite.</>;
+    ? <>You don't have this link's board on this device: your board {slug} is a different one.{howToOpen}</>
+    : <>You don't have board {slug} on this device.{howToOpen}</>;
 }
 
 /** The drag data type of a column's title (column reorder), apart from a card's `text/plain` key. */
@@ -1461,7 +1466,7 @@ export function App() {
             <button class="rename-board" title="Rename this board (every device sees the new name)" onClick={() => void renameCurrent()}>Rename</button>
           </Show>
           <Show when={liveBoard() !== null}>
-            <button class="share-btn" title="Share this board and set who can open it" onClick={() => setShowShare(true)}>
+            <button class="share-btn" title="Share this board: copy its invite link and set who can open it" onClick={() => setShowShare(true)}>
               Share
             </button>
             <button
@@ -1488,11 +1493,11 @@ export function App() {
           </Show>
           <Show when={!wsMode}>
             <Show when={newBoards()}>
-              <button class="new-board" title="Start a fresh, empty board with its own share link" onClick={() => setShowNewBoard(true)}>
+              <button class="new-board" title="Start a fresh, empty board with its own invite link" onClick={() => setShowNewBoard(true)}>
                 New board
               </button>
             </Show>
-            <button class="add-board" title="Add a board someone shared with you (paste its link)" onClick={() => setAddBoardReq({ link: "", slug: "" })}>
+            <button class="add-board" title="Add a board someone shared with you (paste its invite link)" onClick={() => setAddBoardReq({ link: "", slug: "" })}>
               Add board
             </button>
           </Show>
@@ -1510,9 +1515,10 @@ export function App() {
           <div class="share-dialog" role="dialog" aria-label="Share">
             <h3>Share “{board.title}”</h3>
             <div class="share-link">
-              <input class="share-link-input" readOnly value={shareLink()} onFocus={(e) => e.currentTarget.select()} />
-              <button class="copy-link-btn" onClick={() => void navigator.clipboard?.writeText(shareLink())}>Copy link</button>
+              <input class="share-link-input" aria-label="Invite link" readOnly value={shareLink()} onFocus={(e) => e.currentTarget.select()} />
+              <button class="copy-link-btn" onClick={() => void navigator.clipboard?.writeText(shareLink())}>{COPY_INVITE_LINK}</button>
             </div>
+            <p class="auth-hint share-invite-hint">Send this invite link to share the board. The link in the address bar opens it only on your own devices.</p>
             <label class="share-access">
               General access
               <select
@@ -1550,7 +1556,7 @@ export function App() {
           <div class="new-board-backdrop" onClick={() => setShowNewBoard(false)} />
           <div class="new-board-dialog" role="dialog" aria-label="New board">
             <h3>New board</h3>
-            <p class="auth-hint">A fresh, empty board this browser hosts, with its own share link. Your other boards stay on the list.</p>
+            <p class="auth-hint">A fresh, empty board this browser hosts, with its own invite link. Your other boards stay on the list.</p>
             <NewBoardForm submit={createNewBoard} onDone={() => setShowNewBoard(false)} />
             <button type="button" class="new-board-cancel" onClick={() => setShowNewBoard(false)}>Cancel</button>
           </div>
@@ -1735,26 +1741,35 @@ export function App() {
       </Show>
       <Show when={boardLinkNotice()}>
         {(notice) => (
-          <div class="missing-board" role="status">
-            <span>{boardLinkNoticeText(notice())}</span>
+          <div class="missing-board">
+            <div class="missing-board-body">
+              <span role="status">{boardLinkNoticeText(notice())}</span>
+              <Show when={notice().kind === "missing"}>
+                <OpenBoardLink label="Paste the invite link" add={addBoardFromLink} propose={proposedLabel} onAdded={(slug) => void switchBoard(slug)} />
+              </Show>
+            </div>
             <button type="button" class="missing-board-dismiss" aria-label="Dismiss" title="Dismiss" onClick={() => setBoardLinkNotice(null)}>×</button>
           </div>
         )}
       </Show>
-      <Show when={needFirstBoard()}>
+      {/* A missing-board notice holds the paste-invite box: the first-board page doesn't repeat it (a
+          join-only site's page is nothing but that box). */}
+      <Show when={needFirstBoard() && (newBoards() || boardLinkNotice()?.kind !== "missing")}>
         <div class="first-board">
           <Show
             when={newBoards()}
             fallback={<>
               <h2>Open a board link</h2>
-              <p>This site opens boards shared with you. Paste the link someone sent you.</p>
+              <p>This site opens boards shared with you. Paste the invite link someone sent you.</p>
             </>}
           >
             <h2>Name your first board</h2>
-            <p>A board this browser hosts, with its own share link. Boards shared with you open from their link.</p>
+            <p>A board this browser hosts, with its own invite link. Boards shared with you open from their invite link.</p>
             <NewBoardForm submit={createNewBoard} />
           </Show>
-          <OpenBoardLink add={addBoardFromLink} propose={proposedLabel} onAdded={(slug) => void switchBoard(slug)} />
+          <Show when={boardLinkNotice()?.kind !== "missing"}>
+            <OpenBoardLink label="Open a board link" add={addBoardFromLink} propose={proposedLabel} onAdded={(slug) => void switchBoard(slug)} />
+          </Show>
         </div>
       </Show>
       <Show when={startError()}><p class="start-error">{startError()}</p></Show>
@@ -2416,8 +2431,10 @@ function AddBoardDialog(props: {
   );
 }
 
-/** The first-board page's "Open a board link": adds the board under its proposed label. */
+/** A box that opens a pasted board link (the first-board page's "Open a board link", a missing-board
+ *  notice's "Paste the invite link"): adds the board under its proposed label. `label`: its placeholder and name. */
 function OpenBoardLink(props: {
+  label: string;
   add: (link: string, slug: string) => Promise<AddBoardResult>;
   propose: (link: string) => Promise<string>;
   onAdded: (slug: string) => void;
@@ -2437,8 +2454,8 @@ function OpenBoardLink(props: {
       <input
         name="board-link"
         type="text"
-        placeholder="Open a board link…"
-        aria-label="Open a board link"
+        placeholder={`${props.label}…`}
+        aria-label={props.label}
         value={link()}
         onInput={(e) => setLink(e.currentTarget.value)}
         onKeyDown={(e) => {

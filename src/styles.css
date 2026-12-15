@@ -1050,6 +1050,7 @@ dialog.shortcuts-dialog::backdrop { background: var(--backdrop); }
 .form-error { flex-basis: 100%; margin: 0.25rem 0 0; color: var(--danger); font-size: 0.85rem; }
 .share-link { display: flex; gap: 6px; }
 .share-link-input { flex: 1; }
+.share-invite-hint { margin: -4px 0 0; color: var(--muted); font-size: 0.85rem; }
 .share-access { display: flex; flex-direction: column; gap: 4px; }
 .share-close { align-self: flex-end; }
 .auth-bar .auth-status.view-only,
@@ -1057,8 +1058,9 @@ dialog.shortcuts-dialog::backdrop { background: var(--backdrop); }
 .no-access-note { margin: 0.75rem 1.25rem 0; color: var(--warning); }
 .topbar .board-select, .topbar .theme-select { font: inherit; font-size: 0.85rem; padding: 0.2rem 0.4rem; border: 1px solid var(--border); border-radius: 6px; background: var(--card); max-width: 16rem; }
 .start-error { padding: 1rem 1.25rem; color: var(--danger); }
-.missing-board { display: flex; align-items: center; gap: 0.75rem; padding: 0.5rem 1.25rem; background: var(--warning-bg); color: var(--warning); border-bottom: 1px solid var(--warning-border); font-size: 0.9rem; }
-.missing-board span { flex: 1; }
+.missing-board { display: flex; align-items: flex-start; gap: 0.75rem; padding: 0.5rem 1.25rem; background: var(--warning-bg); color: var(--warning); border-bottom: 1px solid var(--warning-border); font-size: 0.9rem; }
+.missing-board-body { flex: 1; display: flex; flex-direction: column; gap: 0.5rem; }
+.missing-board .open-board-link { max-width: 36rem; }
 .missing-board-dismiss { flex: none; padding: 0 0.5rem; font-size: 1.1rem; line-height: 1.5; background: transparent; color: inherit; border: 1px solid transparent; border-radius: 4px; cursor: pointer; }
 .missing-board-dismiss:hover, .missing-board-dismiss:focus-visible { border-color: currentColor; }
 .first-board { max-width: 28rem; margin: 3rem auto; padding: 1.25rem; background: var(--card); border: 1px solid var(--border); border-radius: 8px; display: flex; flex-direction: column; gap: 0.75rem; }

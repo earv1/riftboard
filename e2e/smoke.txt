@@ -25,3 +25,4 @@ link-fingerprint
 recovery-banner
 join-only
 ask-to-edit
+name-only-link

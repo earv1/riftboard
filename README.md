@@ -165,8 +165,9 @@ to the board:
 the hash — a first join, an invite from **Share** — is stored on the board list
 (a newer link for a board already listed replaces its stored one, unless this
 device hosts it) and then dropped from the URL (`history.replaceState`); the URL names the board by
-its slug, `?b=<slug>`, and a reload opens it from the list. **Share** still builds
-the full invite (`?b=<slug>#<link>`) from the stored link, keeping only the
+its slug, `?b=<slug>`, and a reload opens it from the list, so the address bar's link opens the board only on
+devices that already have it. **Share** still builds the full invite (`?b=<slug>#<link>`; **Copy invite link**)
+from the stored link, keeping only the
 URL's `?discovery=` / `?pkarr=` (how to find the board's peers; card links keep
 them too). (The `?transport=ws`
 bridge mode keeps its signaling room in the hash: it has no list.)
@@ -185,11 +186,12 @@ no topic directories, several, or `.riftpipe-sync/` can't be read. The link hold
 no secret: it opens the card on a device that already has a unique fingerprint
 match, even if the sender's slug isn't valid in the browser. The address bar
 then names the board by the local slug. On a device without the board it says
-"You don't have board <slug> on this device. Ask its owner for an invite." —
-creating nothing — or, when that
+"You don't have board <slug> on this device." — creating nothing — or, when that
 device has another board under the link's slug, "You don't have this link's
-board on this device: your board
-<slug> is a different one. Ask its owner for an invite." If several local
+board on this device: your board <slug> is a different one." Either way it goes on: "This link only names the
+board, so it opens only on devices that already have it. Ask the owner for the invite link (Share → **Copy
+invite link**) and paste it here:", with a box that opens the pasted invite (the same goes for a board link,
+`?b=<slug>`, copied from someone's address bar). If several local
 boards share the fingerprint, no card opens: the message names the candidates
 so you can choose from the board list, where the candidates are labeled with
 their slugs. A link without `fp=` (an older one)

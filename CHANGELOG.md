@@ -9,11 +9,18 @@ All notable changes to riftboard are recorded here. The format follows
 - Asking for access ("Ask to edit") works when the owner
   isn't looking at the board at that moment: the request reaches the owner when it opens or reloads the board, and
   a joiner that reloads keeps waiting with the same safety code (riftpipe v0.1.1).
+- A board or card link (`?b=<slug>`, no invite in it) opened on a device without the board is no longer a dead end:
+  the notice says the link only names the board, tells you to ask the owner for the invite link (Share → Copy
+  invite link) and has a box to paste it into, which opens the board.
 
 ### Changed
 - One access request: "Ask to edit", on Restricted and Viewer boards alike ("Ask to join" is gone). The owner
   approves it once and the person reads and edits; while waiting it shows "asked to edit" with its safety code.
+- Share's button is "Copy invite link", and the dialog says the address bar's link opens the board only on your
+  own devices.
 - Depends on riftpipe v0.1.1.
+- `deploy/fastloop.sh` dispatches the GitHub Pages workflow for the commit it deployed to hal, so Pages no longer
+  lags behind hal until the next `v*` tag.
 - The gate's smoke tier covers browser-to-browser ask to edit and approve on both board types
   (`e2e/ask-to-edit.mjs`).
 
