@@ -1,6 +1,8 @@
 // Unknown column e2e (tk_bb6ef530; boardFormat.ts rowProblem): a healthy board has no Unknown column. A card
 // whose row.toml lost its column (tk_f18c1d98's partial row), names a column the board lacks, is gone, or
-// doesn't read shows in an Unknown column, first, saying why, and nothing rewrites its row by itself.
+// doesn't read shows in an Unknown column, first, saying why, and nothing rewrites its row by itself. One with no
+// row.toml waits ROW_MISSING_GRACE_MS (rowGrace.ts, tk_74f166da) first, as a peer's new card does until its row
+// lands, except on a board's first paint with no peer connected.
 // "Restore to <column>" puts one back where the Activity log last had it (with the assignee the row lost);
 // dragging one to a column writes a whole row; once none is left, the Unknown column goes.
 import { launchBrowser, openBoard, waitForFile } from "./boards.mjs";
@@ -37,6 +39,35 @@ try {
   if ((await unknown.count()) !== 0) fail("a healthy board shows an Unknown column");
   if (JSON.stringify(await colNames()) !== JSON.stringify(["Todo", "Doing", "Done"])) fail(`healthy columns = ${JSON.stringify(await colNames())}`);
   console.log("✓ a healthy board has no Unknown column");
+
+  // A peer's new card whose card.md lands before its row.toml: off the board for the grace, then in Unknown.
+  const GRACE_MS = 5000;
+  const anyCard = (title) => p.locator(".card", { hasText: title });
+  const t0 = Date.now();
+  await p.evaluate(() => window.riftpipe.writeFile("tickets/tk_grace001/card.md", "# Row on its way\n"));
+  while (Date.now() - t0 < GRACE_MS - 1000) {
+    if ((await anyCard("Row on its way").count()) !== 0) fail(`a card with no row.toml showed ${Date.now() - t0} ms after its card.md, before its grace`);
+    await p.waitForTimeout(200);
+  }
+  await inUnknown("Row on its way").waitFor({ timeout: TIMEOUT }).catch(() => fail("a card with no row.toml should show in Unknown once its grace is over"));
+  if (Date.now() - t0 < GRACE_MS) fail(`the card showed in Unknown after ${Date.now() - t0} ms, inside the grace`);
+  if ((await inUnknown("Row on its way").locator(".row-problem-reason").textContent())?.trim() !== "row.toml missing") fail("its reason should be row.toml missing");
+  // Its row lands: it moves to its column (a read, no user action) and the Unknown column goes.
+  await p.evaluate(() => window.riftpipe.writeFile("tickets/tk_grace001/row.toml", 'column = "Todo"\ndone = false\nposition = 9\n'));
+  await column("Todo").locator(".card", { hasText: "Row on its way" }).waitFor({ timeout: TIMEOUT });
+  await unknown.waitFor({ state: "detached", timeout: TIMEOUT }).catch(() => fail("the Unknown column should go once the row landed"));
+  console.log("✓ a card with no row.toml stays off the board for its grace, then shows in Unknown; its row moves it out");
+
+  // A row that lands inside the grace: the card never shows in Unknown.
+  await p.evaluate(async () => {
+    await window.riftpipe.writeFile("tickets/tk_grace002/card.md", "# Quick row\n");
+    await new Promise((r) => setTimeout(r, 1500));
+    await window.riftpipe.writeFile("tickets/tk_grace002/row.toml", 'column = "Doing"\ndone = false\nposition = 9\n');
+  });
+  await column("Doing").locator(".card", { hasText: "Quick row" }).waitFor({ timeout: TIMEOUT });
+  await p.waitForTimeout(GRACE_MS);
+  if ((await unknown.count()) !== 0) fail("a card whose row landed inside its grace should never show in Unknown");
+  console.log("✓ a card whose row lands inside the grace never shows in Unknown");
 
   const ids = await p.evaluate(async () => {
     const out = {};
@@ -85,6 +116,15 @@ try {
   }
   if ((await readRow(ids["Row deleted"])) !== null) fail("the deleted row.toml came back without a user action");
   console.log("✓ nothing rewrites a broken row by itself");
+
+  // A board's first paint with no peer connected: a card with no row.toml shows in Unknown at once.
+  await p.reload({ waitUntil: "load" });
+  await openBoard(p);
+  await column("Todo").locator(".card", { hasText: "Healthy card" }).waitFor({ timeout: TIMEOUT });
+  const painted = Date.now();
+  await inUnknown("Row deleted").waitFor({ timeout: GRACE_MS - 2000 }).catch(() => fail("on a board's first paint with no peer, a card with no row.toml should show in Unknown at once"));
+  if (Date.now() - painted >= GRACE_MS - 2000) fail("the row-missing card waited a grace on the board's first paint");
+  console.log("✓ on a board's first paint with no peer, a card with no row.toml shows at once");
 
   await inUnknown("Row deleted").locator(".title-link").click();
   const problem = (await p.locator(".drawer .detail-row-problem").textContent({ timeout: TIMEOUT }))?.trim();
