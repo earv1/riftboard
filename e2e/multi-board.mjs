@@ -2,7 +2,7 @@
 // first one; New board keeps the first on the list; `?b=<slug>` and the `.board-select` switcher
 // pick the live board (linkable, back/forward); the All view lists every board, the others
 // read-only.
-import { launchBrowser } from "./boards.mjs";
+import { launchBrowser, waitForFile } from "./boards.mjs";
 const PORT = process.env.PORT || "8164";
 const base = `http://127.0.0.1:${PORT}/`;
 const fail = (m) => { console.error("FAIL:", m); process.exitCode = 1; throw new Error(m); };
@@ -84,7 +84,7 @@ try {
 
   const [aid] = await fsList("tickets");
   await p.locator(".card", { hasText: "alpha card" }).dragTo(column("Doing"));
-  await p.waitForFunction(async (aid) => (await window.riftpipe.readFile(`tickets/${aid}/row.toml`))?.includes('column = "Doing"'), aid, { timeout: 8000 });
+  await waitForFile(p, `tickets/${aid}/row.toml`, (row) => row.includes('column = "Doing"'), "the drag did not move alpha card to Doing");
   await addIn("Todo", "alpha from all");
   if ((await fsList("tickets")).length !== 2) fail("All-view add should land on the live board");
   console.log("✓ drag and add in the All view write the live board");

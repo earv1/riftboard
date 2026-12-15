@@ -1,6 +1,6 @@
 // Assignee e2e: the card pop-up's picker (everyone + this device's boards, free text allowed),
 // the @assignee chip on the board card, unassign, and an assignee written by a peer/agent.
-import { BOARD, launchBrowser, openBoard } from "./boards.mjs";
+import { BOARD, launchBrowser, openBoard, waitForFile } from "./boards.mjs";
 const PORT = process.env.PORT || "8181";
 const base = `http://127.0.0.1:${PORT}/`;
 const fail = (m) => { console.error("FAIL:", m); process.exitCode = 1; throw new Error(m); };
@@ -13,11 +13,9 @@ try {
   const addIn = async (col, title) => { const i = column(col).locator(".add-card input"); await i.fill(title); await i.press("Enter"); await hasTitle(title); };
   const fsList = (path) => p.evaluate((path) => window.riftpipe.listDir(path), path);
   const fsRead = (path) => p.evaluate((path) => window.riftpipe.readFile(path), path);
-  const rowHas = (id, text, present = true) => p.waitForFunction(
-    async ([id, text, present]) => ((await window.riftpipe.readFile(`tickets/${id}/row.toml`)) ?? "").includes(text) === present,
-    [id, text, present],
-    { timeout: 8000 },
-  );
+  /** row.toml once it does (or doesn't) include `text`. */
+  const rowHas = (id, text, present = true) =>
+    waitForFile(p, `tickets/${id}/row.toml`, (row) => row.includes(text) === present, `row.toml ${present ? "never got" : "kept"} ${text}`);
   const chipText = () => p.locator(".card", { hasText: "assign me" }).locator(".assignee-chip").textContent({ timeout: 8000 });
   const openCard = async (title) => {
     await p.locator(".card .title-link", { hasText: title }).click();
@@ -94,8 +92,8 @@ try {
 
   await openCard("assign me");
   await p.locator(".drawer .assignee-remove").click();
-  await rowHas(id, "assignee", false);
-  if (!(await fsRead(`tickets/${id}/row.toml`))?.includes('column = "Todo"')) fail("unassigning must not move the card");
+  const unassigned = await rowHas(id, "assignee", false);
+  if (!unassigned.includes('column = "Todo"')) fail(`unassigning must not move the card: row.toml = ${JSON.stringify(unassigned)}`);
   await closeCard();
   await p.waitForFunction(() => ![...document.querySelectorAll(".card")].some((c) => c.textContent?.includes("assign me") && c.querySelector(".assignee-chip")), null, { timeout: 8000 });
   console.log("✓ × unassigns: the field is deleted and the chip goes");
