@@ -1,30 +1,52 @@
-# riftpipe kanban
+# riftboard
 
-A super-simple, file-backed kanban board. **SolidJS + Vite** frontend — and
-**there is no server**: the board domain is plain TypeScript (`src/board.ts`:
-parse/serialize `board.md`, `row.toml`, `card.md`, comments, card positions)
-on top of riftpipe's generic **file API** (`src/fs.ts` wraps the wasm exports
-`readFile`/`writeFile`/`listDir` + a `watch` fed by `riftpipe:file-changed`).
-The wasm comes from [`wasm/pkg`](wasm/) — `kanban-wasm`, a thin passthrough that
-links the generic `riftpipe-web` crate (no kanban Rust), so one bundle exports
-the file API, the sync entries (`irohConnect`, …), the auth surface, and the
-event log. The board lives in the browser's private filesystem (OPFS); peers
-sync directly over iroh / the gossip mesh. The app is a static bundle plus a
-wasm payload.
+A kanban board that syncs live, peer to peer and end-to-end encrypted, between browsers, terminals and
+coding agents. No server holds your board.
 
-Native machines participate through riftpipe's **generic verbs** (the binary
-has no kanban code):
+## Why
 
-- `riftpipe connect <connection-id> ./board` — sync a browser peer's board
-  into a real on-disk directory (edit `card.md` in vim, it converges);
-- `riftpipe serve ./dist` — statically host the built app (or any dir) with
-  live SSE change events.
+- One markdown file per card, on your own disk.
+- Live P2P sync over riftpipe (iroh), end-to-end encrypted, with access control (open or restricted
+  boards, requests/approve).
+- A CLI built for coding agents: `riftboard list/show/create/move/comment`.
+- History and comments per card.
 
-(Earlier server implementations — a Deno reference server and a Rust
-`kanban-server` — have been removed: the wasm payload *is* the backend.)
+## Quick start (no Rust needed)
 
-> This is a **separate project** from the riftpipe core (different stack, own
-> tooling). They compose through the filesystem (or OPFS in the browser).
+1. Open https://earv1.github.io/riftboard/ and create a board; copy its share link.
+2. Install `riftpipe` (https://github.com/earv1/riftpipe/releases) and `riftboard`
+   (https://github.com/earv1/riftboard/releases): download the tarball for your machine, check the
+   `.sha256`, put the binary on `PATH`.
+3. Keep a synced copy on disk — copy the two commands from [`docs/riftboard-cli.md`](docs/riftboard-cli.md)
+   §4 verbatim: `riftpipe boards join - [--as <slug>]` (paste the link) and `riftpipe boards run`.
+4. Use it from a terminal or an agent: `riftboard boards`, `riftboard list <board>`,
+   `riftboard create <board> --title "First card" --author me` (check flag names against
+   `riftboard --help`).
+
+## How it compares
+
+| | riftboard | Backlog.md | beads | vibe-kanban |
+|---|---|---|---|---|
+| Storage | markdown files per card on each device | markdown files per task in your repo | Dolt DB in `.beads/` | app database |
+| Sync | live P2P, E2E encrypted | through git commits | through git commits | none (one machine) |
+| Web board | yes (static app, any browser) | local web UI | no | yes |
+| Agents | CLI (`riftboard`) | CLI + MCP | CLI + MCP | runs agents in worktrees |
+| Access control | open/restricted boards, requests, approve | git permissions | git permissions | — |
+| License | AGPL-3.0-only | MIT | MIT | Apache-2.0 |
+
+riftboard tracks work; it doesn't run agents (vibe-kanban does).
+
+## Self-hosting
+
+The release's `riftboard-web.tar.gz` is a static site; a `config.json` with `{"newBoards": false}` next
+to it makes it join-only (see [Join-only sites](#join-only-sites) below). An always-on peer for a board
+is `riftpipe boards run`; see [`deploy/riftboard.Dockerfile`](deploy/riftboard.Dockerfile) for one way
+to package it.
+
+## Built on riftpipe
+
+riftboard is a kanban app built on top of [riftpipe](https://github.com/earv1/riftpipe), the
+peer-to-peer, end-to-end encrypted sync engine — see [docs/riftpipe.md](docs/riftpipe.md).
 
 ## The board is just files
 
@@ -277,5 +299,5 @@ all passing WCAG 2.2 AA contrast (`themes.test.ts`).
 
 ## License
 
-`AGPL-3.0-only` ([LICENSE](LICENSE)). The riftpipe crates it builds on (`riftpipe-core`, `riftpipe-web`) are
+riftboard is `AGPL-3.0-only` ([LICENSE](LICENSE)); the vendored `vendor/riftpipe/rows.ts` is
 `MIT OR Apache-2.0`.
