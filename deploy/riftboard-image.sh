@@ -13,7 +13,7 @@ image_node
 IMAGE="$PUSH_REGISTRY/riftboard:$TAG"
 echo "[fastloop] image on $IMAGE_CTX (${BUILDQ_NODE:-unqueued})" >&2
 if ! docker --context "$IMAGE_CTX" build -f "$HERE/riftboard.Dockerfile" -t "$IMAGE" --platform linux/amd64 --progress=plain \
-     --build-arg RIFTPIPE_COMMIT="$COMMIT" "$CTX_DIR" >"$LOG" 2>&1; then
+     --build-arg RIFTBOARD_COMMIT="$COMMIT" --build-arg RIFTPIPE_VERSION="$("$HERE/riftpipe.sh" version)" "$CTX_DIR" >"$LOG" 2>&1; then
   tail -30 "$LOG" >&2; echo "[fastloop] image build FAILED" >&2; exit 1
 fi
 docker --context "$IMAGE_CTX" push -q "$IMAGE" >/dev/null

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The fast loop (docs/ci.md): a committed change → the gate → the riftboard image → live, in one command.
+# The fast loop (deploy/README.md): a committed change → the gate → the riftboard image → live, in one command.
 #
 #   deploy/fastloop.sh [<tag>] [--staging] [--no-deploy] [--no-image]
 #   deploy/fastloop.sh --next-tag            print the default tag and exit
@@ -14,10 +14,10 @@
 #   4. deploy: deploy/riftboard-deploy.sh — homeserver bump PR, merged, Flux reconcile, rollout, /version.txt check
 #      (--staging: the riftboard-staging instance instead of the live board)
 #   --no-image stops after the gate (implies --no-deploy); --no-deploy stops after the push.
-# Prints each stage's time. Budget: ≤ 5 min warm (docs/ci.md → Measured).
+# Prints each stage's time. Budget: ≤ 5 min warm (deploy/README.md).
 set -euo pipefail
-# The deploy gate is normal tier in the build queue (homeserver docs/build-queue.md), never high: riftpipe is a
-# low-priority project and waits behind the owner's others (docs/ci.md → The build queue).
+# The deploy gate is normal tier in the build queue (homeserver docs/build-queue.md), never high: riftboard is a
+# low-priority project and waits behind the owner's others (riftpipe docs/ci.md → The build queue).
 export BUILDQ_TIER=normal
 cd "$(dirname "$0")/.."
 . deploy/maintainer-env.sh   # REGISTRY, from RIFTPIPE_TAILNET (deploy/README.md)

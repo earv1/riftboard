@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034 # IMAGE_CTX and PUSH_REGISTRY are for the scripts that source this.
-# deploy/image-node.sh — sourced by the image scripts (deploy/riftboard-image.sh, deploy/ci/push-dev-image.sh).
+# deploy/image-node.sh — sourced by deploy/riftboard-image.sh.
 # An image build runs on the node its build-queue slot is on (homeserver docs/build-queue.md): nas-worker when that
 # slot and daemon are free, hal otherwise. The lease and the Docker daemon must always agree, so the context comes
 # from buildq's BUILDQ_NODE, never from a fixed `--context hal`.
