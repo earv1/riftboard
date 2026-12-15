@@ -198,7 +198,8 @@ Deno.test("boardReload — an incoming card paints before board.md and survives 
   assert.deepEqual(s.log, ["full", `patch ${id}`, "full"]);
   assert.deepEqual(columns, ["Backlog", "Done"]);
   assert.equal(hasBoardMd, true);
-  assert.equal(cards[0].column, "Backlog");
+  // No row.toml has arrived: the card is in the Unknown column (boardFormat.ts rowProblem), not dropped.
+  assert.deepEqual([cards[0].column, cards[0].rowProblem], ["Unknown", { kind: "row-missing" }]);
   assert.deepEqual(s.titles(), ["incoming"]);
 
   await s.fs.write(`alpha/${cardMd(id)}`, "# changed\n");
