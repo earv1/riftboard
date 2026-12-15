@@ -11,9 +11,11 @@ All notable changes to riftboard are recorded here. The format follows
   a joiner that reloads keeps waiting with the same safety code (riftpipe v0.1.1).
 
 ### Changed
+- One access request: "Ask to edit", on Restricted and Viewer boards alike ("Ask to join" is gone). The owner
+  approves it once and the person reads and edits; while waiting it shows "asked to edit" with its safety code.
 - Depends on riftpipe v0.1.1.
-- The gate's smoke tier covers browser-to-browser ask to join / ask to edit and approve (`e2e/ask-to-join.mjs`,
-  `e2e/ask-to-edit.mjs`).
+- The gate's smoke tier covers browser-to-browser ask to edit and approve on both board types
+  (`e2e/ask-to-edit.mjs`).
 
 ## [0.1.1] - 2026-12-15
 

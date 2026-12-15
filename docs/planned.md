@@ -68,7 +68,7 @@ A working vertical slice over a board *directory* (no SQLite, no new sync engine
 - **Claim / request-to-join auth bar, with epoch-sealed read revocation:** the
   first opener claims the board (becomes the owner; content is now sealed
   under a rotating epoch key); others see "no access" until approved and can
-  "Ask to join" under a name (prefilled "<browser> on <OS>", like the CLI's
+  "Ask to edit" under a name (prefilled "<browser> on <OS>", like the CLI's
   `--name`), then see their request's safety code while they wait, to compare
   with the owner's inbox or `riftpipe requests` (`e2e/request-approve.mjs`);
   the owner approves from an inbox and can **Remove** a member
@@ -85,7 +85,8 @@ A working vertical slice over a board *directory* (no SQLite, no new sync engine
   (Admin) changes live (`setBoardAccess`; protocol v7). On a Viewer board a
   non-member gets a read-only board and card view ("👁 View only", no add-card,
   drag, checkbox, delete or comment controls) with **Ask to edit**; once
-  approved it edits. Switching to Restricted rotates the read key
+  approved it edits. "Ask to edit" is the only request on either board type: one approval
+  makes the person a member, who reads and edits (`e2e/ask-to-edit.mjs`). Switching to Restricted rotates the read key
   (`e2e/access-dial.mjs`).
 - **Recovered files:** files a pre-board-scoping version left in the never-synced
   `.legacy-root/` quarantine are listed under the topbar's "Recovered files (N)";
