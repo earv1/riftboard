@@ -1,6 +1,6 @@
 // A ticket's row (`tickets/<id>/row.toml`): its table spec and the structural changes a card patch
 // writes. Pure — no file I/O — so it is unit-testable without the wasm file API.
-import type { TableSpec, Value } from "../../../npm/src/rows.ts";
+import type { TableSpec, Value } from "../vendor/riftpipe/rows.ts";
 
 /** The tickets table: one row per card (`tickets/<id>/row.toml`), `card.md` its text field. */
 export const TICKETS: TableSpec = {

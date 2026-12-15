@@ -21,7 +21,7 @@ const names = Array.from({ length: N }, (_, i) => String.fromCharCode(65 + i));
 const ownAddMs = [];
 // How long a page gets to show its own new card. Measured on hal (tk_b244c31b): idle max 1.9 s
 // (140 adds), and periodic runs that pass take at most 105 s. The periodic failures of 12-06 and
-// 12-09 were adds that went past the old 15 s. Next to a busy cargo build (runs of 72-284 s, which
+// 12-09 were adds that went past the old 15 s. Next to a busy rustc build (runs of 72-284 s, which
 // is harsher than the periodic tier), most adds took 1-12 s, but the second tab's (A2's) phase 4 add
 // took up to 41.9 s. 60 s covers that and matches this test's other convergence waits.
 const OWN_ADD_TIMEOUT_MS = 60000;

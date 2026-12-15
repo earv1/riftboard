@@ -1,29 +1,25 @@
 #!/usr/bin/env bash
 # e2e-harness: runs the other run-*.sh scripts (the periodic mode skips it)
-# projects/kanban/e2e/run-suite.sh smoke <out dir>
+# e2e/run-suite.sh smoke <out dir>
 #   smoke     the gate's browser tier (docs/ci.md): the specs in smoke.txt, minus the e2e entries of
 #             deploy/ci/quarantine.txt, $SMOKE_JOBS (default 6) at a time against one `vite preview` of the ALREADY BUILT
-#             projects/kanban/dist (deploy/ci/gate.sh builds it). A failed spec is retried once; passing then
+#             dist (deploy/ci/gate.sh builds it). A failed spec is retried once; passing then
 #             makes it "flaky" (the gate passes and prints it: quarantine it).
 #             The gate runs it under deploy/ci/hermetic-net.sh (local relays: docs/ci.md → Hermetic network).
 #             SMOKE_ONLY="<spec> …" runs just those specs instead of smoke.txt (by-hand checks).
-#   periodic  every run-*.sh test script, one at a time, no retries; builds the native binary, the wasm and the bundle once and runs the scripts with E2E_PREBUILT=1 (timeout 900 s each). A failed build is the row "build fail".
+#   periodic  every run-*.sh test script, one at a time, no retries; riftpipe is deploy/riftpipe.sh bin (the pinned release; with RIFTPIPE_SRC=<riftpipe checkout>, that checkout's trunk: riftpipe's periodic run sets it); builds the wasm and the bundle once and runs the scripts with E2E_PREBUILT=1 (timeout 900 s each). A failed build is the row "build fail".
 #             A script with a "# e2e-harness: <what it is>" line (a harness or tool, not a test: run-repeat.sh, run-under-load.sh,
 #             run-shot-card-modal.sh, this one) is skipped. A script that fails on its usage line is named as a likely unmarked harness.
 # Writes <out dir>/<spec>.log (and <spec>.retry.log) and <out dir>/results.tsv: name<TAB>pass|fail|flaky<TAB>seconds.
 # Exit 0 = no "fail" row. Port: $SMOKE_PORT (default 8390).
 set -uo pipefail
 MODE="${1:?usage: run-suite.sh smoke|periodic <out dir>}"; OUT="${2:?usage: run-suite.sh smoke|periodic <out dir>}"
-E2E="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$E2E/../../.." && pwd)"
+E2E="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$E2E/.." && pwd)"
 mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"; : >"$OUT/results.tsv"
 QUARANTINED=""; [ -x "$ROOT/deploy/ci/quarantine.sh" ] && QUARANTINED="$("$ROOT/deploy/ci/quarantine.sh" e2e-list)"
 
-# npm ci only when package-lock.json changed since the last install (node_modules persists on hal).
-npm_deps() {
-  ( cd "$E2E" && { shasum -a 256 -c --status node_modules/.lock-sha256 2>/dev/null || {
-      npm ci --no-audit --no-fund >"$OUT/npm.log" 2>&1 && shasum -a 256 package-lock.json >node_modules/.lock-sha256; }; } ) \
-    || { echo "npm ci failed"; tail -8 "$OUT/npm.log"; exit 1; }
-}
+# npm ci + a matching chromium, only when something's missing (node_modules persists on hal): e2e/ensure-deps.sh
+npm_deps() { . "$E2E/ensure-deps.sh"; }
 
 # run_spec <spec> <log>: one spec against the shared preview; prints its seconds; returns node's status.
 run_spec() {
@@ -33,10 +29,10 @@ run_spec() {
 }
 
 smoke() {
-  [ -f "$ROOT/projects/kanban/dist/index.html" ] || { echo "no projects/kanban/dist: build the bundle first"; exit 2; }
+  [ -f "$ROOT/dist/index.html" ] || { echo "no dist: build the bundle first"; exit 2; }
   npm_deps
   SMOKE_PORT="${SMOKE_PORT:-8390}"
-  ( cd "$ROOT/projects/kanban" && exec deno run -A npm:vite preview --port "$SMOKE_PORT" --strictPort ) >"$OUT/preview.log" 2>&1 &
+  ( cd "$ROOT" && exec deno run -A npm:vite preview --port "$SMOKE_PORT" --strictPort ) >"$OUT/preview.log" 2>&1 &
   PREVIEW=$!; trap 'kill $PREVIEW 2>/dev/null' EXIT
   for _ in $(seq 1 100); do curl -fsS "http://127.0.0.1:$SMOKE_PORT/" >/dev/null 2>&1 && break; sleep 0.2; done
   curl -fsS "http://127.0.0.1:$SMOKE_PORT/" >/dev/null 2>&1 || { echo "vite preview did not start"; tail -20 "$OUT/preview.log"; exit 1; }
@@ -65,12 +61,14 @@ smoke() {
 
 periodic() {
   local t0=$SECONDS s name rc usage_line msg fail=0
-  if ! { ( cd "$ROOT" && cargo build --quiet --bin riftpipe ) \
-      && ( cd "$ROOT/projects/kanban/wasm" && wasm-pack build --no-opt --target web --out-dir pkg ) \
-      && "$ROOT/deploy/ci/wasm-opt-cached.sh" "$ROOT/projects/kanban/wasm/pkg/kanban_wasm_bg.wasm" \
-      && ( cd "$ROOT/projects/kanban" && deno install -q && deno task build ); } >"$OUT/build.log" 2>&1; then
+  if ! { "$ROOT/deploy/riftpipe.sh" link-src \
+      && RIFTPIPE_BIN="$("$ROOT/deploy/riftpipe.sh" bin)" \
+      && ( cd "$ROOT/wasm" && wasm-pack build --no-opt --target web --out-dir pkg ) \
+      && "$ROOT/deploy/ci/wasm-opt-cached.sh" "$ROOT/wasm/pkg/kanban_wasm_bg.wasm" \
+      && ( cd "$ROOT" && deno install -q && deno task build ); } >"$OUT/build.log" 2>&1; then
     printf 'build\tfail\t%s\n' $((SECONDS - t0)) >>"$OUT/results.tsv"; echo "e2e build failed"; tail -20 "$OUT/build.log"; exit 1
   fi
+  export RIFTPIPE_BIN
   npm_deps
   for s in "$E2E"/run-*.sh; do
     name="$(basename "$s" .sh)"; name="${name#run-}"

@@ -12,6 +12,7 @@ import { type CardRow, cardJson, filterCards, formatCardLine, type Filter, sortC
 import { cliEventLogger, deviceIdFor, installId, withFileLock } from "./cliEvents.ts";
 import { denoFs } from "./denoFs.ts";
 import { DEFAULT_WEB_URL, resolveConfig } from "./config.ts";
+import { VERSION } from "./version.ts";
 import { cardShareLink } from "../src/projects.ts";
 import { boardFingerprint } from "../src/boardList.ts";
 import { boardTopic } from "./boardTopic.ts";
@@ -58,6 +59,7 @@ write (need --author / RIFTBOARD_AUTHOR; each ends with one line on stderr: "syn
   attach <board> <id> <file> [--name N] [--no-link]   copy a file into the card's attachments; an image (png/jpg/gif/webp) is also shown at the end of the description
   rename <board> --name N                 change a board's name (synced: every device sees it)
   archive <board> [<id>]                  move every card in the Done column (or just <id>, which must be done) to the board's archive
+  riftboard --version             print the version
 
 dir:    the folder holding one folder per board: --dir, else $RIFTBOARD_DIR, else \`dir\` in ~/.config/riftboard/config.toml, else ~/boards. Boards on riftpipe's list (~/.config/riftpipe/boards.toml) are found wherever they live.
 author: --author, else $RIFTBOARD_AUTHOR, else \`author\` in the config file
@@ -101,6 +103,7 @@ interface Flags {
   stdin: boolean;
   noLink: boolean;
   help: boolean;
+  version: boolean;
 }
 
 const FLAG_KEY: Record<string, keyof Flags> = {
@@ -137,6 +140,7 @@ const FLAG_KEY: Record<string, keyof Flags> = {
   stdin: "stdin",
   "no-link": "noLink",
   help: "help",
+  version: "version",
 };
 const REPEATABLE_FLAGS = new Set(["column", "tag", "no-tag", "add-tag", "remove-tag", "assignee"]);
 const VALUE_FLAGS = new Set([
@@ -175,6 +179,7 @@ const BOOL_FLAGS = new Set([
   "stdin",
   "no-link",
   "help",
+  "version",
 ]);
 
 function newFlags(): Flags {
@@ -198,6 +203,7 @@ function newFlags(): Flags {
     stdin: false,
     noLink: false,
     help: false,
+    version: false,
   };
 }
 
@@ -263,6 +269,10 @@ export async function run(argv: string[], io: Io): Promise<number> {
   const { flags, positional } = parsed;
   if (flags.help) {
     printUsage(io.out);
+    return 0;
+  }
+  if (flags.version) {
+    io.out(`riftboard ${VERSION}`);
     return 0;
   }
   const [command, ...rest] = positional;

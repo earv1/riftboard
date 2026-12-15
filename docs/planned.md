@@ -18,9 +18,9 @@ Companion design docs (co-located here):
   HTTP surface, web UI, and **editor integrations**.
 - [`cm6-editor.md`](cm6-editor.md) — **RETIRED** (an in-app CodeMirror editor;
   out of scope per the principle below, kept only as historical analysis).
-- background: [`../../../docs/planned/db-sync.md`](../../../docs/planned/db-sync.md)
+- background: [`../../../docs/planned/db-sync.md`](https://github.com/earv1/riftpipe/blob/v0.1.0/docs/planned/db-sync.md)
   (why files, not SQLite/cr-sqlite) and the core
-  [`DESIGN.md`](../../../DESIGN.md) (the `Syncer` seam, folder sync §17,
+  [`DESIGN.md`](https://github.com/earv1/riftpipe/blob/v0.1.0/DESIGN.md) (the `Syncer` seam, folder sync §17,
   snapshot-race §16).
 
 ---
@@ -212,7 +212,7 @@ Concretely:
   `card.md` (with clobber-safety). It is deliberately *not* a collaborative
   editor — we do not grow a CRDT editor in the browser.
 - Char-level collaborative prose editing comes from **bridging a real editor** to
-  riftpipe's `--pipe` protocol (the [`nvim/riftpipe.lua`](../../../nvim/riftpipe.lua)
+  riftpipe's `--pipe` protocol (the [`nvim/riftpipe.lua`](https://github.com/earv1/riftpipe/blob/v0.1.0/nvim/riftpipe.lua)
   bridge already does exactly this for an arbitrary file). The editor *is* the
   collaborative surface; the app just hands it the file.
 - This is why [`cm6-editor.md`](cm6-editor.md) (an in-app CodeMirror 6 CRDT pane)
@@ -241,7 +241,7 @@ Roughly priority order. Most of this is *wiring and UI*, not new sync code.
   editing (today comments render but can only be added and deleted).
 - **Editor integrations** (the sanctioned path for "better editing"):
   - **Neovim bridge** — open a card's `card.md` through riftpipe's `--pipe` for
-    live, char-level editing, reusing [`nvim/riftpipe.lua`](../../../nvim/riftpipe.lua)
+    live, char-level editing, reusing [`nvim/riftpipe.lua`](https://github.com/earv1/riftpipe/blob/v0.1.0/nvim/riftpipe.lua)
     (`RIFTPIPE_ARGS="share .../tickets/<id>/card.md --pipe"`). The web UI can
     offer a one-click "open this card in Neovim" handoff.
   - **VS Code** — open the card file / workspace; folder sync keeps it converged.
@@ -311,7 +311,7 @@ These need work in the riftpipe *core*, not just the app:
 - **Folder move/delete sync** — deletes are *done*: "delete a card" really
   deletes `tickets/<id>/` and syncs (tree/mesh deletes, see
   [`data-model.md`](data-model.md) §Deletes). Moves are still open: track
-  resources by stable id, not path ([`DESIGN.md`](../../../DESIGN.md) §17 TODO);
+  resources by stable id, not path ([`DESIGN.md`](https://github.com/earv1/riftpipe/blob/v0.1.0/DESIGN.md) §17 TODO);
   a move/rename is a delete + create today. Tombstone GC follows.
 - **`--memory` boards** — keep the tree in RAM (memory backings) and surface
   resources in the `process` file (size + hash) for ephemeral boards.
@@ -321,7 +321,7 @@ These need work in the riftpipe *core*, not just the app:
 ## Notes / invariants
 
 - **Edits are small, targeted file writes** (one card's file, not a whole-board
-  rewrite), so the snapshot-race window ([`DESIGN.md`](../../../DESIGN.md) §16)
+  rewrite), so the snapshot-race window ([`DESIGN.md`](https://github.com/earv1/riftpipe/blob/v0.1.0/DESIGN.md) §16)
   stays tiny and the per-file CRDT/LWW means overlap never loses data.
 - **No native build, no external DB** — pure reuse of riftpipe's shipped folder
   sync (text-crdt + rsync via the manifest globs).

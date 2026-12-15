@@ -71,6 +71,14 @@ Deno.test("riftboard boards — lists every board", async () => {
   });
 });
 
+Deno.test("riftboard --version — prints the version", async () => {
+  await withFixture(async ({ dir }) => {
+    const { code, out } = await runCli(dir, ["--version"]);
+    assert.equal(code, 0);
+    assert.deepEqual(out, ["riftboard 0.1.0"]);
+  });
+});
+
 Deno.test("riftboard list — combinable filters: project, column, groomed, open, json", async () => {
   await withFixture(async ({ dir, ids }) => {
     const { code, out } = await runCli(dir, ["list", "alpha", "--column", "Todo", "--groomed", "--open", "--json"]);
@@ -764,7 +772,7 @@ Deno.test("riftboard link — prints the card's web link (?b=<board>&card=<id>, 
   await withFixture(async ({ dir, ids }) => {
     const def = await runCli(dir, ["link", "alpha", ids.a1]);
     assert.equal(def.code, 0, def.err.join("\n"));
-    assert.deepEqual(def.out, [`https://riftboard.example.ts.net/?b=alpha&card=${ids.a1}`]);
+    assert.deepEqual(def.out, [`https://earv1.github.io/riftboard/?b=alpha&card=${ids.a1}`]);
     assert.equal(def.out[0].includes("#"), false);
 
     const env = await runCli(dir, ["link", "beta", ids.b1], "", { RIFTBOARD_WEB_URL: "http://localhost:5173/app/" });
@@ -799,18 +807,18 @@ Deno.test("riftboard link — fp=<the first 8 hex of the topic> when riftpipe ke
     await Deno.mkdir(`${dir}/alpha/.riftpipe-sync/${topic}`, { recursive: true });
     const one = await runCli(dir, ["link", "alpha", ids.a1]);
     assert.equal(one.code, 0, one.err.join("\n"));
-    assert.deepEqual(one.out, [`https://riftboard.example.ts.net/?b=alpha&fp=01234567&card=${ids.a1}`]);
+    assert.deepEqual(one.out, [`https://earv1.github.io/riftboard/?b=alpha&fp=01234567&card=${ids.a1}`]);
     const json = await runCli(dir, ["--json", "link", "alpha", ids.a1]);
     assert.deepEqual(JSON.parse(json.out[0]), {
       board: "alpha",
       id: ids.a1,
-      url: `https://riftboard.example.ts.net/?b=alpha&fp=01234567&card=${ids.a1}`,
+      url: `https://earv1.github.io/riftboard/?b=alpha&fp=01234567&card=${ids.a1}`,
     });
     // beta has no records dir: no fp.
-    assert.deepEqual((await runCli(dir, ["link", "beta", ids.b1])).out, [`https://riftboard.example.ts.net/?b=beta&card=${ids.b1}`]);
+    assert.deepEqual((await runCli(dir, ["link", "beta", ids.b1])).out, [`https://earv1.github.io/riftboard/?b=beta&card=${ids.b1}`]);
     // Two topics (the dir held another board once): which is current is unknown, so no fp.
     await Deno.mkdir(`${dir}/alpha/.riftpipe-sync/${"f".repeat(64)}`);
-    assert.deepEqual((await runCli(dir, ["link", "alpha", ids.a1])).out, [`https://riftboard.example.ts.net/?b=alpha&card=${ids.a1}`]);
+    assert.deepEqual((await runCli(dir, ["link", "alpha", ids.a1])).out, [`https://earv1.github.io/riftboard/?b=alpha&card=${ids.a1}`]);
   });
 });
 

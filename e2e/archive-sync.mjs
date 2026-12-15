@@ -15,7 +15,7 @@ import { setTimeout as sleep } from "timers/promises";
 
 const PORT = process.env.PORT || "8180";
 const NDIR = process.env.NDIR;
-const BIN = process.env.BIN || "./target/debug/riftpipe";
+const BIN = process.env.BIN || process.env.RIFTPIPE_BIN || "riftpipe";
 const base = `http://127.0.0.1:${PORT}/`;
 const rnd = Math.random().toString(16).slice(2, 7);
 

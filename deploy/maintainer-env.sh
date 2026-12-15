@@ -1,10 +1,10 @@
 # shellcheck shell=bash
-# deploy/maintainer-env.sh — sourced by the maintainer's deploy scripts (deploy/fastloop.sh, deploy/image-node.sh,
+# deploy/maintainer-env.sh — sourced by the maintainer's deploy scripts (deploy/fastloop.sh, deploy/hal-check.sh, deploy/image-node.sh,
 # deploy/riftboard-deploy.sh). The private hostnames live outside the repo: RIFTPIPE_TAILNET (the tailnet's DNS
 # suffix, like example.ts.net) from the environment, else from $RIFTPIPE_MAINTAINER_ENV (default
-# ~/.config/riftpipe/maintainer.env, VAR=value lines). Sets REGISTRY: $RIFTPIPE_REGISTRY, else
+# ~/.config/riftpipe/maintainer.env, VAR=value lines). RIFTPIPE_DIR (a riftpipe checkout: deploy/hal-check.sh runs its hal-check) comes from the same file. Sets REGISTRY: $RIFTPIPE_REGISTRY, else
 # docker-registry.$RIFTPIPE_TAILNET. See deploy/README.md.
-if [ -z "${RIFTPIPE_TAILNET:-}" ]; then
+if [ -z "${RIFTPIPE_TAILNET:-}" ] || [ -z "${RIFTPIPE_DIR:-}" ]; then
   _rp_env="${RIFTPIPE_MAINTAINER_ENV:-$HOME/.config/riftpipe/maintainer.env}"
   if [ -f "$_rp_env" ]; then
     # shellcheck disable=SC1090

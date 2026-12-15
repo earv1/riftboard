@@ -1,11 +1,13 @@
-name: Deploy kanban to GitHub Pages
+name: Deploy riftboard to GitHub Pages
 
 # Builds the in-browser kanban (wasm core + SolidJS bundle) and publishes it to
 # GitHub Pages. Configure the signaling server (and optional STUN/TURN) via repo
-# variables — see docs/deploy-pages.md. Runs by hand only (Actions → "Deploy kanban to
-# GitHub Pages" → Run workflow): pushing the trunk doesn't deploy.
+# variables — see docs/deploy-pages.md. Runs by hand, or on a v* tag (the release workflow's
+# web job builds the same bundle for the release artifact; this job publishes it to Pages).
 on:
   workflow_dispatch:
+  push:
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -33,7 +35,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('wasm/Cargo.lock') }}
 
       - name: Install wasm-pack
         run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
@@ -45,7 +47,7 @@ jobs:
           echo "AR_wasm32_unknown_unknown=llvm-ar" >> "$GITHUB_ENV"
 
       - name: Build wasm package (kanban-wasm bundles riftpipe-web)
-        run: cd projects/kanban/wasm && wasm-pack build --target web --out-dir pkg
+        run: cd wasm && wasm-pack build --target web --out-dir pkg
 
       - uses: denoland/setup-deno@v2
         with:
@@ -62,14 +64,14 @@ jobs:
           VITE_TURN: ${{ vars.TURN_URL }}
           VITE_TURN_USER: ${{ vars.TURN_USER }}
           VITE_TURN_PASS: ${{ secrets.TURN_PASS }}
-        run: cd projects/kanban && deno task build
+        run: deno task build
 
       - name: Add SPA fallback (deep links / #ids)
-        run: cp projects/kanban/dist/index.html projects/kanban/dist/404.html
+        run: cp dist/index.html dist/404.html
 
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: projects/kanban/dist
+          path: dist
 
   deploy:
     needs: build

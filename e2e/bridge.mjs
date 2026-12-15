@@ -16,7 +16,7 @@ if (process.env.TURN_URL) {
     `&turnpass=${encodeURIComponent(process.env.TURN_PASS || "")}`;
 }
 // 127.0.0.1 (not localhost) so the browser and the IPv4-bound signal server agree.
-const url = `http://127.0.0.1:${PORT}/projects/kanban/e2e/bridge.html?signal=${encodeURIComponent(SIGNAL_URL)}${turnQuery}#${ROOM}`;
+const url = `http://127.0.0.1:${PORT}/e2e/bridge.html?signal=${encodeURIComponent(SIGNAL_URL)}${turnQuery}#${ROOM}`;
 
 const browser = await chromium.launch();
 let code = 1;

@@ -26,7 +26,7 @@ import { join } from "path";
 
 const PORT = process.env.PORT || "8143";
 const WORK = process.env.WORK;
-const BIN = process.env.BIN || "./target/debug/riftpipe";
+const BIN = process.env.BIN || process.env.RIFTPIPE_BIN || "riftpipe";
 const base = `http://127.0.0.1:${PORT}/`;
 const fail = (m) => { throw new Error(m); };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));

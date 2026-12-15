@@ -8,3 +8,5 @@ board/events/
 .vite/
 board-live/
 dist-cli/
+/target/
+/wasm/.cargo/

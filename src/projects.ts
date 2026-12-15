@@ -1,6 +1,6 @@
 // Board & view helpers — pure, no I/O (unit-tested in projects.test.ts).
 
-import { isValidId } from "../../../npm/src/rows.ts";
+import { isValidId } from "../vendor/riftpipe/rows.ts";
 import { isBoardFingerprint, isValidBoardSlug } from "./boardList.ts";
 
 type Ev = { kind: string; [field: string]: unknown };

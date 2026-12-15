@@ -4,7 +4,8 @@
 # still connect, the worst-case path a symmetric/CGNAT pair lands on works.
 # This stage: two native webrtc-rs peers, relay-only, through coturn.
 set -uo pipefail
-ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/deploy/riftpipe-bin.sh"
 cd "$ROOT"
 SIGPORT=9025
 TURNPORT=3478
@@ -12,7 +13,6 @@ TURN_USER=testuser
 TURN_PASS=testpass
 ROOM="relay-$(openssl rand -hex 4)"
 
-[ -n "${E2E_PREBUILT:-}" ] || cargo build --quiet --bin riftpipe || exit 1
 
 echo "== starting coturn (TURN) + signaling =="
 # Newer coturn (4.18) dropped --no-dtls (DTLS is off unless --dtls) and
@@ -23,7 +23,7 @@ turnserver -n --lt-cred-mech --user "$TURN_USER:$TURN_PASS" --realm riftpipe \
   --allow-loopback-peers --no-cli \
   --min-port 49200 --max-port 49260 --log-file=/tmp/turn.log --simple-log --no-stdout-log >/dev/null 2>&1 &
 TURN=$!
-./target/debug/riftpipe signal --port $SIGPORT >/tmp/relay-signal.log 2>&1 &
+"$RIFTPIPE_BIN" signal --port $SIGPORT >/tmp/relay-signal.log 2>&1 &
 SIGNAL=$!
 trap 'kill $TURN $SIGNAL 2>/dev/null' EXIT
 # Wait until coturn is actually listening on UDP 3478.
@@ -36,9 +36,9 @@ export RIFTPIPE_TURN_USER="$TURN_USER"
 export RIFTPIPE_TURN_PASS="$TURN_PASS"
 
 echo "== two native peers, RELAY-ONLY, room $ROOM =="
-( ./target/debug/riftpipe webrtc-echo "$ROOM" --signal "ws://127.0.0.1:$SIGPORT" --send ping-a ) >/tmp/relay-a.log 2>&1 &
+( "$RIFTPIPE_BIN" webrtc-echo "$ROOM" --signal "ws://127.0.0.1:$SIGPORT" --send ping-a ) >/tmp/relay-a.log 2>&1 &
 sleep 0.6
-( ./target/debug/riftpipe webrtc-echo "$ROOM" --signal "ws://127.0.0.1:$SIGPORT" --send ping-b ) >/tmp/relay-b.log 2>&1 &
+( "$RIFTPIPE_BIN" webrtc-echo "$ROOM" --signal "ws://127.0.0.1:$SIGPORT" --send ping-b ) >/tmp/relay-b.log 2>&1 &
 
 # Wait (relay setup is slower than direct) for both GOT lines.
 for _ in $(seq 1 60); do
