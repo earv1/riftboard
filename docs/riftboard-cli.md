@@ -12,24 +12,25 @@ to reach anyone else; `riftboard` itself just edits the files.
 
 ## 2. Install
 
-Option A — a binary on `PATH` (recommended):
+Option A — a prebuilt binary (recommended):
 
 ```sh
-cd projects/kanban && deno task riftboard:compile && install -m 755 dist-cli/riftboard ~/.local/bin/riftboard
+d=riftboard-<target>   # see the release's assets for your target, e.g. aarch64-apple-darwin
+curl -fsSLO "https://github.com/earv1/riftboard/releases/latest/download/$d.tar.gz"
+curl -fsSLO "https://github.com/earv1/riftboard/releases/latest/download/$d.tar.gz.sha256"
+shasum -a 256 -c "$d.tar.gz.sha256" && tar -xzf "$d.tar.gz" && install -m 755 riftboard ~/.local/bin/riftboard
 ```
 
 (make sure `~/.local/bin` is on `PATH`).
 
-Option B — tracks the repo checkout (reinstall after a `git pull`):
+Option B — from source (reinstall after a `git pull`):
 
 ```sh
-deno install -g -f -n riftboard --allow-read --allow-write --allow-env projects/kanban/cli/riftboard.ts
+deno task riftboard:compile && install -m 755 dist-cli/riftboard ~/.local/bin/riftboard
 ```
 
-installs into `~/.deno/bin`.
-
-Install `riftpipe` itself (the sync process, see §4) with `cargo install --path .`
-from the repo root.
+Install `riftpipe` itself (the sync process, see §4) the same way, from
+https://github.com/earv1/riftpipe/releases, or with `cargo install --path .` from a riftpipe checkout.
 
 ## 3. Where the boards dir is
 
@@ -47,7 +48,7 @@ author = "claude-myapp"
 
 `author` sets the default for `--author` / `$RIFTBOARD_AUTHOR` (see §5).
 `web_url = "…"` (or `$RIFTBOARD_WEB_URL`, which wins) is the web app `riftboard
-link` makes card links on; it defaults to `https://riftboard.example.ts.net`.
+link` makes card links on; it defaults to `https://earv1.github.io/riftboard/`.
 
 ## 4. Keep local synced copies running
 
@@ -91,8 +92,8 @@ agents share an author name write two files; parallel runs under one author
 on one machine share a file and take turns appending (a `.<id>.lock` next to
 it, never synced).
 
-This deployment's hosted peer runs on `hal`, reachable only over the tailnet
-at `https://riftboard.example.ts.net`. Open it there, copy a board's share
+Open your riftboard site (the public one is https://earv1.github.io/riftboard/; a self-hosted peer
+serves its own), copy a board's share
 link (the Share button), and `riftpipe boards join` that link as above —
 restricted boards still need the one-time browser approval before a new
 device's writes reach anyone else.
@@ -234,7 +235,7 @@ session).
     title, and `--json` carries `subtasks: {"done": 3, "total": 7}`
 - attach a screenshot and show it in the card: `riftboard attach <board> <id> shot.png`
 - a card's link for the web app: `riftboard link <board> <id>` →
-  `https://riftboard.example.ts.net/?b=<board>&fp=<fingerprint>&card=<id>`
+  `https://earv1.github.io/riftboard/?b=<board>&fp=<fingerprint>&card=<id>`
   (`--json`: `{"board", "id", "url"}`). It holds no secret. `fp` is the board's
   fingerprint, the first 8 hex of its topic (what riftpipe's logs name it by),
   read from the board dir's `.riftpipe-sync/` when it contains exactly one topic
