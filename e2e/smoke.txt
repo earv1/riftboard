@@ -12,6 +12,7 @@ view-filters
 column-edit
 assignee
 card-row-edits
+unknown-column
 artifact-links
 subtasks
 themes
