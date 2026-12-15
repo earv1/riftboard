@@ -2,7 +2,7 @@
 # Browser ↔ CLI request-to-join interop over the real sealed mesh, both
 # directions: a browser owner approves a `connect --restricted --name` CLI
 # joiner from its inbox, and a CLI `--restricted` founder approves a browser's
-# "Ask to join" with `riftpipe approve <dir> <safety-code>`.
+# "Ask to edit" with `riftpipe approve <dir> <safety-code>`.
 # See request-approve.mjs.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

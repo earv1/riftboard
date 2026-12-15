@@ -312,7 +312,7 @@ export function App() {
       access: "editor", canWrite: true, epoch: 0, isAdmin: false, passkeys: 0, passkeyHere: false,
     },
   );
-  // The author's inbox: who has asked for write access (device id + safety code).
+  // The author's inbox: who has asked to edit (device id + safety code), one entry per device.
   const [pending, setPending] = createSignal<PendingRequest[]>([]);
   // Every authorized device (restricted boards): lets the owner remove one.
   const [members, setMembers] = createSignal<Member[]>([]);
@@ -354,14 +354,16 @@ export function App() {
   // The display name our access request is signed with (shown to the owner, like the CLI's --name).
   const [requestName, setRequestName] = createSignal(savedDeviceName());
   const askForAccess = () => { saveDeviceName(requestName().trim()); auth.requestAccess(requestName()); refreshAuth(); };
-  // Before asking: the name field and the ask button. After: waiting, with the safety code to
-  // compare with the one the owner sees (`riftpipe requests`, or the owner's inbox).
-  const AskOrWaiting = (p: { askClass: string; askLabel: string; what: string }) => (
+  // One request on every board type: "Ask to edit". Approving it makes this device a member, which
+  // reads and edits (a Restricted board wraps it into the read key too). Before asking: the name field
+  // and the button. After: waiting, with the safety code to compare with the one the owner sees
+  // (`riftpipe requests`, or the owner's inbox).
+  const AskOrWaiting = () => (
     <Show
       when={!authState().requested}
       fallback={
         <span class="auth-hint request-waiting">
-          ✓ {p.what} requested — waiting for the owner to approve · safety code{" "}
+          ✓ asked to edit — waiting for the owner to approve · safety code{" "}
           <b class="my-safety">{authState().myRequest?.safety}</b>
           <Show when={authState().myRequest?.name}>{(n) => <> as “<span class="my-request-name">{n()}</span>”</>}</Show>
           {" "}— the owner should see the same code
@@ -377,7 +379,7 @@ export function App() {
         value={requestName()}
         onInput={(e) => setRequestName(e.currentTarget.value)}
       />
-      <button class={p.askClass} onClick={askForAccess}>{p.askLabel}</button>
+      <button class="ask-btn" onClick={askForAccess}>Ask to edit</button>
     </Show>
   );
   const approve = (device: string) => authAction(() => auth.grantDevice(device));
@@ -1645,14 +1647,14 @@ export function App() {
           </Show>
           <Show when={authState().locked && !authState().authorized && authState().access === "restricted"}>
             <span class="auth-status no-access">🔒 Claimed · no access</span>
-            <AskOrWaiting askClass="ask-btn" askLabel="Ask to join" what="access" />
+            <AskOrWaiting />
             <Show when={canPasskey() && authState().passkeyHere}>
               <button class="passkey-link-btn" title="This is my board — join with my passkey (no approval needed)" onClick={linkPasskey}>🔑 Link with my passkey</button>
             </Show>
           </Show>
           <Show when={authState().locked && !authState().authorized && authState().access === "viewer"}>
             <span class="auth-status view-only">👁 View only · anyone with the link can view</span>
-            <AskOrWaiting askClass="ask-edit-btn" askLabel="Ask to edit" what="edit access" />
+            <AskOrWaiting />
             <Show when={canPasskey() && authState().passkeyHere}>
               <button class="passkey-link-btn" title="This is my board — join with my passkey (no approval needed)" onClick={linkPasskey}>🔑 Link with my passkey</button>
             </Show>

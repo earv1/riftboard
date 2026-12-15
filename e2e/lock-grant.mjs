@@ -9,7 +9,7 @@
 //   3. A clicks "Claim board" → A becomes the author. B, un-authorized, drops
 //      to "no access"; a card B writes now must NOT appear on A, and a card A
 //      writes now must NOT reach B.
-//   4. B clicks "Ask for edit access" → the request appears in A's inbox. A
+//   4. B clicks "Ask to edit" → the request appears in A's inbox. A
 //      clicks "Approve". B returns to "you can edit"; a card B writes now DOES
 //      appear on A.
 //
@@ -111,7 +111,7 @@ try {
   await b.locator(".ask-btn").click();
   await wait(500);
   if (!(await authState(b)).requested) fail("B should be in 'requested' state after asking");
-  await b.waitForSelector(".auth-hint:has-text('access requested')", { timeout: 5000 });
+  await b.waitForSelector(".auth-hint:has-text('asked to edit')", { timeout: 5000 });
   console.log("✓ B asked for access (waiting state shown)");
 
   // A's inbox should surface B's request (by device id) — approve it.

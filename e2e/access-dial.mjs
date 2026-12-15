@@ -164,7 +164,7 @@ try {
     fail("a view-only device's write (forced through the lib) reached the owner");
   console.log("✓ while B is view-only, a write forced through its lib doesn't reach A (it is held on B)");
 
-  await b.locator(".ask-edit-btn").click();
+  await b.locator(".ask-btn").click();
   const bId = (await authState(b)).device;
   const bRow = a.locator(".req", { hasText: bId.slice(0, 8) });
   await bRow.waitFor({ timeout: 30000 });

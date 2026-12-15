@@ -11,7 +11,7 @@
 //   Phase 2 — CLI owner approves a browser joiner:
 //     A CLI founder hosts a `--restricted` board with a pre-written card. B
 //     (browser) opens its ticket, drops to "no access", names itself in the
-//     name field (prefilled "<browser> on <OS>") and clicks "Ask to join"; it then
+//     name field (prefilled "<browser> on <OS>") and clicks "Ask to edit"; it then
 //     shows "waiting for the owner to approve" with its safety code.
 //     `riftpipe requests <dir> --json` lists B's request with that name and the
 //     same safety code; `riftpipe approve <dir> <safety-code>` grants it. B then
