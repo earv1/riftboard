@@ -28,7 +28,7 @@ import {
   splitCardMd,
 } from "./boardFormat.ts";
 import { attachmentTooLarge } from "./attachments.ts";
-import { Table, isValidId, parseRow, type FileApi } from "../../../npm/src/rows.ts";
+import { Table, isValidId, parseRow, type FileApi } from "../vendor/riftpipe/rows.ts";
 import { TICKETS, structuralChanges } from "./ticketRow.ts";
 import { createEditSettler, EDIT_SETTLE_MS } from "./editSettle.ts";
 import { retitleBoardMd } from "./projects.ts";

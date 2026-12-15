@@ -119,7 +119,7 @@ Each ticket is a **row** (DESIGN.md §17.8): `tickets/<id>/row.toml` holds its
 structural fields, and riftpipe merges it **per field** — concurrent edits to
 *different* fields of one card both survive; the same field resolves
 last-writer-wins. The app reads and writes it through the rows helper
-(`npm/src/rows.ts`'s `Table`), which writes the canonical form (sorted
+(`vendor/riftpipe/rows.ts`'s `Table`), which writes the canonical form (sorted
 `key = value` lines). A legacy `meta.toml` (boards from before rows) is still
 read, and is migrated to `row.toml` the first time the card is patched.
 
