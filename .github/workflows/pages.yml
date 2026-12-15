@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Commit to publish (default: the ref the run was started on)
+        description: 'Commit to publish (default: the ref the run was started on)'
         required: false
         default: ''
   push:
