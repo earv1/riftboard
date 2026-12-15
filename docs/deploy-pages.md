@@ -11,8 +11,9 @@ server, no STUN/TURN, no backend. Just publish the page and share a link.
 Already enabled (Source: **GitHub Actions**, set via `gh api … -f
 build_type=workflow` — the UI equivalent is Settings → Pages → Source).
 The workflow `.github/workflows/pages.yml` builds the app's wasm crate
-(`wasm`, iroh included) + the SolidJS bundle and deploys it. It runs by hand only,
-from the Actions tab ("Deploy kanban to GitHub Pages" → Run workflow) or `gh workflow run pages.yml`;
+(`wasm`, iroh included) + the SolidJS bundle and deploys it. It runs on a `v*` tag, after each live
+`deploy/fastloop.sh` deploy (for the commit it deployed: deploy/README.md → The fast loop), or by hand from
+the Actions tab ("Deploy riftboard to GitHub Pages" → Run workflow) or `gh workflow run pages.yml`;
 pushing the trunk doesn't deploy. The board lives at `https://earv1.github.io/riftboard/`.
 
 (The build compiles iroh to WebAssembly, which needs a wasm-capable clang — the

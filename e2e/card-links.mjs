@@ -463,7 +463,7 @@ try {
     await c.goto(cardLink, { waitUntil: "load" });
     await c.waitForSelector(".missing-board", { timeout: TIMEOUT });
     const msg = (await c.locator(".missing-board span").textContent())?.replace(/\s+/g, " ").trim();
-    if (msg !== "You don't have board alpha on this device. Ask its owner for an invite.") throw new Error("wrong missing-board message");
+    if (msg !== "You don't have board alpha on this device. This link only names the board, so it opens only on devices that already have it. Ask the owner for the invite link (Share → Copy invite link) and paste it here:") throw new Error("wrong missing-board message");
     await c.waitForTimeout(1000);
     if (await c.locator(".drawer").count()) throw new Error("a drawer opened without the board");
     if (await c.locator(".add-card").count()) throw new Error("a board was opened without the board");

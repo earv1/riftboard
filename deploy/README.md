@@ -69,6 +69,11 @@ Stages, in order, each printed with its own elapsed time:
    rollout, and a wait until `/version.txt` on the running instance matches the commit. `--staging`
    points this at the throwaway `riftboard-staging` instance instead of the live board.
 
+5. **Pages** (live deploys only, not `--staging`) — dispatches `.github/workflows/pages.yml` for the
+   deployed commit (`gh workflow run pages.yml --ref main -f ref=<commit>`), so
+   `https://earv1.github.io/riftboard/` serves what hal serves instead of the last `v*` tag. It doesn't wait
+   for that run (`gh run list --workflow pages.yml`); a failed dispatch is printed with the command to rerun.
+
 `--no-image` stops after the gate (and implies `--no-deploy`); `--no-deploy` stops after the image is
 pushed. `deploy/riftboard-build.sh <tag>` is `fastloop.sh <tag> --no-deploy`.
 

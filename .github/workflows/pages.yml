@@ -2,10 +2,16 @@ name: Deploy riftboard to GitHub Pages
 
 # Builds the in-browser kanban (wasm core + SolidJS bundle) and publishes it to
 # GitHub Pages. Configure the signaling server (and optional STUN/TURN) via repo
-# variables — see docs/deploy-pages.md. Runs by hand, or on a v* tag (the release workflow's
-# web job builds the same bundle for the release artifact; this job publishes it to Pages).
+# variables — see docs/deploy-pages.md. Runs by hand, from deploy/fastloop.sh after a hal deploy (with `ref`: the
+# commit it deployed), or on a v* tag (the release workflow's web job builds the same bundle for the release
+# artifact; this job publishes it to Pages).
 on:
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit to publish (default: the ref the run was started on)
+        required: false
+        default: ''
   push:
     tags: ['v*']
 
@@ -24,6 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Add wasm target
         run: rustup target add wasm32-unknown-unknown

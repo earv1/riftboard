@@ -13,6 +13,8 @@
 #      its own build-queue slot and builds on hal or nas-worker, whichever is free (HAL_TARGET=hal|nas pins it)
 #   4. deploy: deploy/riftboard-deploy.sh — homeserver bump PR, merged, Flux reconcile, rollout, /version.txt check
 #      (--staging: the riftboard-staging instance instead of the live board)
+#   5. pages (live deploys only): dispatches .github/workflows/pages.yml for the deployed commit, so GitHub Pages
+#      serves what hal serves; it doesn't wait for that run
 #   --no-image stops after the gate (implies --no-deploy); --no-deploy stops after the push.
 # Prints each stage's time. Budget: ≤ 5 min warm (deploy/README.md).
 set -euo pipefail
@@ -76,4 +78,14 @@ if [ "$DEPLOY_STAGE" = 0 ]; then echo "[fastloop] done (--no-deploy): gate ${G}s
 
 deploy/riftboard-deploy.sh $STAGING "$TAG" "$COMMIT"
 D=$((SECONDS - T0))
+if [ -z "$STAGING" ]; then
+  # Pages otherwise only publishes v* tags and lags behind hal. The run checks out this commit (its `ref` input),
+  # which must be on GitHub; the workflow file comes from main.
+  SHA="$(git rev-parse HEAD)"
+  if gh workflow run pages.yml --ref main -f ref="$SHA"; then
+    echo "[fastloop] GitHub Pages run dispatched for $SHA (gh run list --workflow pages.yml)" >&2
+  else
+    echo "[fastloop] couldn't dispatch the GitHub Pages run; by hand: gh workflow run pages.yml --ref main -f ref=$SHA" >&2
+  fi
+fi
 echo "[fastloop] done: gate ${G}s, image $((I - G))s, deploy $((D - I))s, total ${D}s" >&2

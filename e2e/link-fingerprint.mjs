@@ -162,7 +162,7 @@ try {
     await a.goto(linkY, { waitUntil: "load" });
     await a.waitForSelector(".missing-board", { timeout: TIMEOUT });
     const msg = (await a.locator(".missing-board span").textContent())?.replace(/\s+/g, " ").trim();
-    const want = "You don't have this link's board on this device: your board alpha is a different one. Ask its owner for an invite.";
+    const want = "You don't have this link's board on this device: your board alpha is a different one. This link only names the board, so it opens only on devices that already have it. Ask the owner for the invite link (Share → Copy invite link) and paste it here:";
     if (msg !== want) throw new Error("wrong missing-board message");
     await hasTitle(a, "x1"); // A's own alpha shows instead
     await a.waitForTimeout(1000);
