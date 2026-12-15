@@ -5,6 +5,16 @@ All notable changes to riftboard are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Asking for access ("Ask to join" on a Restricted board, "Ask to edit" on a Viewer board) works when the owner
+  isn't looking at the board at that moment: the request reaches the owner when it opens or reloads the board, and
+  a joiner that reloads keeps waiting with the same safety code (riftpipe v0.1.1).
+
+### Changed
+- Depends on riftpipe v0.1.1.
+- The gate's smoke tier covers browser-to-browser ask to join / ask to edit and approve (`e2e/ask-to-join.mjs`,
+  `e2e/ask-to-edit.mjs`).
+
 ## [0.1.1] - 2026-12-15
 
 - The CLI binary is under a third of its size (macOS arm64: 243 MB → 68 MB): it no longer embeds the web
