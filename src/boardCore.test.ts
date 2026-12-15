@@ -219,6 +219,93 @@ Deno.test("patchCard — column change patches row.toml, keeps card.md, logs car
   assert.deepEqual(events, [{ kind: "card.move", data: { id: card.id, from: "Todo", to: "Doing" }, project: "alpha" }]);
 });
 
+/** A board with one healthy card and four whose rows are broken: no column (the partial row of tk_f18c1d98),
+ *  a column the board lacks, no row.toml, an unreadable row.toml. */
+const brokenRows = async () => {
+  const m = mk();
+  const { fs, b } = m;
+  await b.initBoard("alpha", "Alpha");
+  const ok = await b.addCard("alpha", "Doing", "ok");
+  const noColumn = await b.addCard("alpha", "Doing", "no column");
+  const bogus = await b.addCard("alpha", "Doing", "bogus");
+  const noRow = await b.addCard("alpha", "Todo", "no row");
+  const garbled = await b.addCard("alpha", "Todo", "garbled");
+  await fs.write(`alpha/tickets/${noColumn.id}/row.toml`, 'assignee = "everyone"\ntag-bug = true\n');
+  await fs.write(`alpha/tickets/${bogus.id}/row.toml`, 'column = "Nowhere"\ndone = true\nposition = 4\n');
+  await fs.remove(`alpha/tickets/${noRow.id}/row.toml`);
+  await fs.write(`alpha/tickets/${garbled.id}/row.toml`, "<<<<<<< ours\n>>>>>>> theirs\n");
+  m.events.length = 0;
+  return { ...m, ok, noColumn, bogus, noRow, garbled };
+};
+
+Deno.test("getBoard / getCard — a card whose row doesn't place it is in Unknown, open, with why; reading writes and logs nothing", async () => {
+  const { fs, events, b, ok, noColumn, bogus, noRow, garbled } = await brokenRows();
+  const files = new Map(fs.files);
+  const board = await b.getBoard("alpha");
+  const byId = new Map(board.cards.map((c) => [c.id, c]));
+  assert.equal(board.cards.length, 5);
+  assert.deepEqual([byId.get(ok.id)!.column, "rowProblem" in byId.get(ok.id)!], ["Doing", false]);
+  for (const [c, problem] of [
+    [noColumn, { kind: "column-missing" }],
+    [bogus, { kind: "column-unknown", column: "Nowhere" }],
+    [noRow, { kind: "row-missing" }],
+    [garbled, { kind: "row-unreadable" }],
+  ] as const) {
+    const got = byId.get(c.id)!;
+    assert.deepEqual([got.column, got.done, got.rowProblem], ["Unknown", false, problem], c.title);
+  }
+  assert.deepEqual([byId.get(noColumn.id)!.assignee, byId.get(noColumn.id)!.tags], ["everyone", ["bug"]]);
+  assert.deepEqual((await b.getCard("alpha", noRow.id))?.rowProblem, { kind: "row-missing" });
+  assert.deepEqual((await b.getCardDetail("alpha", bogus.id))?.rowProblem, { kind: "column-unknown", column: "Nowhere" });
+  assert.deepEqual(fs.files, files);
+  assert.deepEqual(events, []);
+});
+
+Deno.test("patchCard / moveCard / editCard — moving a card out of Unknown writes a whole row (column, position, done), other fields kept", async () => {
+  const { fs, events, b, noColumn, bogus, noRow, garbled } = await brokenRows();
+  const row = (id: string) => fs.files.get(`alpha/tickets/${id}/row.toml`);
+  // The web app's drag: patchCard with the column and its bottom position.
+  const dragged = await b.patchCard("alpha", noColumn.id, { column: "Todo", position: 7 });
+  assert.equal(row(noColumn.id), 'assignee = "everyone"\ncolumn = "Todo"\ndone = false\nposition = 7\ntag-bug = true\n');
+  assert.equal("rowProblem" in dragged, false);
+  // The CLI's move, into Done: done follows.
+  const moved = await b.moveCard("alpha", bogus.id, "Done");
+  assert.equal(row(bogus.id), 'column = "Done"\ndone = true\nposition = 1\n');
+  assert.deepEqual([moved.column, moved.done], ["Done", true]);
+  // edit --column on a card with no row.toml writes a new whole row; on an unreadable one, its stray lines go.
+  const edited = await b.editCard("alpha", noRow.id, { column: "Doing" });
+  assert.equal(row(noRow.id), 'column = "Doing"\ndone = false\nposition = 1\n');
+  assert.deepEqual([edited.column, "rowProblem" in edited], ["Doing", false]);
+  await b.editCard("alpha", garbled.id, { column: "Todo", assignee: "riftpipe" });
+  assert.equal(row(garbled.id), 'assignee = "riftpipe"\ncolumn = "Todo"\ndone = false\nposition = 8\n');
+  assert.deepEqual(events.filter((e) => e.kind === "card.move").map((e) => [e.data.from, e.data.to]), [["Unknown", "Todo"], ["Unknown", "Done"], ["Unknown", "Doing"], ["Unknown", "Todo"]]);
+  assert.equal((await b.getBoard("alpha")).cards.filter((c) => c.rowProblem !== undefined).length, 0);
+});
+
+Deno.test("editCard / setTags — an edit that gives no column leaves a card in Unknown (its row isn't completed behind the user's back)", async () => {
+  const { fs, b, noColumn, noRow } = await brokenRows();
+  const tagged = await b.setTags("alpha", noColumn.id, ["p1"], []);
+  assert.equal(fs.files.get(`alpha/tickets/${noColumn.id}/row.toml`), 'assignee = "everyone"\ntag-bug = true\ntag-p1 = true\n');
+  assert.deepEqual(tagged.rowProblem, { kind: "column-missing" });
+  const reopened = await b.editCard("alpha", noColumn.id, { done: false, title: "renamed" });
+  assert.deepEqual([reopened.column, reopened.rowProblem], ["Unknown", { kind: "column-missing" }]);
+  assert.equal(fs.files.get(`alpha/tickets/${noRow.id}/row.toml`), undefined);
+  await b.patchCard("alpha", noRow.id, { title: "still no row" });
+  assert.equal(fs.files.get(`alpha/tickets/${noRow.id}/row.toml`), undefined);
+});
+
+Deno.test("Unknown on a board with a column named Unknown: the broken card is in neither, and a move there repairs it", async () => {
+  const { fs, b } = mk();
+  await b.initBoard("alpha", "Alpha", ["Unknown", "Done"]);
+  const real = await b.addCard("alpha", "Unknown", "real");
+  const lost = await b.addCard("alpha", "Unknown", "lost");
+  await fs.write(`alpha/tickets/${lost.id}/row.toml`, "position = 3\n");
+  await b.moveCard("alpha", lost.id, "Unknown");
+  assert.equal(fs.files.get(`alpha/tickets/${lost.id}/row.toml`), 'column = "Unknown"\ndone = false\nposition = 1\n');
+  assert.deepEqual((await b.getBoard("alpha")).cards.map((c) => [c.id, c.column, c.rowProblem]), [[real.id, "Unknown", undefined], [lost.id, "Unknown", undefined]].sort());
+  await assert.rejects(() => b.removeColumn("alpha", "Unknown"), /still holds 2 cards/);
+});
+
 Deno.test("patchCard — title change rewrites card.md, settles one card.edit event", async () => {
   const { fs, events, b } = mk();
   await b.initBoard("alpha", "Alpha");

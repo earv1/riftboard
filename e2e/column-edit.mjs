@@ -1,5 +1,5 @@
 // Column edits e2e (columnEdit.ts): + Add column puts the new one before Done; a taken name is refused;
-// Rename moves the column's cards along, and a card left in the old column shows in the first one, marked;
+// Rename moves the column's cards along, and a card left in the old column shows in the Unknown column;
 // dragging a title and the menu's Move right/left reorder; Remove only when empty, never the Done column;
 // Esc closes the menu. Each rewrites board.md's - lines and shows in Activity; the All view offers none of it.
 import { launchBrowser, openBoard } from "./boards.mjs";
@@ -80,18 +80,19 @@ try {
     await window.riftpipe.writeFile("tickets/tk_lostcol1/row.toml", 'column = "Doing"\ndone = false\nposition = 1\n');
     await window.riftpipe.writeFile("tickets/tk_lostcol1/card.md", "# Late card\n");
   });
-  const lost = column("Todo").locator(".card", { hasText: "Late card" });
-  await lost.waitFor({ timeout: TIMEOUT }).catch(() => fail("a card in a column the board lacks should show in the first column"));
-  if ((await lost.locator(".lost-column").textContent())?.trim() !== "column “Doing” no longer exists") {
-    fail(`the lost card's marker = ${JSON.stringify(await lost.locator(".lost-column").textContent())}`);
+  const unknown = p.locator("section.unknown-column");
+  const lost = unknown.locator(".card", { hasText: "Late card" });
+  await lost.waitFor({ timeout: TIMEOUT }).catch(() => fail("a card in a column the board lacks should show in the Unknown column"));
+  if ((await lost.locator(".row-problem-reason").textContent())?.trim() !== "column “Doing” doesn't exist") {
+    fail(`the lost card's reason = ${JSON.stringify(await lost.locator(".row-problem-reason").textContent())}`);
   }
   await lost.dragTo(column("In progress"));
   await column("In progress").locator(".card", { hasText: "Late card" }).waitFor({ timeout: TIMEOUT });
   if (!(await p.evaluate(() => window.riftpipe.readFile("tickets/tk_lostcol1/row.toml")))?.includes('column = "In progress"')) {
     fail("moving the lost card should write its new column");
   }
-  if ((await column("In progress").locator(".card", { hasText: "Late card" }).locator(".lost-column").count()) !== 0) fail("a moved card has no marker");
-  console.log("✓ a card left in a gone column shows in the first column, marked, and can be moved");
+  await unknown.waitFor({ state: "detached", timeout: TIMEOUT }).catch(() => fail("the Unknown column should go once it is empty"));
+  console.log("✓ a card left in a gone column shows in the Unknown column, says why, and can be moved out");
 
   await column("Review").locator(".column-title").dragTo(column("Todo"));
   await waitColumns(["Review", "Todo", "In progress", "Done"], "after dragging Review onto Todo");

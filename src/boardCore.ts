@@ -19,6 +19,7 @@ import {
   doneColumn,
   isDoneColumn,
   firstHeading,
+  liveCardFromFiles,
   isoNow,
   parseBoardMd,
   parseCommentName,
@@ -41,6 +42,10 @@ import { measured } from "./perfTrace.ts";
 import { mapLimited } from "./mapLimited.ts";
 import { commentFiles, isDoingColumn, isStartedComment, workerFrom } from "./worker.ts";
 import { addColumnTo, checkDoneKept, cleanColumnName, moveColumnIn, removeColumnFrom, renameColumnIn, replaceBoardColumns } from "./columnEdit.ts";
+
+/** Whether `card` is in the board's column `column`: a card in the Unknown column (`rowProblem`)
+ *  is in none of them, even on a board with a column of that name. */
+const inColumn = (card: Card, column: string): boolean => card.column === column && card.rowProblem === undefined;
 
 /** How many cards a board reload reads at once (`mapLimited`). */
 const READS_AT_ONCE = 16;
@@ -161,10 +166,10 @@ export function createBoard(deps: BoardDeps) {
     new Table(deps.fsOf(project), { ...TICKETS, dir: ARCHIVE_DIR });
   const ap = (id: string, rel?: string) => (rel ? `${ARCHIVE_DIR}/${id}/${rel}` : `${ARCHIVE_DIR}/${id}`);
 
-  /** A card's structural fields text: its `row.toml`, else a legacy `meta.toml`, else empty. */
-  async function metaText(project: string, id: string): Promise<string> {
+  /** A card's structural fields text: its `row.toml`, else a legacy `meta.toml`, else null. */
+  async function metaText(project: string, id: string): Promise<string | null> {
     const bfs = deps.fsOf(project);
-    return (await bfs.read(ticketsOf(project).rowPath(id))) ?? (await bfs.read(tp(id, "meta.toml"))) ?? "";
+    return (await bfs.read(ticketsOf(project).rowPath(id))) ?? (await bfs.read(tp(id, "meta.toml")));
   }
 
   /** Move a legacy `meta.toml` to `row.toml` (unless a row already exists — it wins), then drop it. */
@@ -200,7 +205,7 @@ export function createBoard(deps: BoardDeps) {
 
   async function readCard(project: string, id: string, columns: string[]): Promise<Card> {
     const cardMdText = (await deps.fsOf(project).read(tp(id, "card.md"))) ?? "";
-    return cardFromFiles(id, cardMdText, await metaText(project, id), columns);
+    return liveCardFromFiles(id, cardMdText, await metaText(project, id), columns);
   }
 
   /** `readCard`, or `null` when `card.md` is absent — being deleted (card.md goes first) — or
@@ -208,7 +213,7 @@ export function createBoard(deps: BoardDeps) {
   async function readCardIfPresent(project: string, id: string, columns: string[]): Promise<Card | null> {
     const [cardMdText, meta] = await Promise.all([deps.fsOf(project).read(tp(id, "card.md")), metaText(project, id)]);
     if (cardMdText === null) return null;
-    return cardFromFiles(id, cardMdText, meta, columns);
+    return liveCardFromFiles(id, cardMdText, meta, columns);
   }
 
   /** Whether card `id` is archived: `archive/<id>/card.md` is a file (written last by archiveCard). */
@@ -356,7 +361,7 @@ export function createBoard(deps: BoardDeps) {
     const id = await measured("add:unusedId", () => unusedId(project));
     const existing = (await measured("add:allCards", () => allCards(project, columns))).cards;
     const maxPos = existing
-      .filter((c) => c.column === col)
+      .filter((c) => inColumn(c, col))
       .reduce((m, c) => Math.max(m, c.position), -1);
     const finalTitle = title && title.length ? title : id;
     const tags = cleanTags(opts.tags ?? []);
@@ -409,8 +414,11 @@ export function createBoard(deps: BoardDeps) {
 
     if (patch.column !== undefined) card.column = patch.column;
     if (patch.position !== undefined) card.position = patch.position;
+    // A card in the Unknown column given a column: its row gets column, position and done all at once.
+    const repaired = before.rowProblem !== undefined && patch.column !== undefined;
+    if (repaired) delete card.rowProblem;
     // Done follows the column: a move writes the flag too (older peers and row queries read it).
-    const moved = card.column !== before.column;
+    const moved = card.column !== before.column || repaired;
     if (moved) card.done = isDoneColumn(columns, card.column);
     if (patch.title !== undefined) card.title = patch.title === "" ? id : patch.title;
     if (patch.description !== undefined) {
@@ -422,7 +430,7 @@ export function createBoard(deps: BoardDeps) {
     // Write only the structural fields this patch names (one read + one write of row.toml; other
     // fields — a peer's concurrent edit, extra fields a CLI user added — are left untouched); only
     // re-serialize card.md when title or description changed (avoids prose drift).
-    const rowChanges = structuralChanges({ column: patch.column, position: patch.position, done: moved ? card.done : undefined });
+    const rowChanges = structuralChanges({ column: patch.column, position: repaired ? card.position : patch.position, done: moved ? card.done : undefined });
     if (Object.keys(rowChanges).length) await ticketsOf(project).patch(id, rowChanges);
     if (touchedText) await bfs.write(tp(id, "card.md"), cardMd(card.title, description));
 
@@ -437,14 +445,15 @@ export function createBoard(deps: BoardDeps) {
   });
 
   /** Move card `id` to the bottom of `column` (must be one of its board's columns). Moving into
-   *  the Done column marks it done, out of it open. */
+   *  the Done column marks it done, out of it open. A card in the Unknown column (`rowProblem`) is
+   *  moved even into the column its row already names. */
   const moveCard = async (project: string, id: string, column: string): Promise<Card> => {
     const b = await getBoard(project);
     if (!b.columns.includes(column)) throw new Error(`no column “${column}” (columns: ${b.columns.join(", ")})`);
     const card = b.cards.find((c) => c.id === id);
     if (!card) throw new Error(`no card ${id}`);
-    if (card.column === column) return card;
-    const end = b.cards.filter((c) => c.column === column).reduce((m, c) => Math.max(m, c.position), 0) + 1;
+    if (card.column === column && card.rowProblem === undefined) return card;
+    const end = b.cards.filter((c) => inColumn(c, column)).reduce((m, c) => Math.max(m, c.position), 0) + 1;
     return await patchCard(project, id, { column, position: end });
   };
 
@@ -452,7 +461,8 @@ export function createBoard(deps: BoardDeps) {
    *  then one row.toml patch (column, position, done, tags and assignee together) and at most one
    *  card.md write. The card is read when the edit runs, so `description` as a function is applied
    *  to the description current then (e.g. append a section without reverting a concurrent edit).
-   *  A new column puts the card at its bottom. Throws on an absent card, an unknown column, a bad
+   *  A new column puts the card at its bottom; a card in the Unknown column (`rowProblem`) given a
+   *  column, or moved to Done, gets a whole row (column, position, done). Throws on an absent card, an unknown column, a bad
    *  tag or a bad assignee, with nothing written. Logs what changed, like `patchCard` and `setTags`
    *  (an assignee change as card.assign, `assignee` null when unassigned). */
   const editCard = oneEditPerCard(async (project: string, id: string, edit: CardEdit): Promise<Card> => {
@@ -472,9 +482,9 @@ export function createBoard(deps: BoardDeps) {
     const bfs = deps.fsOf(project);
     const oldDescription = splitCardMd((await bfs.read(tp(id, "card.md"))) ?? "").description;
     const description = typeof edit.description === "function" ? edit.description(oldDescription) : edit.description;
-    const moved = target !== before.column;
+    const moved = target !== before.column || (before.rowProblem !== undefined && edit.column !== undefined);
     const position = moved
-      ? b.cards.filter((c) => c.column === target && c.id !== id).reduce((m, c) => Math.max(m, c.position), 0) + 1
+      ? b.cards.filter((c) => inColumn(c, target) && c.id !== id).reduce((m, c) => Math.max(m, c.position), 0) + 1
       : undefined;
     const done = moved ? isDoneColumn(b.columns, target) : undefined;
     const rowChanges = {
@@ -494,8 +504,10 @@ export function createBoard(deps: BoardDeps) {
     if (reassigned) await deps.logEvent("card.assign", { id, assignee }, project);
     if (newTitle !== before.title) settlerOf(project).queue(id, "title", before.title, newTitle);
     if (newDescription !== oldDescription) settlerOf(project).queue(id, "description", oldDescription, newDescription);
+    const { rowProblem, ...rest } = before;
     return {
-      ...before,
+      ...rest,
+      ...(moved || rowProblem === undefined ? {} : { rowProblem }),
       title: newTitle,
       column: target,
       position: position ?? before.position,
@@ -659,7 +671,7 @@ export function createBoard(deps: BoardDeps) {
     const { columns } = parseBoardMd(await boardText(project));
     const card = await readCardIfPresent(project, id, columns);
     if (!card) throw new Error(`no card ${id}`);
-    if (!isDoneColumn(columns, card.column)) {
+    if (!isDoneColumn(columns, card.column) || card.rowProblem !== undefined) {
       throw new Error(`${id} is in “${card.column}”, not the Done column “${doneColumn(columns) ?? "none"}”: only done cards are archived`);
     }
     await migrateLegacyMeta(project, id);
@@ -699,7 +711,7 @@ export function createBoard(deps: BoardDeps) {
   async function archiveDone(project: string): Promise<ArchivedCard[]> {
     const b = await getBoard(project);
     const done = b.cards
-      .filter((c) => isDoneColumn(b.columns, c.column))
+      .filter((c) => isDoneColumn(b.columns, c.column) && c.rowProblem === undefined)
       .sort((x, y) => x.position - y.position || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
     const archivedAt = new Date().toISOString();
     const out: ArchivedCard[] = [];
@@ -717,7 +729,7 @@ export function createBoard(deps: BoardDeps) {
     const card = await readArchivedCard(project, id, b.columns);
     if (!card) throw new Error(`no archived card ${id}`);
     const target = columnForDone(b.columns, doneColumn(b.columns) ?? card.column, undefined, false);
-    const position = b.cards.filter((c) => c.column === target).reduce((m, c) => Math.max(m, c.position), 0) + 1;
+    const position = b.cards.filter((c) => inColumn(c, target)).reduce((m, c) => Math.max(m, c.position), 0) + 1;
     const bfs = deps.fsOf(project);
     for (const p of await filesUnder(project, ap(id))) {
       const rel = p.slice(ap(id).length + 1);
@@ -873,7 +885,7 @@ export function createBoard(deps: BoardDeps) {
     const next = renameColumnIn(columns, from, name);
     if (name === from) return next;
     checkDoneKept(columns, next, { from, to: name });
-    const moving = (await allCards(project, columns)).cards.filter((c) => c.column === from);
+    const moving = (await allCards(project, columns)).cards.filter((c) => inColumn(c, from));
     await writeColumns(project, text, next);
     const done = isDoneColumn(next, name);
     for (const c of moving) {
@@ -903,7 +915,7 @@ export function createBoard(deps: BoardDeps) {
     const { text, columns } = await columnsOf(project);
     const next = removeColumnFrom(columns, column);
     checkDoneKept(columns, next);
-    const n = (await allCards(project, columns)).cards.filter((c) => c.column === column).length;
+    const n = (await allCards(project, columns)).cards.filter((c) => inColumn(c, column)).length;
     if (n > 0) {
       throw new Error(`“${column}” still holds ${n === 1 ? "a card: move or archive it first" : `${n} cards: move or archive them first`}`);
     }

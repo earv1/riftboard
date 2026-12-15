@@ -112,6 +112,44 @@ Deno.test("riftboard list --done --open — usage error, code 2", async () => {
   });
 });
 
+Deno.test("riftboard list / show / edit --column / move — a card whose row doesn't place it is [Unknown · why], listed first; a move writes its whole row", async () => {
+  await withFixture(async ({ dir, ids }) => {
+    const rowOf = (id: string) => `${dir}/alpha/tickets/${id}/row.toml`;
+    await Deno.writeTextFile(rowOf(ids.a2), 'assignee = "everyone"\n');
+    await Deno.remove(rowOf(ids.a1));
+    const list = await runCli(dir, ["list", "alpha"]);
+    assert.equal(list.code, 0);
+    assert.deepEqual(list.out.slice(0, 2).sort(), [
+      `alpha/${ids.a1}  [Unknown · row.toml missing]  ·  a1`,
+      `alpha/${ids.a2}  [Unknown · column missing]  ·  a2  @everyone`,
+    ].sort());
+    assert.match(list.out[2], new RegExp(`^alpha/${ids.a3}  \\[Done\\]`));
+    const unknown = await runCli(dir, ["list", "alpha", "--column", "Unknown", "--json"]);
+    assert.deepEqual(unknown.out.map((l) => JSON.parse(l)).map((j) => [j.id, j.column, j.done, j.problem]).sort(), [
+      [ids.a1, "Unknown", false, "row.toml missing"],
+      [ids.a2, "Unknown", false, "column missing"],
+    ].sort());
+    assert.equal("problem" in JSON.parse((await runCli(dir, ["list", "alpha", "--column", "Done", "--json"])).out[0]), false);
+    const show = await runCli(dir, ["show", "alpha", ids.a2]);
+    assert.deepEqual(show.out.slice(0, 2), [
+      `alpha/${ids.a2}  [Unknown]  open`,
+      `problem: column missing (riftboard edit alpha ${ids.a2} --column <column> puts it on the board)`,
+    ]);
+    assert.equal(JSON.parse((await runCli(dir, ["show", "alpha", ids.a1, "--json"])).out[0]).problem, "row.toml missing");
+    // Reading wrote nothing.
+    assert.equal(await Deno.readTextFile(rowOf(ids.a2)), 'assignee = "everyone"\n');
+    await assert.rejects(() => Deno.stat(rowOf(ids.a1)));
+
+    const edit = await runCli(dir, ["edit", "alpha", ids.a2, "--column", "Doing", "--author", "agent-1"]);
+    assert.equal(edit.code, 0);
+    assert.match(edit.out[0], new RegExp(`^alpha/${ids.a2}  \\[Doing\\]`));
+    assert.equal(await Deno.readTextFile(rowOf(ids.a2)), 'assignee = "everyone"\ncolumn = "Doing"\ndone = false\nposition = 1\n');
+    assert.equal((await runCli(dir, ["move", "alpha", ids.a1, "Todo", "--author", "agent-1"])).code, 0);
+    assert.equal(await Deno.readTextFile(rowOf(ids.a1)), 'column = "Todo"\ndone = false\nposition = 1\n');
+    assert.equal((await runCli(dir, ["list", "alpha", "--column", "Unknown"])).out.length, 0);
+  });
+});
+
 Deno.test("riftboard show --json — tags and empty comments", async () => {
   await withFixture(async ({ dir, ids }) => {
     const { code, out } = await runCli(dir, ["show", "alpha", ids.a1, "--json"]);

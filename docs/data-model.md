@@ -194,9 +194,21 @@ The web app edits columns by rewriting only the `- ` lines (`src/columnEdit.ts`)
 before the Done column, a renamed column's cards get the new `column` in their `row.toml`, and only an
 empty column can be removed. An edit that would change which column is Done (removing or renaming it,
 or, with no column named Done, moving the last one) is refused: that takes editing `board.md` by hand.
-Two devices editing columns at once merge as text; a column listed twice counts once. A card whose
-`row.toml` names a column the board no longer has (another device put it there before a rename or remove
-reached it) shows in the web app's first column, marked, until it is moved; its row is not rewritten.
+Two devices editing columns at once merge as text; a column listed twice counts once.
+
+### The Unknown column
+
+A live card whose row doesn't place it on its board (`src/boardFormat.ts` `rowProblem`) is never dropped: it
+shows in an **Unknown** column, first on the board and styled as a warning, that exists only while such a card
+does. Each card there says why: `row.toml missing` (card.md with no row.toml or legacy meta.toml),
+`row.toml unreadable` (lines that aren't `key = value`, and no column read), `column missing` (a row
+without `column`, as an overlapping edit once wrote: tk_f18c1d98), or `column “X” doesn't exist` (another
+device put it there before a rename or remove reached it). Such a card reads as open. Nothing rewrites its
+row by itself (a peer may still be mid-sync): a drag to a column, "Restore to <column>" (the column the
+Activity log last gave it, `src/history.ts` `lastKnownRow`, with the assignee the log knows when the row has
+none), or `riftboard edit --column` / `riftboard move` writes a whole row (`column`, `position`, `done`;
+other fields kept). `riftboard list` shows these cards as `[Unknown · <why>]`, first, and
+`--column Unknown` selects them; `--json` gives `column: "Unknown"` and `problem`.
 
 ## Deletes
 

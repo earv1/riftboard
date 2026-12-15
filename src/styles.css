@@ -495,6 +495,8 @@ html:has(dialog.card-modal[open]) {
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
+/* A card in the Unknown column (boardFormat.ts rowProblem): why, next to the column name. */
+.detail-row-problem { font-size: 0.8rem; color: var(--warning); }
 
 /* Last in the side column and quiet: it shows its danger only when hovered or focused. */
 /* The card view's secondary actions share one look: 13px text in a 24px-tall outlined button.
@@ -1118,8 +1120,14 @@ dialog.shortcuts-dialog::backdrop { background: var(--backdrop); }
 @media (forced-colors: active) { .changed-dot { forced-color-adjust: none; background: CanvasText; } }
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 /* Doing cards: who picked the card up (its newest "started:" comment) and when they last wrote to it (worker.ts). */
-/* A card whose column a rename or remove took away (placeLostCards): shown in the first column, marked. */
-.lost-column { flex-basis: 100%; font-size: 0.75rem; color: var(--warning); }
+/* The Unknown column (boardFormat.ts rowProblem): first, only while a card's row doesn't place it on the
+   board; each card says why, and offers Restore when the Activity log knows its last column. */
+.column.unknown-column { background: var(--warning-bg); border: 1px solid var(--warning-border); }
+.unknown-column .column-title { color: var(--warning); }
+.unknown-column-note { margin: 0; font-size: 0.75rem; color: var(--warning); }
+.row-problem { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem; font-size: 0.75rem; color: var(--warning); }
+.row-restore { font: inherit; min-height: 24px; padding: 0 0.5rem; border: 1px solid var(--warning-border); border-radius: 4px; background: var(--warning-bg); color: var(--warning); cursor: pointer; }
+.row-restore:hover { border-color: var(--warning); }
 .card-worker { flex-basis: 100%; display: flex; align-items: center; gap: 0.4rem; min-width: 0; font-size: 0.75rem; color: var(--muted); }
 .worker-chip { font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 12rem; }
 .worker-age { white-space: nowrap; font-variant-numeric: tabular-nums; }

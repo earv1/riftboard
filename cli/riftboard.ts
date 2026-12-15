@@ -5,7 +5,7 @@ import { createBoard } from "../src/boardCore.ts";
 import { BOARD_NAME_FILE } from "../src/boardName.ts";
 import { cleanTags, normalizeTag, UNGROOMED } from "../src/tags.ts";
 import { cleanAssignee, EVERYONE } from "../src/assignee.ts";
-import { appendSection, type Card } from "../src/boardFormat.ts";
+import { appendSection, type Card, rowProblemText } from "../src/boardFormat.ts";
 import { appendImageLink, isInlineImageName } from "../src/attachments.ts";
 import { addSubtask, findSubtask, parseSubtasks, setSubtaskDone } from "../src/subtasks.ts";
 import { type CardRow, cardJson, filterCards, formatCardLine, type Filter, sortCards, type SortBy } from "./query.ts";
@@ -37,6 +37,7 @@ read:
   boards                                  the boards on this device, by name, with their sync state
   list [<board>…|--all] [filters] [--sort board|position|updated|title] [--desc] [--limit N]
        filters (all combine): --column C (repeat = any of)  --tag T / --no-tag T (repeat = all of)
+                              --column Unknown: cards whose row.toml doesn't place them on the board (edit --column fixes one)
                               --open | --done (--done adds archived cards)   --groomed (= --no-tag ungroomed) | --ungroomed
                               --assignee NAME (repeat = any of; exact name, e.g. a board name or ${EVERYONE})
   show <board> <id>                       a card with its description and comments (an archived one too)
@@ -439,6 +440,9 @@ export async function run(argv: string[], io: Io): Promise<number> {
       return;
     }
     io.out(`${boardSlug}/${id}  [${detail.column}]  ${detail.done ? "done" : "open"}` + (archived ? `  archived${archived.archivedAt ? " " + archived.archivedAt : ""}` : ""));
+    if (detail.rowProblem !== undefined) {
+      io.out(`problem: ${rowProblemText(detail.rowProblem)} (riftboard edit ${boardSlug} ${id} --column <column> puts it on the board)`);
+    }
     io.out(`# ${detail.title}`);
     io.out(detail.tags.length ? `tags: ${detail.tags.map((t) => "#" + t).join(" ")}` : "tags: (none)");
     io.out(`assignee: ${detail.assignee ?? "(none)"}`);

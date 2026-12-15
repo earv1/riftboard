@@ -333,3 +333,28 @@ export function staleness(ts: string | undefined, nowMs: number): { days: number
   if (age <= STALE_AFTER_DAYS * DAY_MS) return null;
   return { days: Math.floor(age / DAY_MS), very: age > VERY_STALE_AFTER_DAYS * DAY_MS };
 }
+
+/** What the Activity log last says of card `id`'s row, for "Restore to <column>" on a card in the
+ *  Unknown column: its column (`card.create`, `card.move`, `card.unarchive`; followed through later
+ *  `column.rename`s) and its assignee (`card.create`, `card.assign`; null = nobody). Null when no event
+ *  names a column for it. `evs` oldest first, as the history store holds them. */
+export function lastKnownRow(evs: readonly HistoryEvent[], id: string): { column: string; assignee: string | null } | null {
+  let column: string | null = null;
+  let assignee: string | null = null;
+  for (const e of evs) {
+    if (e.kind === "column.rename") {
+      if (column !== null && e.from === column && typeof e.to === "string") column = e.to;
+      continue;
+    }
+    if (e.id !== id) continue;
+    if (e.kind === "card.create") {
+      if (typeof e.column === "string") column = e.column;
+      assignee = typeof e.assignee === "string" ? e.assignee : null;
+    } else if ((e.kind === "card.move" || e.kind === "card.unarchive") && typeof e.to === "string") {
+      column = e.to;
+    } else if (e.kind === "card.assign") {
+      assignee = typeof e.assignee === "string" ? e.assignee : null;
+    }
+  }
+  return column === null ? null : { column, assignee };
+}

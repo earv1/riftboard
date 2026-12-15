@@ -1,0 +1,128 @@
+// Unknown column e2e (tk_bb6ef530; boardFormat.ts rowProblem): a healthy board has no Unknown column. A card
+// whose row.toml lost its column (tk_f18c1d98's partial row), names a column the board lacks, is gone, or
+// doesn't read shows in an Unknown column, first, saying why, and nothing rewrites its row by itself.
+// "Restore to <column>" puts one back where the Activity log last had it (with the assignee the row lost);
+// dragging one to a column writes a whole row; once none is left, the Unknown column goes.
+import { launchBrowser, openBoard, waitForFile } from "./boards.mjs";
+const PORT = process.env.PORT || "8194";
+const TIMEOUT = 20000;
+const base = `http://127.0.0.1:${PORT}/`;
+const fail = (m) => { console.error("FAIL:", m); process.exitCode = 1; throw new Error(m); };
+const browser = await launchBrowser({ headless: true });
+try {
+  const p = await (await browser.newContext()).newPage();
+  const column = (name) => p.locator(`section.column[data-column="${name}"]`);
+  const unknown = p.locator("section.unknown-column");
+  const inUnknown = (title) => unknown.locator(".card", { hasText: title });
+  const colNames = () => p.$$eval("main.columns .column-title", (els) => els.map((e) => e.textContent?.trim()));
+  const rowPath = (id) => `tickets/${id}/row.toml`;
+  const readRow = (id) => p.evaluate((path) => window.riftpipe.readFile(path), rowPath(id));
+  const addIn = async (col, title) => {
+    const input = column(col).locator(".add-card input[type=text]");
+    await input.fill(title);
+    await input.press("Enter");
+    await column(col).locator(".card", { hasText: title }).waitFor({ timeout: TIMEOUT });
+  };
+  /** A whole row: column, done and position (other fields may come with it). */
+  const wholeRow = (col, done) => (row) =>
+    row.includes(`column = "${col}"\n`) && row.includes(`done = ${done}\n`) && /(^|\n)position = \d+\n/.test(row);
+
+  await p.goto(base, { waitUntil: "load" });
+  await openBoard(p);
+  await addIn("Todo", "Healthy card");
+  await addIn("Doing", "Wiped row");
+  await addIn("Doing", "Bogus column");
+  await addIn("Todo", "Row deleted");
+  await addIn("Todo", "Garbled row");
+  if ((await unknown.count()) !== 0) fail("a healthy board shows an Unknown column");
+  if (JSON.stringify(await colNames()) !== JSON.stringify(["Todo", "Doing", "Done"])) fail(`healthy columns = ${JSON.stringify(await colNames())}`);
+  console.log("✓ a healthy board has no Unknown column");
+
+  const ids = await p.evaluate(async () => {
+    const out = {};
+    for (const id of await window.riftpipe.listDir("tickets")) out[(await window.riftpipe.readFile(`tickets/${id}/card.md`)).split("\n")[0].slice(2)] = id;
+    return out;
+  });
+  // Assign "Wiped row" (the log's card.assign), as tk_f18c1d98's spec did before its row was wiped.
+  await column("Doing").locator(".card .title-link", { hasText: "Wiped row" }).click();
+  await p.locator(".drawer .assignee-input").fill("everyone");
+  await p.locator(".drawer .assignee-input").press("Enter");
+  await waitForFile(p, rowPath(ids["Wiped row"]), (r) => r.includes('assignee = "everyone"'), "the assign");
+  await p.locator(".drawer-close").click();
+  await p.waitForSelector(".drawer", { state: "detached", timeout: TIMEOUT });
+
+  const broken = {
+    "Wiped row": "",
+    "Bogus column": 'column = "Nowhere"\ndone = true\nposition = 1\n',
+    "Garbled row": "<<<<<<< ours\n>>>>>>> theirs\n",
+  };
+  await p.evaluate(async ({ ids, broken }) => {
+    for (const [title, text] of Object.entries(broken)) await window.riftpipe.writeFile(`tickets/${ids[title]}/row.toml`, text);
+    await window.riftpipe.deleteFile(`tickets/${ids["Row deleted"]}/row.toml`);
+  }, { ids, broken });
+  const reasons = {
+    "Wiped row": "column missing",
+    "Bogus column": "column “Nowhere” doesn't exist",
+    "Row deleted": "row.toml missing",
+    "Garbled row": "row.toml unreadable",
+  };
+  for (const [title, reason] of Object.entries(reasons)) {
+    await inUnknown(title).waitFor({ timeout: TIMEOUT }).catch(() => fail(`“${title}” should show in the Unknown column`));
+    const got = (await inUnknown(title).locator(".row-problem-reason").textContent())?.trim();
+    if (got !== reason) fail(`“${title}”'s reason = ${JSON.stringify(got)}, want ${JSON.stringify(reason)}`);
+  }
+  if (JSON.stringify(await colNames()) !== JSON.stringify(["Unknown", "Todo", "Doing", "Done"])) fail(`columns = ${JSON.stringify(await colNames())}, want Unknown first`);
+  if ((await column("Todo").locator(".card", { hasText: "Healthy card" }).count()) !== 1) fail("the healthy card should stay in Todo");
+  for (const title of Object.keys(reasons)) {
+    if ((await p.locator("section.column[data-column] .card", { hasText: title }).count()) !== 0) fail(`“${title}” should be in no real column`);
+  }
+  console.log("✓ a wiped, bogus, deleted or garbled row puts its card in the Unknown column, first, saying why");
+
+  // Showing them wrote nothing: a peer may still be mid-sync.
+  await p.waitForTimeout(1500);
+  for (const [title, text] of Object.entries(broken)) {
+    if ((await readRow(ids[title])) !== text) fail(`“${title}”'s row was rewritten without a user action: ${JSON.stringify(await readRow(ids[title]))}`);
+  }
+  if ((await readRow(ids["Row deleted"])) !== null) fail("the deleted row.toml came back without a user action");
+  console.log("✓ nothing rewrites a broken row by itself");
+
+  await inUnknown("Row deleted").locator(".title-link").click();
+  const problem = (await p.locator(".drawer .detail-row-problem").textContent({ timeout: TIMEOUT }))?.trim();
+  if (problem !== "row.toml missing") fail(`the card pop-up's reason = ${JSON.stringify(problem)}`);
+  await p.locator(".drawer-close").click();
+  await p.waitForSelector(".drawer", { state: "detached", timeout: TIMEOUT });
+  console.log("✓ a card in Unknown opens as usual and says why");
+
+  // Restore: where the Activity log last had it, with the assignee its row lost.
+  const restore = inUnknown("Wiped row").locator(".row-restore");
+  await restore.waitFor({ timeout: TIMEOUT }).catch(() => fail("“Wiped row” should offer Restore"));
+  if ((await restore.textContent())?.trim() !== "Restore to Doing") fail(`the Restore button = ${JSON.stringify(await restore.textContent())}`);
+  if ((await inUnknown("Garbled row").locator(".row-restore").textContent())?.trim() !== "Restore to Todo") fail("“Garbled row” should offer Restore to Todo");
+  await restore.click();
+  await column("Doing").locator(".card", { hasText: "Wiped row" }).waitFor({ timeout: TIMEOUT });
+  const restored = await waitForFile(p, rowPath(ids["Wiped row"]), wholeRow("Doing", false), "Restore's row");
+  if (!restored.includes('assignee = "everyone"\n')) fail(`Restore should bring the assignee back: ${JSON.stringify(restored)}`);
+  await inUnknown("Row deleted").locator(".row-restore").click();
+  await column("Todo").locator(".card", { hasText: "Row deleted" }).waitFor({ timeout: TIMEOUT });
+  await waitForFile(p, rowPath(ids["Row deleted"]), wholeRow("Todo", false), "Restore of a deleted row");
+  console.log("✓ Restore puts a card back in its last column from the Activity log, with a whole row and its assignee");
+
+  // Drag: to any column, a whole row; into Done, done = true.
+  await inUnknown("Bogus column").dragTo(column("Done"));
+  await column("Done").locator(".card", { hasText: "Bogus column" }).waitFor({ timeout: TIMEOUT });
+  await waitForFile(p, rowPath(ids["Bogus column"]), wholeRow("Done", true), "the drag to Done");
+  await inUnknown("Garbled row").dragTo(column("Doing"));
+  await column("Doing").locator(".card", { hasText: "Garbled row" }).waitFor({ timeout: TIMEOUT });
+  const garbled = await waitForFile(p, rowPath(ids["Garbled row"]), wholeRow("Doing", false), "the drag of the garbled row");
+  if (garbled.includes("<<<")) fail(`the dragged row kept its garbage: ${JSON.stringify(garbled)}`);
+  await unknown.waitFor({ state: "detached", timeout: TIMEOUT }).catch(() => fail("the Unknown column should go once it is empty"));
+  if (JSON.stringify(await colNames()) !== JSON.stringify(["Todo", "Doing", "Done"])) fail(`columns after = ${JSON.stringify(await colNames())}`);
+  console.log("✓ dragging a card out writes a whole row; the empty Unknown column goes");
+
+  const moves = (await p.evaluate(() => window.riftpipe.readEvents()))
+    .filter((e) => e.kind === "card.move" && e.from === "Unknown").map((e) => e.to).sort();
+  if (JSON.stringify(moves) !== JSON.stringify(["Doing", "Doing", "Done", "Todo"])) fail(`card.move events from Unknown = ${JSON.stringify(moves)}`);
+  console.log("✓ each repair is in the Activity log as a move from Unknown");
+} finally {
+  await browser.close();
+}

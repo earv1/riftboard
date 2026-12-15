@@ -17,6 +17,14 @@ All notable changes to riftboard are recorded here. The format follows
   card now run one at a time, and riftpipe v0.1.2 never reads a file that is being written as missing, nor
   writes a row built from a failed read.
 
+### Added
+- An **Unknown** column for cards whose `row.toml` doesn't place them on the board (no column, a column the
+  board doesn't have, an unreadable row.toml, or none at all). It shows first, only while such a card exists,
+  and each card says why. Drag one to a column, or click "Restore to <column>" (its last column from the
+  Activity log), to write a whole row again; nothing rewrites a row by itself. `riftboard list` shows these
+  cards as `[Unknown · <why>]` (`--column Unknown` lists just them), `show` prints the problem, and
+  `riftboard edit --column` or `move` repairs one. Such a card used to sit in the first column looking healthy.
+
 ### Changed
 - One access request: "Ask to edit", on Restricted and Viewer boards alike ("Ask to join" is gone). The owner
   approves it once and the person reads and edits; while waiting it shows "asked to edit" with its safety code.
