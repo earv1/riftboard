@@ -5,7 +5,7 @@
     "build": "deno run -A npm:vite build",
     "preview": "deno run -A npm:vite preview",
     "riftboard": "deno run --allow-read --allow-write --allow-env cli/riftboard.ts",
-    "riftboard:compile": "deno compile --allow-read --allow-write --allow-env -o dist-cli/riftboard cli/riftboard.ts"
+    "riftboard:compile": "deno bundle -q --platform deno -o dist-cli/riftboard.js cli/riftboard.ts && deno compile --no-config --allow-read --allow-write --allow-env -o dist-cli/riftboard dist-cli/riftboard.js"
   },
   "imports": {
     "solid-js": "npm:solid-js@^1.9.20",

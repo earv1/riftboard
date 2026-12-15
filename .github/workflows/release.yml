@@ -25,17 +25,27 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: grep -qF "\"${GITHUB_REF_NAME#v}\"" cli/version.ts
       - run: deno install -q
+      # Bundle first, then compile the one file with --no-config: compiling cli/riftboard.ts under deno.json embeds
+      # every npm package in deno.lock (vite and the rest of the web toolchain), 243 MB in v0.1.0 (tk_a719a202).
+      # Same steps as `deno task riftboard:compile`.
       - name: Build and package
         run: |
           mkdir -p out
+          deno bundle -q --platform deno -o out/riftboard.js cli/riftboard.ts
           for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin; do
             n="riftboard-$t"; mkdir -p "out/$n"
-            deno compile --allow-read --allow-write --allow-env --target "$t" -o "out/$n/riftboard" cli/riftboard.ts
+            deno compile --no-config --allow-read --allow-write --allow-env --target "$t" -o "out/$n/riftboard" out/riftboard.js
             cp LICENSE README.md CHANGELOG.md "out/$n/"
             tar -C out -czf "out/$n.tar.gz" "$n"
             (cd out && sha256sum "$n.tar.gz" > "$n.tar.gz.sha256")
           done
           out/riftboard-x86_64-unknown-linux-gnu/riftboard --version
+      - name: The bundled CLI writes and reads a board
+        run: |
+          r=out/riftboard-x86_64-unknown-linux-gnu/riftboard; b=$(mktemp -d)
+          mkdir "$b/smoke"; printf '# Smoke\n\n- Todo\n- Done\n' > "$b/smoke/board.md"
+          HOME="$b" "$r" --dir "$b" --author ci create smoke --title hello --description $'## Subtasks\n\n- [ ] one'
+          HOME="$b" "$r" --dir "$b" list smoke | grep -F 'hello  [0/1]'
       - uses: actions/upload-artifact@v4
         with:
           name: cli
