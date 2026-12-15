@@ -1050,6 +1050,7 @@ dialog.shortcuts-dialog::backdrop { background: var(--backdrop); }
 .form-error { flex-basis: 100%; margin: 0.25rem 0 0; color: var(--danger); font-size: 0.85rem; }
 .share-link { display: flex; gap: 6px; }
 .share-link-input { flex: 1; }
+.share-invite-hint { margin: -4px 0 0; color: var(--muted); font-size: 0.85rem; }
 .share-access { display: flex; flex-direction: column; gap: 4px; }
 .share-close { align-self: flex-end; }
 .auth-bar .auth-status.view-only,
