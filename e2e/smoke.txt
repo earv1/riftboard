@@ -24,3 +24,5 @@ board-isolation
 link-fingerprint
 recovery-banner
 join-only
+ask-to-join
+ask-to-edit
