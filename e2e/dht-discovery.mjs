@@ -14,7 +14,7 @@ import { setTimeout as sleep } from "timers/promises";
 
 const PORT = process.env.PORT;
 const NDIR = process.env.NDIR;
-const BIN = process.env.BIN || "./target/debug/riftpipe";
+const BIN = process.env.BIN || process.env.RIFTPIPE_BIN || "riftpipe";
 const RELAY = process.env.RELAY; // the local pkarr relay's URL (run-dht-discovery.sh)
 const TITLE = "from-a-via-dht";
 const url = `http://127.0.0.1:${PORT}/?discovery=dht&pkarr=${encodeURIComponent(RELAY)}`; // no hash: A hosts

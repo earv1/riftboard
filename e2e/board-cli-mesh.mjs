@@ -11,7 +11,7 @@ import { setTimeout as sleep } from "timers/promises";
 
 const PORT = process.env.PORT || "8137";
 const NDIR = process.env.NDIR;
-const BIN = process.env.BIN || "./target/debug/riftpipe";
+const BIN = process.env.BIN || process.env.RIFTPIPE_BIN || "riftpipe";
 const TITLE = "from-browser-to-cli";
 const url = `http://127.0.0.1:${PORT}/`; // no hash: this tab becomes the host
 

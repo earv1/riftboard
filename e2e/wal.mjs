@@ -13,7 +13,7 @@ import { setTimeout as sleep } from "timers/promises";
 
 const PORT = process.env.PORT || "8147";
 const NDIR = process.env.NDIR;
-const BIN = process.env.BIN || "./target/debug/riftpipe";
+const BIN = process.env.BIN || process.env.RIFTPIPE_BIN || "riftpipe";
 const url = `http://127.0.0.1:${PORT}/`; // no hash: this tab becomes the host
 const WAL = "log.wal";
 const CLI_WAL = join(NDIR, WAL);

@@ -11,11 +11,11 @@
 # founder's epoch) but is never wrapped into it, so it receives no content.
 # Exit 0 on pass.
 set -uo pipefail
-ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/deploy/riftpipe-bin.sh"
 cd "$ROOT"
-BIN="$ROOT/target/debug/riftpipe"
+BIN="$RIFTPIPE_BIN"
 
-[ -n "${E2E_PREBUILT:-}" ] || cargo build --quiet --bin riftpipe || { echo "build failed"; exit 1; }
 
 WORK="$(mktemp -d)"
 FOUNDER="$WORK/founder"; MEMBER="$WORK/member"; OUTSIDER="$WORK/outsider"
