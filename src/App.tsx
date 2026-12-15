@@ -84,6 +84,7 @@ import {
   UNKNOWN_COLUMN,
 } from "./api.ts";
 import { archiveSearch, parseArchiveParam } from "./archive.ts";
+import { nextRowMissingDue, rowMissingShown, type RowMissingSince, trackRowMissing } from "./rowGrace.ts";
 import { boardFilterStatus, matchesBoardSearch } from "./boardSearch.ts";
 import {
   columnFilterLabel,
@@ -548,6 +549,28 @@ export function App() {
   // the board opens, the view changes, a user action asks for one, or a change can't be patched
   // (board.md, the board's name, the All view). Nothing is read before a board is live: reading
   // the tree with no link would mint a board secret.
+  // The Unknown column's grace for "row.toml missing" (rowGrace.ts): since when each card has read so,
+  // and the time the grace check last ran; a timer reruns it when the next card's grace ends.
+  const [rowMissingSince, setRowMissingSince] = createSignal<RowMissingSince>(new Map());
+  const [graceNow, setGraceNow] = createSignal(Date.now());
+  let graceTopic: string | null = null;
+  /** After a paint of board `topic`: track its row-missing cards. On the board's first paint with no
+   *  peer connected they show at once (no sync can bring their rows); otherwise each waits its grace. */
+  const trackRowGrace = (topic: string) => {
+    const now = Date.now();
+    const immediate = topic !== graceTopic && mesh().state !== "connected";
+    graceTopic = topic;
+    const missing = board.cards.filter((c) => c.rowProblem?.kind === "row-missing").map((c) => c.key);
+    setRowMissingSince(trackRowMissing(rowMissingSince(), missing, now, immediate));
+    setGraceNow(now);
+  };
+  createEffect(() => {
+    const due = nextRowMissingDue(rowMissingSince(), graceNow());
+    if (due === null) return;
+    const timer = setTimeout(() => setGraceNow(Date.now()), due);
+    onCleanup(() => clearTimeout(timer));
+  });
+
   /** What one reload read: the boards to show (the live one, or every one in the All view), the
    *  live board's name, and (board view) the live board as `patchBoard` patches it. */
   type Reloaded = { boards: ProjectBoard[]; live: LoadedBoard | null; name: string | null; caughtUp: boolean };
@@ -583,6 +606,7 @@ export function App() {
           { key: "key" },
         ),
       );
+      trackRowGrace(lv.topic);
       setBoard("leftovers", reconcile(boards.filter((b) => b.project === lv.slug).flatMap((b) => b.leftovers.map((id) => ({ project: b.project, id })))));
       setBoard("archived", v.kind === "board" ? (boards[0]?.archived ?? 0) : 0);
       setBoard("liveColumns", { topic: lv.topic, hasBoardMd: boards.find((b) => b.project === lv.slug)?.hasBoardMd ?? false, caughtUp });
@@ -1258,10 +1282,15 @@ export function App() {
     board.cards.filter((c) => c.column === col && c.rowProblem === undefined && shownByFilter(c)).sort(byPosition);
   /** The Unknown column's cards: those whose row doesn't place them on their board (`rowProblem`), as the
    *  view filter leaves them. A card naming a column its board lacks waits until the live board's columns
-   *  have synced (until then they may be the defaults). */
+   *  have synced (until then they may be the defaults); one with no row.toml waits its grace (`trackRowGrace`). */
   const unknownCards = createMemo(() =>
     board.cards
-      .filter((c) => c.rowProblem !== undefined && (c.rowProblem.kind !== "column-unknown" || columnsSynced()) && shownByFilter(c))
+      .filter((c) =>
+        c.rowProblem !== undefined &&
+        (c.rowProblem.kind !== "column-unknown" || columnsSynced()) &&
+        (c.rowProblem.kind !== "row-missing" || rowMissingShown(rowMissingSince(), c.key, graceNow())) &&
+        shownByFilter(c)
+      )
       .sort(byPosition)
   );
   /** The columns the view filter leaves on the board, in board order. */
