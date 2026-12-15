@@ -11,7 +11,7 @@ export interface Resolved {
 }
 
 /** The Riftboard web app card links open on when nothing else is set. */
-export const DEFAULT_WEB_URL = "https://riftboard.example.ts.net";
+export const DEFAULT_WEB_URL = "https://earv1.github.io/riftboard/";
 
 /** Strip one pair of surrounding `"` and unescape `\\`, `\"` (the config's only quoting rules). */
 export function unquote(raw: string): string {

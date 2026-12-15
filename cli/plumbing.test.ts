@@ -182,8 +182,8 @@ Deno.test("resolveConfig — flags beat env beat config; defaults; ~ expansion",
 
 Deno.test("resolveConfig — webUrl: RIFTBOARD_WEB_URL beats the config's web_url beats the default", () => {
   const file = (_p: string) => 'web_url = "https://file.example"\n';
-  assert.equal(resolveConfig({}, { HOME: "/h" }, () => null).webUrl, "https://riftboard.example.ts.net");
+  assert.equal(resolveConfig({}, { HOME: "/h" }, () => null).webUrl, "https://earv1.github.io/riftboard/");
   assert.equal(resolveConfig({}, { HOME: "/h" }, file).webUrl, "https://file.example");
   assert.equal(resolveConfig({}, { HOME: "/h", RIFTBOARD_WEB_URL: "https://env.example" }, file).webUrl, "https://env.example");
-  assert.equal(resolveConfig({}, { HOME: "/h", RIFTBOARD_WEB_URL: " " }, () => null).webUrl, "https://riftboard.example.ts.net");
+  assert.equal(resolveConfig({}, { HOME: "/h", RIFTBOARD_WEB_URL: " " }, () => null).webUrl, "https://earv1.github.io/riftboard/");
 });
