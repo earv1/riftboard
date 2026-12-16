@@ -10,7 +10,7 @@ Useful to anyone:
 
 Maintainer-only: `fastloop.sh`, `hal-check.sh`, `image-node.sh`, `maintainer-env.sh`, `riftboard-*`,
 `riftboard.Dockerfile`, `riftpipe.sh`, `riftpipe-bin.sh`, `ci/gate.sh`, `ci/test-image-routing.sh`,
-`ci/wasm-opt-cached.sh`.
+`ci/test-riftpipe-link-src.sh`, `ci/wasm-opt-cached.sh`.
 
 ## Private settings
 
