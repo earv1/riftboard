@@ -828,7 +828,9 @@ export function App() {
     return lv !== null && !wsMode && isAuthWaiting(localStorage, lv.topic);
   });
   /** End the live board's wait once its auth log was seen; `locked` is the lib's auth state right now. Only once
-   *  the board's session is up (`liveReady`): before it, the lib's state is another board's, or none. */
+   *  the board's session is up (`liveReady`): before it, the lib's state is another board's, or none. Only from
+   *  `refreshAuth`, right after it set that state: ending the wait against an older one would show Claim on a
+   *  board that is claimed by now. */
   const checkAuthWait = (locked: boolean) => {
     const lv = liveBoard();
     if (lv === null || !liveReady() || !untrack(authWait) || !authLogSeen(lv.topic, locked, meshCaughtUpTopic())) return;
@@ -892,6 +894,7 @@ export function App() {
     // This device hosts it (a link to its own board): no host to catch up with, so no auth log to wait for.
     if (hostLink && untrack(authWait)) {
       endAuthWait(localStorage, entry.topic);
+      setAuthState(auth.state());
       setAuthWaitChanged((n) => n + 1);
     }
     void updateBoards((l) => {
@@ -1329,7 +1332,7 @@ export function App() {
     onMeshCaughtUp((topic) => {
       const lv = liveBoard();
       if (liveReady() && lv?.topic === topic && !columnsSynced()) void refresh();
-      checkAuthWait(auth.state().locked);
+      refreshAuth(); // the auth state with it: a wait it ends must not show the last poll's
     });
 
     void (async () => {
