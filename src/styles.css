@@ -1053,6 +1053,27 @@ dialog.shortcuts-dialog::backdrop { background: var(--backdrop); }
 .share-link { display: flex; gap: 6px; }
 .share-link-input { flex: 1; }
 .share-invite-hint { margin: -4px 0 0; color: var(--muted); font-size: 0.85rem; }
+.share-invite-error { margin: 0; color: var(--warning); }
+.share-invites h4 { margin: 0 0 4px; font-size: 0.85rem; }
+.share-invites ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.share-invite { display: flex; align-items: center; gap: 0.75rem; font-size: 0.85rem; }
+.share-invite-who { flex: 1; }
+.share-invite-left { color: var(--muted); }
+/* Expiring invite links: the owner's requests, a requester's panel, and the approval banner. */
+.safety { font-family: ui-monospace, monospace; letter-spacing: 0.05em; }
+.invite-requests { display: flex; flex-direction: column; gap: 0.35rem; padding: 0.5rem 1.25rem; background: var(--info-bg); color: var(--text); border-bottom: 1px solid var(--border); font-size: 0.9rem; }
+.invite-request { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.invite-request > span { flex: 1; }
+.invite-requests .auth-hint { margin: 0; }
+.invite-ask { max-width: 28rem; margin: 3rem auto; padding: 1.25rem; background: var(--card); border: 1px solid var(--border); border-radius: 8px; display: flex; flex-direction: column; gap: 0.75rem; }
+.invite-ask h2 { margin: 0; font-size: 1.1rem; }
+.invite-ask p { margin: 0; }
+.invite-ask-wait { color: var(--muted); font-size: 0.85rem; }
+.invite-ask-ended { color: var(--warning); }
+.invite-approved { display: flex; align-items: center; gap: 0.75rem; padding: 0.5rem 1.25rem; background: var(--success-bg); color: var(--success); border-bottom: 1px solid var(--border); font-size: 0.9rem; }
+.invite-approved > span { flex: 1; }
+.invite-approved-dismiss { flex: none; padding: 0 0.5rem; font-size: 1.1rem; line-height: 1.5; background: transparent; color: inherit; border: 1px solid transparent; border-radius: 4px; cursor: pointer; }
+.invite-approved-dismiss:hover, .invite-approved-dismiss:focus-visible { border-color: currentColor; }
 .share-access { display: flex; flex-direction: column; gap: 4px; }
 .share-close { align-self: flex-end; }
 .auth-bar .auth-status.view-only,

@@ -1,0 +1,206 @@
+// Expiring invite links (riftpipe tk_8ee4d876). Owner A claims board Alpha. Share → Copy invite link and a card's
+// Copy link give an invite link (`?b=<slug>[&card=<id>]#inv1.…`) that holds a random invite key, never the board's
+// secret. Whoever opens it sees a safety code and waits; A sees "<name> wants access" with the same code and
+// Approve / Deny. Approve sends the board, sealed to the requester's device, and its page opens the board (and the
+// link's card). Covered: approve (B), deny, revoked, expired (a 2 s invite), a card link (D lands on the card; member
+// B opens it directly), and the owner offline (the request keeps waiting). No surface ever holds the board's ticket,
+// topic or secret: the clipboard, the address bar, history writes and the console.
+// Run: node e2e/invite-link.mjs (needs the app on PORT, default 8193).
+import { launchBrowser } from "./boards.mjs";
+import { assertCleanCardLinkHistory, assertCleanCardLinkUrl, assertNoBoardLinkSecrets, cardLinkSecrets, recordCardLinkConsole, recordCardLinkHistory, redactCardLinkError } from "./card-link-security.mjs";
+
+const PORT = process.env.PORT || "8193";
+const base = `http://127.0.0.1:${PORT}/`;
+const TIMEOUT = 20000;
+const ANSWER_TIMEOUT = 40000;
+
+const step = async (name, fn) => {
+  try {
+    await fn();
+    console.log(`ok ${name}`);
+  } catch (err) {
+    console.error(`FAIL ${name}: ${redactCardLinkError(err)}`);
+    process.exitCode = 1;
+    throw err;
+  }
+};
+const until = (page, fn, arg, timeout = TIMEOUT) => page.waitForFunction(fn, arg, { timeout, polling: 250 });
+const text = async (locator) => (await locator.textContent())?.replace(/\s+/g, " ").trim();
+const INVITE_HASH = /^#inv1\.[0-9a-f]+\.[0-9a-f]{32}\.\d+$/;
+
+const browser = await launchBrowser({ headless: true });
+try {
+  const secrets = [];
+  const consoleChecks = [];
+  /** A fresh profile (its own storage and device key), recording its history writes and console. */
+  const profile = async () => {
+    const ctx = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+    await recordCardLinkHistory(ctx);
+    consoleChecks.push(recordCardLinkConsole(ctx));
+    return ctx.newPage();
+  };
+  const a = await profile();
+  const b = await profile();
+  const c = await profile();
+  const d = await profile();
+
+  /** `page` opens invite `link`: its request panel shows a safety code, which it returns. */
+  const asks = async (page, link) => {
+    await page.goto(link, { waitUntil: "load" });
+    await page.waitForSelector(".invite-ask .invite-ask-wait", { timeout: TIMEOUT });
+    await until(page, () => /^[0-9a-f]{4} [0-9a-f]{4}$/.test(document.querySelector(".invite-ask .safety")?.textContent ?? ""));
+    const code = await text(page.locator(".invite-ask .safety"));
+    const url = new URL(page.url());
+    if (url.hash !== "") throw new Error("the invite stayed in the requester's address bar");
+    await assertCleanCardLinkUrl(page, secrets);
+    return code;
+  };
+  /** A's banner shows the request with safety code `code`; press `button` (Approve or Deny) on it. */
+  const answer = async (code, button) => {
+    const row = a.locator(".invite-request", { has: a.locator(".safety", { hasText: code }) });
+    await row.waitFor({ timeout: ANSWER_TIMEOUT });
+    await row.getByRole("button", { name: button }).click();
+    await row.waitFor({ state: "detached", timeout: TIMEOUT });
+  };
+  /** A's Share dialog: wait for its invite link, then close it. */
+  const shareInvite = async () => {
+    await a.locator(".share-btn").click();
+    await until(a, () => document.querySelector(".share-link-input")?.value.includes("#inv1."));
+    const link = await a.locator(".share-link-input").inputValue();
+    await a.locator(".share-close").click();
+    return link;
+  };
+
+  let invite = "", cardId = "", cardInvite = "";
+
+  await step("1 owner A starts and claims board Alpha, with card c1", async () => {
+    await a.goto(base, { waitUntil: "load" });
+    await a.waitForSelector(".first-board input[name=board-name]", { timeout: TIMEOUT });
+    await a.locator(".first-board input[name=board-name]").fill("Alpha");
+    await a.locator(".first-board button[type=submit]").click();
+    await a.waitForSelector(".add-card input", { timeout: TIMEOUT });
+    const add = a.locator(".add-card input").first();
+    await add.fill("c1");
+    await add.press("Enter");
+    await a.locator(".card .title-link", { hasText: "c1" }).waitFor({ timeout: TIMEOUT });
+    await a.locator(".lock-btn").click();
+    await until(a, () => {
+      const s = globalThis.riftpipe.authState();
+      return s.isAuthor && s.epoch >= 1 && s.access === "restricted";
+    });
+    // The approval sends the board's link, which must carry A's relay address (`riftpipe:host-ticket`).
+    await until(a, () => parseInt(globalThis.riftpipe?.boardLink?.()?.slice(128, 130) ?? "0", 16) > 0, null, 40000);
+    secrets.push(await cardLinkSecrets(a));
+  });
+
+  await step("2 A's Share dialog gives an invite link: board alpha, an invite key, no board secret; it lists the invite", async () => {
+    invite = await shareInvite();
+    assertNoBoardLinkSecrets(invite, "the Share dialog's invite", secrets);
+    const u = new URL(invite);
+    if (u.searchParams.get("b") !== "alpha" || u.searchParams.has("fp") || !INVITE_HASH.test(u.hash)) throw new Error("the Share invite isn't ?b=alpha#inv1.…");
+    await a.locator(".share-btn").click();
+    const row = a.locator(".share-invites .share-invite");
+    await row.first().waitFor({ timeout: TIMEOUT });
+    if ((await row.count()) !== 1) throw new Error(`${await row.count()} live invites listed, expected 1`);
+    const left = await text(row.locator(".share-invite-left"));
+    if (left !== "23 h left") throw new Error(`the invite has ${JSON.stringify(left)}`);
+    if ((await a.locator(".share-link-input").inputValue()) !== invite) throw new Error("reopening Share made a new invite instead of reusing this device's");
+    await a.locator(".share-close").click();
+  });
+
+  await step("3 fresh profile B opens it: the safety codes match, A approves, B lands on the board", async () => {
+    const code = await asks(b, invite);
+    if (await b.evaluate(() => globalThis.riftpipe.hostsOwnBoard())) throw new Error("asking minted a board secret");
+    const named = await text(a.locator(".invite-request", { has: a.locator(".safety", { hasText: code }) }));
+    if (!named?.includes("wants access")) throw new Error(`A's request row ${JSON.stringify(named)}`);
+    await answer(code, "Approve");
+    await b.waitForSelector(".auth-status.editor", { timeout: ANSWER_TIMEOUT });
+    await b.locator(".card .title-link", { hasText: "c1" }).waitFor({ timeout: TIMEOUT });
+    if (!(await text(b.locator(".invite-approved")))?.startsWith("Approved by")) throw new Error("no Approved by banner");
+    if (await b.locator(".invite-ask").count()) throw new Error("the request panel stayed after the board opened");
+    const url = new URL(b.url());
+    if (url.searchParams.get("b") !== "alpha" || url.hash !== "") throw new Error("B's address bar isn't ?b=alpha with no hash");
+    await assertCleanCardLinkUrl(b, secrets);
+    await assertCleanCardLinkHistory(b, secrets);
+  });
+
+  await step("4 deny: fresh profile C asks, A denies, C is told", async () => {
+    const code = await asks(c, invite);
+    await answer(code, "Deny");
+    await c.waitForSelector(".invite-ask .invite-ask-ended", { timeout: ANSWER_TIMEOUT });
+    const ended = await text(c.locator(".invite-ask-ended"));
+    if (!ended?.endsWith("declined your request — ask the owner if that was a mistake")) throw new Error(`denied text ${JSON.stringify(ended)}`);
+    if (await c.locator(".add-card").count()) throw new Error("a denied request opened a board");
+    await c.getByRole("textbox", { name: "Paste the invite link" }).waitFor({ timeout: TIMEOUT });
+  });
+
+  await step("5 revoked: A revokes the invite in Share; C, opening it again, is told it was revoked", async () => {
+    await a.locator(".share-btn").click();
+    await a.locator(".share-invite .invite-revoke-btn").click();
+    await a.waitForSelector(".share-dialog .new-invite-btn", { timeout: TIMEOUT });
+    await a.waitForSelector(".share-invites", { state: "detached", timeout: TIMEOUT });
+    await a.locator(".share-close").click();
+    await c.goto(invite, { waitUntil: "load" });
+    await c.waitForSelector(".invite-ask .invite-ask-ended", { timeout: ANSWER_TIMEOUT });
+    const ended = await text(c.locator(".invite-ask-ended"));
+    if (ended !== "This invite was revoked — ask the owner for a new one") throw new Error(`revoked text ${JSON.stringify(ended)}`);
+  });
+
+  await step("6 expired: a 2 s invite, opened once it has ended, says so", async () => {
+    const fragment = await a.evaluate(() => globalThis.riftpipe.createInvite(2000));
+    const short = `${base}?b=alpha#${fragment}`;
+    await a.waitForTimeout(2500);
+    await c.goto(short, { waitUntil: "load" });
+    await c.waitForSelector(".invite-ask .invite-ask-ended", { timeout: TIMEOUT });
+    const ended = await text(c.locator(".invite-ask-ended"));
+    if (ended !== "This invite has expired — ask the owner for a new one") throw new Error(`expired text ${JSON.stringify(ended)}`);
+  });
+
+  await step("7 A's card Copy link is an invite to c1; fresh profile D asks, A approves, D's drawer opens c1", async () => {
+    await a.locator(".card .title-link", { hasText: "c1" }).click();
+    await until(a, () => document.querySelector(".drawer .detail-title")?.value === "c1");
+    cardId = new URL(a.url()).searchParams.get("card") ?? "";
+    await a.locator(".drawer .copy-card-link").click();
+    await until(a, () => document.querySelector(".drawer .copy-card-link")?.textContent?.includes("Copied"));
+    cardInvite = await a.evaluate(() => navigator.clipboard.readText());
+    assertNoBoardLinkSecrets(cardInvite, "the clipboard", secrets);
+    const u = new URL(cardInvite);
+    if (u.searchParams.get("b") !== "alpha" || u.searchParams.get("card") !== cardId || u.searchParams.has("fp") || !INVITE_HASH.test(u.hash)) {
+      throw new Error("the card's Copy link isn't ?b=alpha&card=<id>#inv1.…");
+    }
+    if (cardInvite.split("#")[1] === invite.split("#")[1]) throw new Error("the card link reused the revoked invite");
+    await a.locator(".drawer-close").click();
+    const code = await asks(d, cardInvite);
+    if (new URL(d.url()).searchParams.get("card") !== cardId) throw new Error("the card left D's address bar while asking");
+    await answer(code, "Approve");
+    await until(d, () => document.querySelector(".drawer .detail-title")?.value === "c1", null, ANSWER_TIMEOUT);
+    if (new URL(d.url()).searchParams.get("card") !== cardId) throw new Error("D's address bar lost the card");
+    await assertCleanCardLinkUrl(d, secrets);
+    await assertCleanCardLinkHistory(d, secrets);
+  });
+
+  await step("8 member B opens the same card link: the card opens directly, no request", async () => {
+    await b.goto(cardInvite, { waitUntil: "load" });
+    await until(b, () => document.querySelector(".drawer .detail-title")?.value === "c1");
+    if (await b.locator(".invite-ask").count()) throw new Error("a member asked through the invite");
+    if (new URL(b.url()).hash !== "") throw new Error("the invite stayed in B's address bar");
+    await assertCleanCardLinkUrl(b, secrets);
+    await assertCleanCardLinkHistory(b, secrets);
+  });
+
+  await step("9 owner offline: with A closed, C's request through a live invite keeps waiting", async () => {
+    // Close every page with the board, so no device that could answer has it open.
+    for (const page of [a, b, d]) await page.close();
+    await asks(c, cardInvite);
+    await c.waitForTimeout(3000);
+    const wait = await text(c.locator(".invite-ask-wait"));
+    if (wait !== "Waiting for the owner… the owner needs to have the board open to approve you.") throw new Error(`waiting text ${JSON.stringify(wait)}`);
+    if ((await c.evaluate(() => globalThis.riftpipe.inviteState().state)) !== "waiting") throw new Error("the request stopped waiting");
+    await assertCleanCardLinkHistory(c, secrets);
+  });
+
+  for (const check of consoleChecks) check(secrets);
+  console.log("invite-link: ok");
+} finally {
+  await browser.close();
+}
