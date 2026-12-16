@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { inviteEndedText, inviteTimeLeft } from "./invite.ts";
+import { inviteEndedText, inviteTimeLeft, shareInviteResult, shareInviteRevoked, type ShareInvite } from "./invite.ts";
 
 Deno.test("inviteTimeLeft — whole hours, then minutes, then expiring", () => {
   const now = 1_000_000;
@@ -21,4 +21,23 @@ Deno.test("inviteEndedText — expired, revoked and denied; nothing while waitin
   assert.equal(inviteEndedText({ state: "waiting" }), null);
   assert.equal(inviteEndedText({ state: "approved", by: "x" }), null);
   assert.equal(inviteEndedText({ state: "idle" }), null);
+});
+
+Deno.test("shareInviteResult — only the latest make's result replaces the shown invite", () => {
+  const made: ShareInvite = { kind: "made", link: "L2", expiresMs: 2 };
+  assert.deepEqual(shareInviteResult({ kind: "making", seq: 2 }, 2, made), made);
+  // An earlier make resolving late, after a later one started:
+  assert.deepEqual(shareInviteResult({ kind: "making", seq: 2 }, 1, { kind: "made", link: "L1", expiresMs: 1 }), { kind: "making", seq: 2 });
+  // …or after the later one landed, or after a revoke:
+  assert.deepEqual(shareInviteResult(made, 1, { kind: "error", error: "x" }), made);
+  assert.deepEqual(shareInviteResult({ kind: "revoked" }, 2, made), { kind: "revoked" });
+});
+
+Deno.test("shareInviteRevoked — the shown invite, or one still being made, is revoked; another is kept", () => {
+  assert.deepEqual(shareInviteRevoked({ kind: "made", link: "L", expiresMs: 5 }, 5), { kind: "revoked" });
+  assert.deepEqual(shareInviteRevoked({ kind: "making", seq: 3 }, 5), { kind: "revoked" });
+  assert.deepEqual(shareInviteRevoked({ kind: "made", link: "L", expiresMs: 6 }, 5), { kind: "made", link: "L", expiresMs: 6 });
+  assert.deepEqual(shareInviteRevoked({ kind: "error", error: "e" }, 5), { kind: "error", error: "e" });
+  // A revoke while making, then that make's late result: still revoked.
+  assert.deepEqual(shareInviteResult(shareInviteRevoked({ kind: "making", seq: 3 }, 5), 3, { kind: "made", link: "L", expiresMs: 5 }), { kind: "revoked" });
 });

@@ -12,6 +12,7 @@ import {
   parseCardParam,
   parseColumnList,
   parseView,
+  pastedLinkRoute,
   projectHue,
   retitleBoardMd,
   unionColumns,
@@ -163,6 +164,27 @@ Deno.test("boardInviteLink / cardShareLink — keep only ?discovery= and ?pkarr=
   assert.equal(u.searchParams.get("discovery"), "dht");
   assert.equal(u.searchParams.get("pkarr"), "http://127.0.0.1:9/");
   for (const k of ["view", "card", "transport"]) assert.equal(u.searchParams.has(k), false, k);
+});
+
+Deno.test("pastedLinkRoute — a pasted URL keeps its own query and gains the page's discovery/pkarr it lacks", () => {
+  const page = "?b=mine&discovery=dht&pkarr=http%3A%2F%2F127.0.0.1%3A9%2F&q=x";
+  assert.deepEqual(pastedLinkRoute(page, " https://x.example/?b=alpha&card=tk_00000001#inv1.AB.CD.123 "), {
+    search: "?b=alpha&card=tk_00000001&discovery=dht&pkarr=http%3A%2F%2F127.0.0.1%3A9%2F",
+    fragment: "inv1.AB.CD.123",
+  });
+  // The link's own discovery/pkarr win over the page's.
+  assert.deepEqual(pastedLinkRoute(page, "https://x.example/?discovery=n0&b=alpha#inv1.AB.CD.123"), {
+    search: "?discovery=n0&b=alpha&pkarr=http%3A%2F%2F127.0.0.1%3A9%2F",
+    fragment: "inv1.AB.CD.123",
+  });
+  // Nothing to add: the link's query as it was.
+  assert.deepEqual(pastedLinkRoute("?b=mine", "https://x.example/?b=alpha#inv1.AB.CD.123"), { search: "?b=alpha", fragment: "inv1.AB.CD.123" });
+  assert.equal(pastedLinkRoute(page, "https://[bad#inv1.AB.CD.123"), null);
+});
+
+Deno.test("pastedLinkRoute — a bare fragment keeps only the page's discovery/pkarr", () => {
+  assert.deepEqual(pastedLinkRoute("?b=mine&discovery=dht&card=tk_00000001", "inv1.AB.CD.123"), { search: "?discovery=dht", fragment: "inv1.AB.CD.123" });
+  assert.deepEqual(pastedLinkRoute("?b=mine", "#inv1.AB.CD.123"), { search: "", fragment: "inv1.AB.CD.123" });
 });
 
 Deno.test("boardInviteLink — a card invite puts card=<id> in the query, the invite in the fragment, and no fp=", () => {

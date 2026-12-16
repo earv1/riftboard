@@ -50,3 +50,24 @@ export function inviteEndedText(ask: { state: string; by?: string }): string | n
       return null;
   }
 }
+
+/** The Share dialog's invite: being made (call `seq`), made (`link`), refused (`error`), or revoked from the
+ *  list. Only the latest make's result lands (`shareInviteResult`). */
+export type ShareInvite =
+  | { kind: "making"; seq: number }
+  | { kind: "made"; link: string; expiresMs: number }
+  | { kind: "error"; error: string }
+  | { kind: "revoked" };
+
+/** Make call `seq`'s result: it replaces `shown` only while `shown` still waits on that call (not a later
+ *  make, nor a revoke that came first). */
+export function shareInviteResult(shown: ShareInvite, seq: number, result: ShareInvite): ShareInvite {
+  return shown.kind === "making" && shown.seq === seq ? result : shown;
+}
+
+/** This device's invite ending at `expiresMs` was revoked: the shown invite is gone if it was that one, or
+ *  still being made (the make may return that very invite, which it reuses while it lasts). */
+export function shareInviteRevoked(shown: ShareInvite, expiresMs: number): ShareInvite {
+  if (shown.kind === "making" || (shown.kind === "made" && shown.expiresMs === expiresMs)) return { kind: "revoked" };
+  return shown;
+}

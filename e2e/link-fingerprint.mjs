@@ -2,9 +2,10 @@
 // the sender's slug (tk_3d6aad83). Browsers A and B each start a board named "Alpha" (slug alpha); B then joins
 // A's Alpha, which it has to list as alpha-2. A card link from either one opens the right board on the other,
 // whatever slug each gave it; a link to B's own Alpha says, on A, that A's alpha is a different board; a link
-// without fp= (an older one) still finds the board by slug. Copy link now copies an expiring invite (tk_8ee4d876;
-// card-links.mjs, invite-link.mjs), so these fingerprint card links are built from the address bar: the older
-// card link form, which must keep working.
+// without fp= (an older one) still finds the board by slug. Copy link copies an expiring invite for a card on the
+// open board (tk_8ee4d876; card-links.mjs, invite-link.mjs), so A's links here are built from the address bar's
+// b= and card= and the board's fingerprint (each checked: riftpipe tk_09576585): the older card link form, which must
+// keep working, and the one Copy link gives a reader (invite-link.mjs step 9b).
 import { launchBrowser } from "./boards.mjs";
 import { assertCleanCardLinkUrl, assertNoBoardLinkSecrets, cardLinkSecrets, recordCardLinkConsole, recordCardLinkHistory, redactCardLinkError } from "./card-link-security.mjs";
 
@@ -66,17 +67,19 @@ try {
     await page.locator(".first-board button[type=submit]").click();
     await page.waitForSelector(".add-card input", { timeout: TIMEOUT });
   };
-  /** Open card `title` and build its fingerprint card link (`?b=<slug>&fp=<fingerprint>&card=<id>`) from the
-   *  address bar's `b=` and `card=` and the board's fingerprint; the drawer is closed again. */
-  const fingerprintLink = async (page, title) => {
+  /** Open card `title`: the address bar names board `slug` and a card ID, and the open board's fingerprint is
+   *  `fp`. Returns its fingerprint card link (`?b=<slug>&fp=<fp>&card=<id>`); the drawer is closed again. */
+  const fingerprintLink = async (page, title, slug, fp) => {
     await page.locator(".card .title-link", { hasText: title }).click();
     await drawerShows(page, title);
-    const q = params(page);
-    const link = `${base}?b=${q.get("b")}&fp=${await boardFp(page)}&card=${q.get("card")}`;
-    assertNoBoardLinkSecrets(link, "the card link", secrets);
     await assertCleanCardLinkUrl(page, secrets);
+    const q = params(page);
+    const card = q.get("card") ?? "";
+    if (q.get("b") !== slug) throw new Error(`the address bar names board ${q.get("b")}, not ${slug}`);
+    if (!/^tk_[0-9a-f]{8}$/.test(card)) throw new Error("the address bar has no valid card ID");
+    if ((await boardFp(page)) !== fp) throw new Error(`the open board's fingerprint isn't ${slug}'s`);
     await closeDrawer(page);
-    return link;
+    return `${base}?b=${slug}&fp=${fp}&card=${card}`;
   };
   /** The address bar names the board by this device's slug and holds no fp=. */
   const onBoard = async (page, slug) => {
@@ -126,10 +129,8 @@ try {
   });
 
   await step("3 A's card link names alpha and A's fingerprint", async () => {
-    linkX = await fingerprintLink(a, "x1");
+    linkX = await fingerprintLink(a, "x1", "alpha", fpA);
     idX = new URL(linkX).searchParams.get("card") ?? "";
-    if (!/^tk_[0-9a-f]{8}$/.test(idX)) throw new Error("A's copied link did not contain a valid card ID");
-    if (linkX !== `${base}?b=alpha&fp=${fpA}&card=${idX}`) throw new Error("A's copied link did not match the expected card URL");
   });
 
   await step("4 on B, A's link opens A's board (alpha-2 there), not B's own alpha", async () => {
@@ -145,8 +146,7 @@ try {
   });
 
   await step("5 B's card link for that card names alpha-2 and the same fingerprint; on A it opens A's alpha", async () => {
-    const linkB = await fingerprintLink(b, "x1");
-    if (linkB !== `${base}?b=alpha-2&fp=${fpA}&card=${idX}`) throw new Error("B's copied link did not match the expected URL for A's card");
+    const linkB = await fingerprintLink(b, "x1", "alpha-2", fpA);
     await a.goto(linkB, { waitUntil: "load" });
     await drawerShows(a, "x1");
     await onBoard(a, "alpha");
@@ -159,8 +159,7 @@ try {
     await onBoard(b, "alpha");
     await hasTitle(b, "y1");
     if ((await boardFp(b)) !== fpB) throw new Error("B's alpha did not have its own fingerprint");
-    const linkY = await fingerprintLink(b, "y1");
-    if (!linkY.startsWith(`${base}?b=alpha&fp=${fpB}&card=tk_`)) throw new Error("B's copied link did not match the expected URL for its own card");
+    const linkY = await fingerprintLink(b, "y1", "alpha", fpB);
     await a.goto(linkY, { waitUntil: "load" });
     await a.waitForSelector(".missing-board", { timeout: TIMEOUT });
     const msg = (await a.locator(".missing-board span").textContent())?.replace(/\s+/g, " ").trim();

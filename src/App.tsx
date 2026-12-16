@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup, onMount, untrack, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack, For, Show } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import {
   cleanLeftovers,
@@ -58,14 +58,17 @@ import {
   cardSearch,
   boardInviteLink,
   cardShareLink,
-  SHARED_URL_PARAMS,
+  pastedLinkRoute,
   invites,
   onInviteChange,
   inviteEndedText,
   inviteTimeLeft,
+  shareInviteResult,
+  shareInviteRevoked,
   type BoardInvite,
   type InviteAskState,
   type InviteRequest,
+  type ShareInvite,
   linkFingerprint,
   withoutFingerprint,
   BOARD_FP_PARAM,
@@ -119,6 +122,7 @@ import { isCanvasPath } from "./canvas.ts";
 import { CardDetail } from "./CardDetail.tsx";
 import { ActivityPanel } from "./ActivityPanel.tsx";
 import { SubtaskProgressBar } from "./SubtaskProgress.tsx";
+import { inviteRequester } from "./inviteRequest.ts";
 import {
   addEntry,
   boardFingerprint,
@@ -153,10 +157,21 @@ type ProjCard = Card & { project: string; key: string; readonly: boolean };
 const WS_BOARD = "board";
 
 /** A request to the Add-board dialog: a link and a label to start from; `resolve` (startup: a
- *  route-bound invite) gets the added slug, or null when the dialog is abandoned. */
-type AddBoardRequest = { link: string; slug: string; error?: string; resolve?: (slug: string | null) => void; isCurrent?: () => boolean };
+ *  route-bound invite) gets the added slug, or null when the dialog is abandoned. `approved`: the link is
+ *  the board's ticket an owner's approval sent (the board's secret, which this device's user never had), so
+ *  the dialog never shows it. */
+type AddBoardRequest = {
+  link: string;
+  slug: string;
+  error?: string;
+  resolve?: (slug: string | null) => void;
+  isCurrent?: () => boolean;
+  approved?: boolean;
+};
 
-type BoardRoute = { key: string; pending: boolean };
+/** A route: its identity (`boardRouteKey`) and whether it is still being opened. `invite`: an invite fragment
+ *  (`inv1.…`) pasted into a paste box, which this route opens without it ever being in the URL. */
+type BoardRoute = { key: string; pending: boolean; invite?: string };
 
 /** Route identity ignores view filters but keeps the invite or room and every fingerprint value. */
 function boardRouteKey(href: string): string {
@@ -454,6 +469,8 @@ export function App() {
     invites.cancel();
     setAskState(invites.state());
   };
+  /** This page's requests through invite links, one at a time (`inviteRequest.ts`). */
+  const askThroughInvite = inviteRequester(invites);
   const [answering, setAnswering] = createSignal<ReadonlySet<string>>(new Set());
   const answerInvite = async (device: string, approve: boolean) => {
     if (answering().has(device)) return;
@@ -464,26 +481,27 @@ export function App() {
       setAnswering((current) => new Set([...current].filter((id) => id !== device)));
     }
   };
-  /** The Share dialog's invite: being made, made (`link`), refused (`error`), or revoked from the list. */
-  type ShareInvite = { kind: "making" } | { kind: "made"; link: string; expiresMs: number } | { kind: "error"; error: string } | { kind: "revoked" };
-  const [shareInvite, setShareInvite] = createSignal<ShareInvite>({ kind: "making" });
+  /** The Share dialog's invite (`ShareInvite`); `shareInviteSeq` numbers its makes, so only the latest lands. */
+  const [shareInvite, setShareInvite] = createSignal<ShareInvite>({ kind: "making", seq: 0 });
+  let shareInviteSeq = 0;
   const makeShareInvite = async () => {
     const lv = liveBoard();
     if (wsMode || lv === null) return;
-    setShareInvite({ kind: "making" });
+    const seq = ++shareInviteSeq;
+    setShareInvite({ kind: "making", seq });
+    let made: ShareInvite;
     try {
       const fragment = await invites.create();
-      if (liveBoard() !== lv) return;
-      setShareInvite({ kind: "made", link: boardInviteLink(location.href, lv.slug, fragment), expiresMs: invites.parse(fragment)?.expiresMs ?? 0 });
+      made = { kind: "made", link: boardInviteLink(location.href, lv.slug, fragment), expiresMs: invites.parse(fragment)?.expiresMs ?? 0 };
     } catch (e) {
-      if (liveBoard() !== lv) return;
-      setShareInvite({
+      made = {
         kind: "error",
         error: readOnly()
           ? "Only people who can edit this board can make invite links."
           : `Couldn't make an invite link: ${e instanceof Error ? e.message : String(e)}`,
-      });
+      };
     }
+    if (liveBoard() === lv) setShareInvite((shown) => shareInviteResult(shown, seq, made));
     refreshInvites();
   };
   const openShare = () => {
@@ -494,8 +512,7 @@ export function App() {
   const mayRevoke = (inv: BoardInvite) => inv.mine || !authState().locked || authState().isAdmin;
   const revokeShareInvite = async (inv: BoardInvite) => {
     const ok = await authAction(() => invites.revoke(inv.id));
-    const shown = shareInvite();
-    if (ok && inv.mine && shown.kind === "made" && shown.expiresMs === inv.expiresMs) setShareInvite({ kind: "revoked" });
+    if (ok && inv.mine) setShareInvite((shown) => shareInviteRevoked(shown, inv.expiresMs));
     refreshInvites();
   };
   /** The copy of a card's link: an invite that opens the card, when this device can make one for the card's
@@ -510,26 +527,17 @@ export function App() {
       return nameOnly;
     }
   };
-  /** A pasted invite link (a paste box): open it as a route, as if it had been opened from the address bar.
-   *  False when `link` isn't an invite link. */
+  /** A pasted invite link (a paste box): open it as a route, as if it had been opened from the address bar, but
+   *  with the invite kept in memory (`BoardRoute.invite`), never in the URL or history. False when `link` isn't
+   *  an invite link. */
   const openInviteLink = (link: string): boolean => {
-    const text = link.trim();
-    if (invites.parse(text) === null) return false;
-    const hashAt = text.indexOf("#");
-    // A URL brings its own `?b=` / `card=`; a bare fragment names no board, so only this page's shared params stay.
-    let search: string;
-    if (/^[a-z][a-z0-9+.-]*:/i.test(text)) {
-      try { search = new URL(text).search; } catch { return false; }
-    } else {
-      const here = new URLSearchParams(location.search);
-      const q = new URLSearchParams();
-      for (const k of SHARED_URL_PARAMS) for (const v of here.getAll(k)) q.append(k, v);
-      search = q.size ? `?${q}` : "";
-    }
+    if (invites.parse(link.trim()) === null) return false;
+    const pasted = pastedLinkRoute(location.search, link);
+    if (pasted === null) return false;
     flushFilterUrl();
-    history.pushState(null, "", location.pathname + search + "#" + text.slice(hashAt + 1));
+    history.pushState(null, "", location.pathname + pasted.search);
     filterFromUrl();
-    void queueRoute().catch(() => {});
+    void queueRoute(pasted.fragment).catch(() => {});
     return true;
   };
   // `false` when the lib refused (not an Admin, already that mode): the caller puts the
@@ -615,6 +623,9 @@ export function App() {
   const [liveBoard, setLiveBoard] = createSignal<{ slug: string; topic: string } | null>(null);
   let historyStarted = false;
   setBoards(liveBoard, (slug) => bySlug(boardList(), slug)?.topic ?? null);
+  // The Share dialog is the live board's: another board going live closes it (its invite was the last board's).
+  const liveTopic = createMemo(() => liveBoard()?.topic ?? null);
+  createEffect(on(liveTopic, () => setShowShare(false), { defer: true }));
   /** No board on this browser yet: the first-board page replaces the columns. */
   const [needFirstBoard, setNeedFirstBoard] = createSignal(false);
   /** Whether this site starts new boards (config.json, siteConfig.ts). Off until it's read, so a join-only
@@ -868,6 +879,9 @@ export function App() {
     if (link === liveLink()) return null; // the board is already live
     setLiveLink(link);
     setLiveReady(false);
+    // The last board's invites and requests: the refresh after the connect reads this board's.
+    setInviteRequests([]);
+    setLiveInvites([]);
     // A board switch is coming: settle pending card.edit events on the board
     // they were typed on (they're dropped if it has already switched).
     await flushPendingEdits();
@@ -969,11 +983,12 @@ export function App() {
     return true;
   };
   const cancelAddBoard = (req: AddBoardRequest) => savingBoardRequest() !== req && dismissAddBoard(req);
-  /** The Add-board dialog, prefilled; resolves to the slug added, or null when dismissed without opening it. */
-  const askAddBoard = (route: BoardRoute, link: string, slug: string, error?: string) =>
+  /** The Add-board dialog, prefilled; resolves to the slug added, or null when dismissed without opening it.
+   *  `approved`: `link` came with an owner's approval (`AddBoardRequest.approved`). */
+  const askAddBoard = (route: BoardRoute, link: string, slug: string, error: string | undefined, approved: boolean) =>
     new Promise<string | null>((resolve) => {
       setBoard("loaded", true); // the dialog shows over the (empty) page, not the loading screen
-      setAddBoardReq({ link, slug, error, resolve, isCurrent: () => isCurrentRoute(route) });
+      setAddBoardReq({ link, slug, error, resolve, isCurrent: () => isCurrentRoute(route), approved });
     });
   /** Put the board `link` names on the list as `slug`. Returns the error to show, or null. A board
    *  already on the list returns `{ known }`. */
@@ -1071,11 +1086,11 @@ export function App() {
     return "blocked";
   };
 
-  /** Board link `ticket` (the URL's hash, or an approved invite's link): the listed board it names, with
+  /** Board link `ticket` (the URL's hash, or an approved invite's link: `approved`): the listed board it names, with
    *  `ticket` stored as its link, or a new list entry (asking for a label when the URL's `?b=` is taken),
-   *  then `?b=<slug>` in the URL and no hash. "none" when `ticket` isn't a board link or the label was
-   *  cancelled; "blocked" when the route moved on or the list couldn't be saved. */
-  const adoptLink = async (route: BoardRoute, ticket: string): Promise<{ slug: string; link: string } | "blocked" | "none"> => {
+   *  then `?b=<slug>` in the URL and no hash. "none" when `ticket` isn't a board link; "cancelled" when the
+   *  label was cancelled; "blocked" when the route moved on or the list couldn't be saved. */
+  const adoptLink = async (route: BoardRoute, ticket: string, approved = false): Promise<{ slug: string; link: string } | "blocked" | "none" | "cancelled"> => {
     const kv = secretKV();
     const list = loadList(kv);
     const topic = await linkTopic(ticket);
@@ -1107,13 +1122,13 @@ export function App() {
     }
     let slug: string | null = proposedSlug(location.search, topic);
     if (bySlug(list, slug)) {
-      slug = await askAddBoard(route, ticket, freeSlug(list, slug));
+      slug = await askAddBoard(route, ticket, freeSlug(list, slug), undefined, approved);
       if (!isCurrentRoute(route)) return "blocked";
     } else {
       const err = await addBoardFromLink(ticket, slug, () => isCurrentRoute(route));
       if (!isCurrentRoute(route)) return "blocked";
       if (err) {
-        slug = await askAddBoard(route, ticket, freeSlug(loadList(kv), slug), err.error);
+        slug = await askAddBoard(route, ticket, freeSlug(loadList(kv), slug), err.error, approved);
         if (!isCurrentRoute(route)) return "blocked";
       }
     }
@@ -1122,49 +1137,57 @@ export function App() {
       return { slug, link: ticket };
     }
     replaceRouteUrl(route, location.pathname + filterSearch(location.search, viewFilter())); // cancelled: no link
-    return "none";
+    return "cancelled";
   };
 
-  /** An invite link (`#inv1.…`) to board id `board` in the URL. A listed board it names opens (and the URL's card): this
-   *  device is a member already. Otherwise this page asks the owner through it: the fragment leaves the
-   *  address bar (`?b=<slug>`, and `card=`, stay), and the request panel shows until it's answered. */
-  const startInvite = (route: BoardRoute, board: string): { slug: string; link: string } | "blocked" => {
+  /** An invite link to board id `board` (its fragment `fragment`, `inv1.…`: the URL's hash, or a pasted one). A
+   *  listed board it names opens (and the URL's card): this device is a member already. Otherwise this page asks
+   *  the owner through it: the fragment leaves the address bar (`?b=<slug>`, and `card=`, stay), and the request
+   *  panel shows until it's answered. */
+  const startInvite = (route: BoardRoute, board: string, fragment: string): { slug: string; link: string } | "blocked" => {
     const known = loadList(secretKV()).boards.find((e) => invites.boardIdOf(e.topic) === board);
     if (known) {
       replaceRoute(route, known.slug);
       return { slug: known.slug, link: known.link };
     }
-    const href = location.href;
     const v = parseView(location.search);
     replaceRouteUrl(route, location.pathname + filterSearch(location.search, viewFilter()));
     setInviteAsk({ route, slug: v?.kind === "board" ? v.project : null, adopting: false });
     setInviteApproved(null);
     setNeedFirstBoard(false);
     setBoard("loaded", true);
-    void invites.request(href, savedDeviceName()).then(
-      () => refreshInvites(),
-      (e) => {
-        if (inviteAsk()?.route === route) setStartError(`Couldn't ask the owner through this invite link: ${e instanceof Error ? e.message : String(e)}`);
+    void askThroughInvite(fragment, savedDeviceName(), {
+      asking: () => inviteAsk()?.route === route,
+      asked: refreshInvites,
+      failed: (e) => {
+        endInviteAsk();
+        setStartError(`Couldn't ask the owner through this invite link: ${e instanceof Error ? e.message : String(e)}`);
+        if (liveBoard() === null) setNeedFirstBoard(boardList().boards.length === 0);
       },
-    );
+    });
     return "blocked";
   };
 
   /** This page's request was approved with board link `link`: open the board (and the URL's card) as a link
-   *  in the address bar would, without putting the link in the URL. Runs in board order. */
+   *  in the address bar would, without putting the link in the URL. Runs in board order. Whatever stops it
+   *  (the route moved on, the label cancelled, the list unsaved) ends the request, so its panel never stays. */
   const openApprovedInvite = async (route: BoardRoute, link: string, by: string) => {
-    if (!isCurrentRoute(route) || inviteAsk()?.route !== route) return;
-    const start = await adoptLink(route, link);
-    if (start === "blocked") return;
+    const endOurs = () => {
+      if (inviteAsk()?.route === route) endInviteAsk();
+    };
+    if (inviteAsk()?.route !== route) return;
+    if (!isCurrentRoute(route)) return endOurs();
+    const start = await adoptLink(route, link, true);
+    if (start === "blocked" || start === "cancelled") return endOurs();
     if (start === "none") {
-      endInviteAsk();
+      endOurs();
       setStartError("The owner's approval didn't hold a board link this device could open — ask the owner for a new invite link.");
       return;
     }
     setInviteApproved({ route, by });
     awaitUrlCard(route, start.slug);
     await goLive(route, start.slug, start.link);
-    if (isCurrentRoute(route)) endInviteAsk();
+    endOurs();
   };
 
   /** The board the URL names, with the link to connect over — or "host" (a pre-upgrade browser's
@@ -1178,12 +1201,12 @@ export function App() {
     const kv = secretKV();
     const list = loadList(kv);
     setBoardList(list);
-    const hash = location.hash.slice(1);
+    const hash = route.invite ?? location.hash.slice(1);
     if (hash && fp === null) {
       const invite = invites.parse(hash);
-      if (invite !== null) return startInvite(route, invite.board);
+      if (invite !== null) return startInvite(route, invite.board, hash);
       const start = await adoptLink(route, hash);
-      if (start !== "none") return start;
+      if (start !== "none" && start !== "cancelled") return start;
     }
     const v = parseView(location.search);
     const fresh = loadList(kv);
@@ -1301,11 +1324,12 @@ export function App() {
     awaitUrlCard(route, start.slug);
     await goLive(route, start.slug, start.link);
   };
-  const queueRoute = () => {
+  /** Open the URL's route (in board order); `invite`: a pasted invite fragment it opens (`BoardRoute.invite`). */
+  const queueRoute = (invite?: string) => {
     const key = boardRouteKey(location.href);
     // Back can emit both popstate and hashchange for the same route.
-    if (currentRoute?.pending && currentRoute.key === key) return boardChain.then(() => {});
-    const route: BoardRoute = { key, pending: true };
+    if (invite === undefined && currentRoute?.pending && currentRoute.key === key) return boardChain.then(() => {});
+    const route: BoardRoute = { key, pending: true, invite };
     currentRoute = route;
     // Free the old route's dialog wait. If it started a save, that write still runs.
     const req = addBoardReq();
@@ -2035,7 +2059,8 @@ export function App() {
           );
         }}
       </Show>
-      <Show when={inviteRequests().length > 0}>
+      {/* Only once the live board is up: while another board connects, the requests are still the last board's. */}
+      <Show when={liveReady() && inviteRequests().length > 0}>
         <div class="invite-requests" role="region" aria-label="Invite requests">
           <For each={inviteRequests()}>
             {(r) => (
@@ -2775,9 +2800,11 @@ function AddBoardDialog(props: {
     }
   };
   const reload = () => {
-    if (routeBound || window.confirm("Reloading will discard the invite you pasted. Copy it first if you want to keep it. Reload anyway?")) {
-      location.reload();
-    }
+    // A route-bound link is still in the URL or the list, except an approval's: a reload drops it.
+    const ok = props.request.approved
+      ? window.confirm("Reloading will drop the owner's approval: you'd have to ask through the invite link again. Reload anyway?")
+      : routeBound || window.confirm("Reloading will discard the invite you pasted. Copy it first if you want to keep it. Reload anyway?");
+    if (ok) location.reload();
   };
   let labelEdited = false;
   const onLink = async (v: string) => {
@@ -2808,18 +2835,24 @@ function AddBoardDialog(props: {
       <div class="add-board-backdrop" onClick={() => props.onCancel()} />
       <form class="add-board-dialog" role="dialog" aria-label="Add a board" onSubmit={submit}>
         <h3>Add a board</h3>
-        <label>
-          Link
-          <input
-            name="board-link"
-            type="text"
-            placeholder="https://…#… or a ticket"
-            value={link()}
-            readOnly={routeBound || props.saving}
-            disabled={routeBound && props.saving}
-            onInput={(e) => void onLink(e.currentTarget.value)}
-          />
-        </label>
+        {/* An approval's link is the board's secret: it's never shown, only the label to give the board here. */}
+        <Show
+          when={!props.request.approved}
+          fallback={<p class="auth-hint add-board-approved">The owner approved you. Choose a label for this board on this device.</p>}
+        >
+          <label>
+            Link
+            <input
+              name="board-link"
+              type="text"
+              placeholder="https://…#… or a ticket"
+              value={link()}
+              readOnly={routeBound || props.saving}
+              disabled={routeBound && props.saving}
+              onInput={(e) => void onLink(e.currentTarget.value)}
+            />
+          </label>
+        </Show>
         <label>
           Label on this device
           <input
