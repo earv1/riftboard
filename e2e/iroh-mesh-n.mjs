@@ -37,9 +37,13 @@ async function openMeshBoard(name, pg, onSettled) {
     }
   } catch (e) {
     const state = await pg.evaluate(() => ({
+      url: location.pathname + location.search,
       firstBoard: !!document.querySelector(".first-board"),
       syncingColumns: !!document.querySelector(".board-columns-syncing"),
       loading: !!document.querySelector(".loading"),
+      columns: [...document.querySelectorAll("section.column")].map((s) => s.dataset.column),
+      addInputs: document.querySelectorAll(".add-card input").length,
+      notice: document.querySelector(".missing-board, .no-access-note")?.textContent ?? null,
       mesh: globalThis.riftpipe?.meshStatus?.(),
       refreshes: globalThis.riftpipe?.boardRefreshes?.(),
     })).catch(() => null);

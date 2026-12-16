@@ -29,3 +29,4 @@ join-only
 ask-to-edit
 name-only-link
 invite-link
+hermetic-block
