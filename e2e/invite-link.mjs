@@ -10,9 +10,10 @@
 // asks only for a label, never showing the board's link; cancelling it ends the request quietly (H); saving opens the
 // board as alpha-2 (G), whose request showed A its name with the bidi controls replaced (riftpipe's canonical names).
 // G's Share dialog closes when Back opens another board. A reader (E, once A opens the board to viewers) makes no
-// invites: its Copy link is the name-only card link. A device that joins the claimed board, by approval (B, D) or by its ticket link (E), says
-// Syncing… and never offers to claim it: not before A's auth log reaches it, not on a reload, not while switching to
-// it (B). With nobody online (F) it keeps waiting, in the auth bar and in Share (riftpipe tk_1c659a4f).
+// invites: its Copy link is the name-only card link. A device that joins the claimed board, by approval (B, D) or by
+// its ticket link (E), says Syncing… and never offers to claim it: not before A's auth log reaches it, not on a
+// reload, not while switching to it (B). With nobody online (F) it keeps waiting, in the auth bar and in Share
+// (riftpipe tk_1c659a4f).
 // Run: node e2e/invite-link.mjs (needs the app on PORT, default 8193).
 import { launchBrowser } from "./boards.mjs";
 import {
