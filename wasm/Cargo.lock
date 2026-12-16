@@ -2626,8 +2626,8 @@ dependencies = [
 
 [[package]]
 name = "riftpipe-core"
-version = "0.1.6"
-source = "git+https://github.com/earv1/riftpipe?tag=v0.1.6#227ab4422ba21ad1ca7cd8444c5e8ea99f7ea15c"
+version = "0.1.8"
+source = "git+https://github.com/earv1/riftpipe?tag=v0.1.8#a6fc4cd51bfa0b60d3f9ae5fbc00e77088573ff7"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -2646,8 +2646,8 @@ dependencies = [
 
 [[package]]
 name = "riftpipe-web"
-version = "0.1.6"
-source = "git+https://github.com/earv1/riftpipe?tag=v0.1.6#227ab4422ba21ad1ca7cd8444c5e8ea99f7ea15c"
+version = "0.1.8"
+source = "git+https://github.com/earv1/riftpipe?tag=v0.1.8#a6fc4cd51bfa0b60d3f9ae5fbc00e77088573ff7"
 dependencies = [
  "blake3",
  "futures-channel",
