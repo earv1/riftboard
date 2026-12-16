@@ -8,28 +8,34 @@ const IROH_NET = process.env.RIFTPIPE_IROH_RELAY
 const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const offMachine = (url) => /^(https?|wss?):$/.test(url.protocol) && !LOCAL_HOSTS.has(url.hostname);
 
+/** Under hermetic-net, Chromium's proxy for every host but this machine: nothing listens on port 9 (discard), so a
+ *  request or WebSocket to another host fails at once with net::ERR_PROXY_CONNECTION_FAILED. Naming the loopback
+ *  hosts in `bypass` also stops Playwright from proxying loopback, which it otherwise forces. */
+const HERMETIC_PROXY = { server: "http://127.0.0.1:9", bypass: "127.0.0.1,localhost,[::1]" };
+
 /** Launch Chromium for a spec. Under deploy/ci/hermetic-net.sh, every context the spec makes with
  *  `browser.newContext()` gets the local relays (`globalThis.riftpipeIrohNet`, read by the app's
- *  connectPeer) and aborts each request and WebSocket to another host, printing
+ *  connectPeer), and each request and WebSocket to another host fails at HERMETIC_PROXY, printing
  *  `[hermetic] blocked <url>`. Otherwise this is `chromium.launch(opts)`. Make pages with
- *  `browser.newContext()`, not `browser.newPage()`. */
+ *  `browser.newContext()`, not `browser.newPage()`.
+ *  The block isn't a Playwright route: any route makes Playwright pause every request of the context, local ones
+ *  included, round-trip it through Node and turn the HTTP cache off. Under load on hal that delayed a page's first
+ *  byte by 2–11 s and Playwright's sight of the page by 2–17 s, past the 20 s board-open wait (tk_2bf1dadd). */
 export async function launchBrowser(opts = {}) {
-  const browser = await chromium.launch(opts);
-  if (!IROH_NET) return browser;
+  if (!IROH_NET) return await chromium.launch(opts);
+  const browser = await chromium.launch({ ...opts, proxy: HERMETIC_PROXY });
   const newContext = browser.newContext.bind(browser);
   browser.newContext = async (options) => {
     const ctx = await newContext(options);
     await ctx.addInitScript((net) => {
       globalThis.riftpipeIrohNet = net;
     }, IROH_NET);
-    await ctx.route(offMachine, (route) => {
-      console.log(`[hermetic] blocked ${route.request().url()}`);
-      return route.abort("internetdisconnected");
+    ctx.on("requestfailed", (request) => {
+      if (offMachine(new URL(request.url()))) console.log(`[hermetic] blocked ${request.url()}`);
     });
-    await ctx.routeWebSocket(offMachine, (ws) => {
-      console.log(`[hermetic] blocked ${ws.url()}`);
-      ws.close();
-    });
+    ctx.on("page", (page) => page.on("websocket", (ws) => {
+      if (offMachine(new URL(ws.url()))) console.log(`[hermetic] blocked ${ws.url()}`);
+    }));
     return ctx;
   };
   return browser;
