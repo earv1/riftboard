@@ -33,6 +33,8 @@ import {
   meshStats as wasmMeshStats,
   secretGet,
   secretRemove,
+  draftInvite,
+  activateInvite,
   createInvite,
   boardInvites,
   revokeInvite,
@@ -154,12 +156,19 @@ export const auth = {
   claimWithPasskey: (): Promise<boolean> => claimWithPasskey(),
   linkWithPasskey: (): Promise<boolean> => linkWithPasskey(),
 };
+export type InviteLabel = { target: string | null; title: string; byName: string };
 /** Expiring invite links (riftpipe `web/src/invite.rs`; `invite.ts` has the shapes). Owner side: the open
  *  board's invites and the requests on them. Requester side: one request through an invite link. */
 export const invites = {
-  /** The fragment of an invite to the open board (`inv1.…`): this device's live one while it has 12 h left,
-   *  else a new one. `ttlMs` (tests) always makes a new one. Rejects when this device can't write the board. */
-  create: (ttlMs?: number): Promise<string> => createInvite(ttlMs),
+  /** A fresh, unrecorded invite to the open board (`inv1.…`): shown in Share, active only once copied
+   *  (`activate`). Throws when this device can't write the board. */
+  draft: (): string => draftInvite(),
+  /** Record invite `fragment` (copying activates it), labelled; resolves to its id once stored. */
+  activate: (fragment: string, label: InviteLabel): Promise<string> =>
+    activateInvite(fragment, label.target ?? undefined, label.title, label.byName),
+  /** A new, recorded invite at once (a card's Copy link); `ttlMs` (tests) makes it short. */
+  create: (label: InviteLabel, ttlMs?: number): Promise<string> =>
+    createInvite(ttlMs, label.target ?? undefined, label.title, label.byName),
   list: (): BoardInvite[] => JSON.parse(boardInvites()),
   revoke: (id: string): Promise<boolean> => revokeInvite(id),
   requests: (): InviteRequest[] => JSON.parse(inviteRequests()),
@@ -220,6 +229,7 @@ export function onInviteChange(cb: () => void): void {
   sanitizeMarkdownHtml: (html: string) => sanitizeMarkdownHtml(html),
   // Invites (e2e: a short-lived invite is `createInvite(2000)`).
   createInvite: (ttlMs?: number) => createInvite(ttlMs),
+  draftInvite: () => draftInvite(),
   boardInvites: () => JSON.parse(boardInvites()),
   inviteRequests: () => JSON.parse(inviteRequests()),
   inviteState: () => JSON.parse(inviteState()),

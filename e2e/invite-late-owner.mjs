@@ -30,7 +30,7 @@ const until = (page, fn, arg, timeout = TIMEOUT) => page.waitForFunction(fn, arg
 
 const browser = await launchBrowser({ headless: true });
 try {
-  const owner = await browser.newContext();
+  const owner = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
   // A join-only deploy (src/siteConfig.ts) has no "claim a new board" form; A's browser skips its config.json, the
   // way any browser serving its own copy of the bundle would (siteConfig.ts: "UX, not a security boundary"), so a
   // measurement run against one (BASE=<join-only deploy>) can still claim a fresh board.
@@ -55,6 +55,8 @@ try {
     await a.locator(".share-btn").click();
     await until(a, () => document.querySelector(".share-link-input")?.value.includes("#inv1."));
     invite = await a.locator(".share-link-input").inputValue();
+    await a.locator(".copy-link-btn").click();
+    await a.locator(".share-invites .share-invite").waitFor({ timeout: TIMEOUT });
     await a.locator(".share-close").click();
     await a.close();
   });

@@ -53,6 +53,10 @@ All notable changes to riftboard are recorded here. The format follows
   (`e2e/invite-link.mjs`, in the gate's smoke tier).
 
 ### Changed
+- Share gives a fresh invite link each time it opens; the link starts working when you copy it (Copy invite link,
+  Ctrl/Cmd+C). Card links are new each copy too. The Share list shows what each active link opens and who made
+  it, with Revoke for card links as well. A request nobody picks up for two minutes says the link may not be
+  active (riftpipe v0.1.12, tk_828c437d).
 - One access request: "Ask to edit", on Restricted and Viewer boards alike ("Ask to join" is gone). The owner
   approves it once and the person reads and edits; while waiting it shows "asked to edit" with its safety code.
 - Share's button is "Copy invite link", and the dialog says the address bar's link opens the board only on your

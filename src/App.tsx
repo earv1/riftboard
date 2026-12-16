@@ -65,6 +65,11 @@ import {
   inviteTimeLeft,
   shareInviteResult,
   shareInviteRevoked,
+  shareInviteActivated,
+  inviteOpensText,
+  inviteMakerText,
+  inviteUnansweredText,
+  SHARE_INVITE_HINT,
   type BoardInvite,
   type InviteAskState,
   type InviteRequest,
@@ -445,6 +450,8 @@ export function App() {
   const [inviteClock, setInviteClock] = createSignal(Date.now());
   /** Requester side: this page's request through an invite link (`inviteState()`). */
   const [askState, setAskState] = createSignal<InviteAskState>({ state: "idle" });
+  /** When this page's current invite request started waiting (`inviteUnansweredText`). */
+  const [askSince, setAskSince] = createSignal(0);
   /** The request this page made from route `route` (its address bar, invite fragment stripped, is `?b=<slug>`
    *  and maybe `card=`); `adopting` once its approval is being opened. Null when this page isn't asking. */
   const [inviteAsk, setInviteAsk] = createSignal<{ route: BoardRoute; slug: string | null; adopting: boolean } | null>(null);
@@ -466,6 +473,7 @@ export function App() {
   const endInviteAsk = () => {
     if (inviteAsk() === null) return;
     setInviteAsk(null);
+    setAskSince(0);
     invites.cancel();
     setAskState(invites.state());
   };
@@ -484,15 +492,22 @@ export function App() {
   /** The Share dialog's invite (`ShareInvite`); `shareInviteSeq` numbers its makes, so only the latest lands. */
   const [shareInvite, setShareInvite] = createSignal<ShareInvite>({ kind: "making", seq: 0 });
   let shareInviteSeq = 0;
-  const makeShareInvite = async () => {
+  const [shareCopyError, setShareCopyError] = createSignal("");
+  const [shareCopied, setShareCopied] = createSignal(false);
+  let shareCopiedTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(shareCopiedTimer));
+  const makeShareInvite = () => {
     const lv = liveBoard();
     if (wsMode || lv === null) return;
     const seq = ++shareInviteSeq;
-    setShareInvite({ kind: "making", seq });
+    setShareCopyError("");
+    setShareCopied(false);
+    clearTimeout(shareCopiedTimer);
     let made: ShareInvite;
     try {
-      const fragment = await invites.create();
-      made = { kind: "made", link: boardInviteLink(location.href, lv.slug, fragment), expiresMs: invites.parse(fragment)?.expiresMs ?? 0 };
+      const fragment = invites.draft();
+      const t = invites.parse(fragment);
+      made = { kind: "draft", link: boardInviteLink(location.href, lv.slug, fragment), id: t?.id ?? "", expiresMs: t?.expiresMs ?? 0 };
     } catch (e) {
       made = {
         kind: "error",
@@ -501,28 +516,75 @@ export function App() {
           : `Couldn't make an invite link: ${e instanceof Error ? e.message : String(e)}`,
       };
     }
-    if (liveBoard() === lv) setShareInvite((shown) => shareInviteResult(shown, seq, made));
-    refreshInvites();
+    setShareInvite({ kind: "making", seq });
+    setShareInvite((shown) => shareInviteResult(shown, seq, made));
   };
   const openShare = () => {
     setShowShare(true);
-    void makeShareInvite();
+    makeShareInvite();
   };
-  /** Whether this device may revoke `inv`: its maker, an Admin, or anyone on an unclaimed board. */
-  const mayRevoke = (inv: BoardInvite) => inv.mine || !authState().locked || authState().isAdmin;
+  /** The shown invite's fragment (`#inv1.…` of its link). */
+  const fragmentOf = (link: string) => link.slice(link.indexOf("#") + 1);
+  /** Activate the shown invite (record it), labelled as the board. Resolves once it's stored; rejects otherwise. */
+  const activateShareInvite = async (shown: { link: string; id: string }): Promise<void> => {
+    await invites.activate(fragmentOf(shown.link), { target: null, title: board.title, byName: savedDeviceName() });
+    setShareInvite((s) => shareInviteActivated(s, shown.id));
+    refreshInvites();
+  };
+  const copyFailed = (e: unknown, copiedAnyway: boolean) => {
+    const why = e instanceof Error ? e.message : String(e);
+    if (copiedAnyway) makeShareInvite();
+    setShareCopyError(copiedAnyway
+      ? `Couldn't activate this invite link: ${why} — don't send the link you copied.`
+      : `Couldn't activate this invite link, so nothing was copied: ${why}`);
+  };
+  /** Copy the shown invite, activating it first: the clipboard gets the link only once its record is stored
+   *  (a ClipboardItem holding the promise keeps the user activation, as CardDetail's copyLink does). */
+  const copyShareInvite = (): void => {
+    const shown = shareInvite();
+    if (shown.kind !== "draft" && shown.kind !== "active") return;
+    setShareCopyError("");
+    const activation = activateShareInvite(shown);
+    const text = activation.then(() => new Blob([shown.link], { type: "text/plain" }));
+    const done = () => { setShareCopied(true); clearTimeout(shareCopiedTimer); shareCopiedTimer = setTimeout(() => setShareCopied(false), 2000); };
+    const viaWriteText = () => activation.then(() => {
+      if (!navigator.clipboard?.writeText) throw new Error("no Clipboard API");
+      return navigator.clipboard.writeText(shown.link);
+    }).then(done);
+    const write = typeof ClipboardItem !== "undefined" && navigator.clipboard?.write !== undefined
+      ? navigator.clipboard.write([new ClipboardItem({ "text/plain": text })]).then(done, () => viaWriteText())
+      : viaWriteText();
+    void write.catch((e) => activation.then(
+      () => setShareCopyError("Copy the link from the box: the clipboard isn't available here."),
+      () => copyFailed(e, false),
+    ));
+  };
+  /** Ctrl/Cmd+C or any copy of the link field: both draft and active links go through `activateShareInvite`
+   *  (re-verifying status); the only branch is on which browser clipboard API is available. */
+  const onShareLinkCopy = (e: ClipboardEvent) => {
+    const shown = shareInvite();
+    if (shown.kind !== "draft" && shown.kind !== "active") return;
+    if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write !== undefined) {
+      e.preventDefault();
+      copyShareInvite();
+      return;
+    }
+    // No async clipboard: the native copy goes through; activate alongside and say so if it fails.
+    void activateShareInvite(shown).catch((err) => copyFailed(err, true));
+  };
   const revokeShareInvite = async (inv: BoardInvite) => {
     const ok = await authAction(() => invites.revoke(inv.id));
-    if (ok && inv.mine) setShareInvite((shown) => shareInviteRevoked(shown, inv.expiresMs));
+    if (ok) setShareInvite((shown) => shareInviteRevoked(shown, inv.id));
     refreshInvites();
   };
   /** The copy of a card's link: an invite that opens the card, when this device can make one for the card's
    *  board (the live one); else the name-only card link, which opens on devices that have the board. Never
    *  rejects. */
-  const cardInviteLink = async (project: string, id: string): Promise<string> => {
+  const cardInviteLink = async (project: string, id: string, title: string): Promise<string> => {
     const nameOnly = cardShareLink(location.href, project, id, fingerprintOf(project));
     if (liveBoard()?.slug !== project || readOnly()) return nameOnly;
     try {
-      return boardInviteLink(location.href, project, await invites.create(), id);
+      return boardInviteLink(location.href, project, await invites.create({ target: id, title, byName: savedDeviceName() }), id);
     } catch {
       return nameOnly;
     }
@@ -1159,12 +1221,13 @@ export function App() {
     const v = parseView(location.search);
     replaceRouteUrl(route, location.pathname + filterSearch(location.search, viewFilter()));
     setInviteAsk({ route, slug: v?.kind === "board" ? v.project : null, adopting: false });
+    setAskSince(0);
     setInviteApproved(null);
     setNeedFirstBoard(false);
     setBoard("loaded", true);
     void askThroughInvite(fragment, savedDeviceName(), {
       asking: () => inviteAsk()?.route === route,
-      asked: refreshInvites,
+      asked: () => { setAskSince(Date.now()); refreshInvites(); },
       failed: (e) => {
         endInviteAsk();
         setStartError(`Couldn't ask the owner through this invite link: ${e instanceof Error ? e.message : String(e)}`);
@@ -1842,7 +1905,7 @@ export function App() {
   const shareDialogLink = (): string | null => {
     if (wsMode) return location.href;
     const invite = shareInvite();
-    return invite.kind === "made" ? invite.link : null;
+    return invite.kind === "draft" || invite.kind === "active" ? invite.link : null;
   };
 
   return (
@@ -1955,27 +2018,37 @@ export function App() {
                   value={shareDialogLink() ?? ""}
                   placeholder={shareInvite().kind === "revoked" ? "Revoked — make a new invite link" : "Making an invite link…"}
                   onFocus={(e) => e.currentTarget.select()}
+                  onCopy={onShareLinkCopy}
                 />
                 <Show
                   when={shareInvite().kind !== "revoked" || wsMode}
-                  fallback={<button class="new-invite-btn" onClick={() => void makeShareInvite()}>New invite link</button>}
+                  fallback={<button class="new-invite-btn" onClick={() => makeShareInvite()}>New invite link</button>}
                 >
-                  <button class="copy-link-btn" disabled={shareDialogLink() === null} onClick={() => { const l = shareDialogLink(); if (l) void navigator.clipboard?.writeText(l); }}>{COPY_INVITE_LINK}</button>
+                  <button
+                    class="copy-link-btn"
+                    classList={{ copied: shareCopied() }}
+                    disabled={shareDialogLink() === null}
+                    onClick={() => wsMode ? void navigator.clipboard?.writeText(location.href) : copyShareInvite()}
+                  >
+                    {shareCopied() ? "Copied ✓" : COPY_INVITE_LINK}
+                  </button>
                 </Show>
               </div>
+              <Show when={shareCopyError()}><p class="auth-hint share-copy-error" role="alert">{shareCopyError()}</p></Show>
             </Show>
             <Show when={!wsMode} fallback={<p class="auth-hint share-invite-hint">Send this link to share the board.</p>}>
-              <p class="auth-hint share-invite-hint">Invite links work for 24 hours and need your approval when used. The link in the address bar opens the board only on your own devices.</p>
+              <p class="auth-hint share-invite-hint">{SHARE_INVITE_HINT}</p>
               <Show when={liveInvites().length > 0}>
                 <div class="share-invites">
-                  <h4>Live invite links</h4>
+                  <h4>Active invite links</h4>
                   <ul>
                     <For each={liveInvites()}>
                       {(inv) => (
                         <li class="share-invite">
-                          <span class="share-invite-who" title={`made by device ${inv.by}`}>{inv.mine ? "Yours" : `Device ${inv.by.slice(0, 8)}…`}</span>
+                          <span class="share-invite-what">{inviteOpensText(inv)}</span>
+                          <span class="share-invite-who" title={`made by device ${inv.by}`}>{inviteMakerText(inv)}</span>
                           <span class="share-invite-left">{inviteTimeLeft(inv.expiresMs, inviteClock())}</span>
-                          <Show when={mayRevoke(inv)}>
+                          <Show when={inv.mayRevoke}>
                             <button class="invite-revoke-btn" title="Stop this invite link working: anyone who opens it is told it was revoked" onClick={() => void revokeShareInvite(inv)}>Revoke</button>
                           </Show>
                         </li>
@@ -2098,6 +2171,9 @@ export function App() {
                       Safety code <b class="safety">{askState().state === "idle" ? "…" : (askState() as { safety: string }).safety}</b> — the owner sees the same code
                     </p>
                     <p class="invite-ask-wait" role="status">Waiting for the owner… the owner needs to have the board open to approve you.</p>
+                    <Show when={askState().state === "waiting" && askSince() > 0 && inviteUnansweredText((askState() as { peers: number }).peers, askSince(), inviteClock())}>
+                      {(hint) => <p class="invite-ask-unanswered" role="status">{hint()}</p>}
+                    </Show>
                   </>}
                 >
                   <p role="status">Approved — opening the board…</p>
@@ -2622,7 +2698,7 @@ export function App() {
             cardHref: (id) => location.pathname + cardSearch(location.search, { project: c.project, id }) + keptHash(),
             openCard: (id) => showCard({ project: c.project, id }),
           }}
-          shareLink={wsMode ? undefined : () => cardInviteLink(c.project, c.id)}
+          shareLink={wsMode ? undefined : () => cardInviteLink(c.project, c.id, titleOf(c.id))}
           assigneeChoices={() => assigneeChoices(projects().map((p) => p.title))}
         />}
       </Show>
