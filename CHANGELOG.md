@@ -16,6 +16,9 @@ All notable changes to riftboard are recorded here. The format follows
   could wipe the card's row: it lost its column, done and position and dropped off the board. Row edits of one
   card now run one at a time, and riftpipe v0.1.2 never reads a file that is being written as missing, nor
   writes a row built from a failed read.
+- Pasting a board's invite into a tab that already had its own board open could leave the joined board stuck
+  before its columns showed, on a busy board. riftpipe v0.1.3 keeps other peers' edits from holding up the
+  tab's own reads (riftpipe tk_37b39ae6).
 
 ### Added
 - An **Unknown** column for cards whose `row.toml` doesn't place them on the board (no column, a column the
@@ -32,7 +35,9 @@ All notable changes to riftboard are recorded here. The format follows
   approves it once and the person reads and edits; while waiting it shows "asked to edit" with its safety code.
 - Share's button is "Copy invite link", and the dialog says the address bar's link opens the board only on your
   own devices.
-- Depends on riftpipe v0.1.2.
+- Depends on riftpipe v0.1.3. **After deploying it, reload every open tab of a board.** Until a tab still
+  running the older build reloads, a tab on the new build can keep publishing a card's text that the older tab
+  just replaced, for up to 30 s (riftpipe SECURITY.md, late edits).
 - `deploy/fastloop.sh` dispatches the GitHub Pages workflow for the commit it deployed to hal, so Pages no longer
   lags behind hal until the next `v*` tag.
 - The gate's smoke tier covers browser-to-browser ask to edit and approve on both board types
