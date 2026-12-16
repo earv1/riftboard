@@ -31,6 +31,10 @@ const until = (page, fn, arg, timeout = TIMEOUT) => page.waitForFunction(fn, arg
 const browser = await launchBrowser({ headless: true });
 try {
   const owner = await browser.newContext();
+  // A join-only deploy (src/siteConfig.ts) has no "claim a new board" form; A's browser skips its config.json, the
+  // way any browser serving its own copy of the bundle would (siteConfig.ts: "UX, not a security boundary"), so a
+  // measurement run against one (BASE=<join-only deploy>) can still claim a fresh board.
+  await owner.route("**/config.json", (route) => route.fulfill({ status: 404, body: "" }));
   let a = await owner.newPage();
   const b = await (await browser.newContext()).newPage();
   let invite = "", code = "";
