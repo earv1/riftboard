@@ -4,7 +4,9 @@
 // Approve / Deny. Approve sends the board, sealed to the requester's device, and its page opens the board (and the
 // link's card). Covered: approve (B), deny, revoked, expired (a 2 s invite), a card link (D lands on the card; member
 // B opens it directly), and the owner offline (the request keeps waiting). No surface ever holds the board's ticket,
-// topic or secret: the clipboard, the address bar, history writes and the console.
+// topic or secret: the clipboard, the address bar, history writes and the console. A device that joins the claimed
+// board, by approval (B, D) or by its ticket link (E), never offers to claim it, not even before A's auth log reaches
+// it (riftpipe tk_1c659a4f).
 // Run: node e2e/invite-link.mjs (needs the app on PORT, default 8193).
 import { launchBrowser } from "./boards.mjs";
 import { assertCleanCardLinkHistory, assertCleanCardLinkUrl, assertNoBoardLinkSecrets, cardLinkSecrets, recordCardLinkConsole, recordCardLinkHistory, redactCardLinkError } from "./card-link-security.mjs";
@@ -32,12 +34,26 @@ const browser = await launchBrowser({ headless: true });
 try {
   const secrets = [];
   const consoleChecks = [];
-  /** A fresh profile (its own storage and device key), recording its history writes and console. */
+  /** A fresh profile (its own storage and device key), recording its history writes and console, and whether a
+   *  page of it ever showed a way to claim the board (`claimOffered`, read by `neverOfferedClaim`). */
   const profile = async () => {
     const ctx = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
     await recordCardLinkHistory(ctx);
     consoleChecks.push(recordCardLinkConsole(ctx));
+    await ctx.addInitScript(() => {
+      globalThis.claimOffered = "";
+      new MutationObserver(() => {
+        const claim = globalThis.claimOffered ? null : document.querySelector(".lock-btn, .passkey-claim-btn, .share-claim-btn");
+        if (claim) globalThis.claimOffered = `${claim.className}: ${JSON.stringify(globalThis.riftpipe?.authState?.() ?? null)}`;
+      }).observe(document, { childList: true, subtree: true });
+    });
     return ctx.newPage();
+  };
+  /** `page` joined claimed board Alpha: it holds A's auth log, and its page never offered to claim the board. */
+  const neverOfferedClaim = async (page) => {
+    await until(page, () => globalThis.riftpipe.authState().locked);
+    const offered = await page.evaluate(() => globalThis.claimOffered);
+    if (offered) throw new Error(`it offered to claim A's board (${offered})`);
   };
   const a = await profile();
   // A publishes each new invite's channel record a few seconds after making it. A requester resolves that record
@@ -53,6 +69,7 @@ try {
   const b = await profile();
   const c = await profile();
   const d = await profile();
+  const e = await profile();
 
   /** `page` opens invite `link`: its request panel shows a safety code, which it returns. */
   const asks = async (page, link) => {
@@ -135,6 +152,7 @@ try {
     if (url.searchParams.get("b") !== "alpha" || url.hash !== "") throw new Error("B's address bar isn't ?b=alpha with no hash");
     await assertCleanCardLinkUrl(b, secrets);
     await assertCleanCardLinkHistory(b, secrets);
+    await neverOfferedClaim(b);
   });
 
   await step("4 deny: fresh profile C asks, A denies, C is told", async () => {
@@ -192,6 +210,7 @@ try {
     if (new URL(d.url()).searchParams.get("card") !== cardId) throw new Error("D's address bar lost the card");
     await assertCleanCardLinkUrl(d, secrets);
     await assertCleanCardLinkHistory(d, secrets);
+    await neverOfferedClaim(d);
   });
 
   await step("8 member B opens the same card link: the card opens directly, no request", async () => {
@@ -203,9 +222,16 @@ try {
     await assertCleanCardLinkHistory(b, secrets);
   });
 
-  await step("9 owner offline: with A closed, C's request through a live invite keeps waiting", async () => {
+  await step("9 ticket join: fresh profile E opens A's ticket link; it never offers to claim, and can ask to edit", async () => {
+    await e.goto(await a.evaluate(() => globalThis.riftpipe.ticketLink()), { waitUntil: "load" });
+    await e.waitForSelector(".auth-status.no-access", { timeout: ANSWER_TIMEOUT });
+    await e.locator(".auth-bar .ask-btn").waitFor({ timeout: TIMEOUT });
+    await neverOfferedClaim(e);
+  });
+
+  await step("10 owner offline: with A closed, C's request through a live invite keeps waiting", async () => {
     // Close every page with the board, so no device that could answer has it open.
-    for (const page of [a, b, d]) await page.close();
+    for (const page of [a, b, d, e]) await page.close();
     await asks(c, cardInvite);
     await c.waitForTimeout(3000);
     const wait = await text(c.locator(".invite-ask-wait"));

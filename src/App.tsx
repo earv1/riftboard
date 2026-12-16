@@ -109,6 +109,7 @@ import {
   withTag,
 } from "./viewFilter.ts";
 import { isChanged, lastChangeByOthers, loadSeen, markSeen, readSeen, reviewCount, saveSeen, seenKey, tabTitle, type SeenState } from "./seen.ts";
+import { authLogSeen, endAuthWait, isAuthWaiting, startAuthWait } from "./authWait.ts";
 import { isDoingColumn, lastActivity, notAfter } from "./worker.ts";
 import { findPos, isDir, isTypingTarget, neighbourColumn, newCardColumn, SHORTCUTS, SHORTCUTS_LAYOUT_NOTE, shortcutFor, stepFocus, type ShortcutAction } from "./shortcuts.ts";
 import { ArchivePage } from "./ArchivePage.tsx";
@@ -348,11 +349,13 @@ export function App() {
       idle: "",
     })[s.state];
   const refreshAuth = () => {
-    setAuthState(auth.state());
+    const s = auth.state();
+    setAuthState(s);
     setPending(auth.pending());
     setMembers(auth.members());
     setCanPasskey(auth.passkeySupported());
     refreshInvites();
+    checkAuthWait(s.locked);
   };
   const [authError, setAuthError] = createSignal("");
   const [removing, setRemoving] = createSignal<ReadonlySet<string>>(new Set());
@@ -816,6 +819,22 @@ export function App() {
   const [liveLink, setLiveLink] = createSignal<string | null>(null);
   /** Connected, with the auth state read since: whether this device may write is known. */
   const [liveReady, setLiveReady] = createSignal(false);
+  // A board this device joined by a link waits for its auth log (`authWait.ts`): until then the auth bar says
+  // Syncing… and nothing offers Claim. `authWaitChanged` re-reads the stored wait once one ends.
+  const [authWaitChanged, setAuthWaitChanged] = createSignal(0);
+  const authWait = createMemo(() => {
+    authWaitChanged();
+    const lv = liveBoard();
+    return lv !== null && !wsMode && isAuthWaiting(localStorage, lv.topic);
+  });
+  /** End the live board's wait once its auth log was seen; `locked` is the lib's auth state right now. Only once
+   *  the board's session is up (`liveReady`): before it, the lib's state is another board's, or none. */
+  const checkAuthWait = (locked: boolean) => {
+    const lv = liveBoard();
+    if (lv === null || !liveReady() || !untrack(authWait) || !authLogSeen(lv.topic, locked, meshCaughtUpTopic())) return;
+    endAuthWait(localStorage, lv.topic);
+    setAuthWaitChanged((n) => n + 1);
+  };
   createEffect(() => {
     const live = liveBoard();
     const connected = liveReady();
@@ -870,6 +889,11 @@ export function App() {
     if (!isCurrentRoute(route)) return;
     // The live link, not res.hostTicket: a relay address may have arrived since.
     const hostLink = res?.hostTicket ? (liveLink() ?? res.hostTicket) : null;
+    // This device hosts it (a link to its own board): no host to catch up with, so no auth log to wait for.
+    if (hostLink && untrack(authWait)) {
+      endAuthWait(localStorage, entry.topic);
+      setAuthWaitChanged((n) => n + 1);
+    }
     void updateBoards((l) => {
       let next = setLast(l, slug);
       if (hostLink && (hostLink !== entry.link || !entry.hosted)) {
@@ -939,6 +963,7 @@ export function App() {
     const known = byTopic(loadList(secretKV()), topic);
     if (known) return { error: `this board is already here as “${known.slug}”`, known: known.slug };
     try {
+      startAuthWait(localStorage, topic);
       await updateBoards((l) => addEntry(l, { slug, topic, link: ticket, hosted: false, name: null }));
       if (isCurrent?.() === false) return { error: "The board invite is no longer current." };
     } catch (e) {
@@ -1304,6 +1329,7 @@ export function App() {
     onMeshCaughtUp((topic) => {
       const lv = liveBoard();
       if (liveReady() && lv?.topic === topic && !columnsSynced()) void refresh();
+      checkAuthWait(auth.state().locked);
     });
 
     void (async () => {
@@ -1919,7 +1945,10 @@ export function App() {
                 <option value="editor" selected={authState().access === "editor"}>Anyone with the link — Editor</option>
               </select>
             </label>
-            <Show when={!authState().locked}>
+            <Show when={!authState().locked && authWait()}>
+              <p class="auth-hint share-syncing" role="status">Syncing… checking whether this board has an owner.</p>
+            </Show>
+            <Show when={!authState().locked && !authWait()}>
               <p class="auth-hint">Anyone with the link can edit. Claim the board to choose who can view or edit.</p>
               <button class="share-claim-btn" onClick={lock}>🔓 Claim board</button>
             </Show>
@@ -2037,7 +2066,11 @@ export function App() {
       </Show>
       <Show when={liveBoard() !== null}>
         <div classList={{ "auth-bar": true, "with-activity": showActivity() }}>
-          <Show when={!authState().locked}>
+          <Show when={!authState().locked && authWait()}>
+            <span class="auth-status syncing" role="status">Syncing…</span>
+            <span class="auth-hint">checking whether this board has an owner</span>
+          </Show>
+          <Show when={!authState().locked && !authWait()}>
             <button
               class="lock-btn"
               title="Become this board's owner — only you (and people you approve) can read or edit"

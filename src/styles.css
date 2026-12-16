@@ -176,7 +176,8 @@ a {
 .auth-bar .auth-status.owner { color: var(--success); }
 .auth-bar .auth-status.editor { color: var(--info); }
 .auth-bar .auth-status.no-access { color: var(--warning); }
-.auth-bar .auth-status.pending-key { color: var(--muted); }
+.auth-bar .auth-status.pending-key,
+.auth-bar .auth-status.syncing { color: var(--muted); }
 .auth-bar .passkey-on { color: var(--success); }
 .auth-bar .member {
   display: inline-flex;
