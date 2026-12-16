@@ -140,6 +140,25 @@ function sharedAppUrl(app: string): URL {
   return u;
 }
 
+/** A link pasted into a paste box, `pasted` (a URL or a bare fragment), opened on a page whose query is
+ *  `pageSearch`: the query to open it with and its fragment. A URL brings its own query (`?b=`, `card=`),
+ *  with the page's SHARED_URL_PARAMS it lacks; a bare fragment names no board, so only the page's
+ *  SHARED_URL_PARAMS stay. Null when `pasted` looks like a URL but doesn't parse. */
+export function pastedLinkRoute(pageSearch: string, pasted: string): { search: string; fragment: string } | null {
+  const text = pasted.trim();
+  const fragment = text.slice(text.indexOf("#") + 1);
+  const page = new URLSearchParams(pageSearch);
+  if (/^[a-z][a-z0-9+.-]*:/i.test(text)) {
+    let u: URL;
+    try { u = new URL(text); } catch { return null; }
+    for (const k of SHARED_URL_PARAMS) if (!u.searchParams.has(k)) for (const v of page.getAll(k)) u.searchParams.append(k, v);
+    return { search: u.search, fragment };
+  }
+  const q = new URLSearchParams();
+  for (const k of SHARED_URL_PARAMS) for (const v of page.getAll(k)) q.append(k, v);
+  return { search: q.size ? `?${q}` : "", fragment };
+}
+
 /** The invite to board `slug`: `<app>?b=<slug>#<link>` on the app's URL `app` (its
  *  SHARED_URL_PARAMS kept), with `card=<card>` when it opens a card. `link` is an expiring invite's
  *  fragment (`inv1.…`, no board secret), or the board's ticket for the old direct link. */
