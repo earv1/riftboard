@@ -5,11 +5,34 @@
 #             that checkout's target/debug/riftpipe (cargo-built first); else the pinned release for this machine,
 #             downloaded once into target/riftpipe/<tag>/ and checked against its .sha256
 #   link-src  with RIFTPIPE_SRC set: writes wasm/.cargo/config.toml, which patches the git dependency to
-#             $RIFTPIPE_SRC/web (riftpipe's periodic run tests its trunk this way); without it: removes that file
+#             $RIFTPIPE_SRC/web (riftpipe's periodic run tests its trunk this way), and re-locks riftpipe-web in
+#             wasm/Cargo.lock when the checkout's version differs from the pin's; without it: removes that file.
+#             Either way it then resolves the riftpipe-web cargo will build (pkgid below), prints it, and fails
+#             unless it is $RIFTPIPE_SRC/web, or the pinned tag.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REPO=https://github.com/earv1/riftpipe
 version() { sed -n 's/^riftpipe-web = .*tag = "\([^"]*\)".*/\1/p' "$ROOT/wasm/Cargo.toml"; }
+# pkgid: the riftpipe-web package cargo resolves for kanban-wasm, like
+# git+https://github.com/earv1/riftpipe?tag=v0.1.7#riftpipe-web@0.1.7 or path+file:///…/web#riftpipe-web@0.1.8.
+# `cargo metadata` resolves the dependencies as a build does (and updates wasm/Cargo.lock); `cargo pkgid` reads the
+# lock. Both run in wasm/, like the wasm-pack build: cargo reads .cargo/config.toml (the patch) from the directory
+# it runs in, not from --manifest-path's.
+pkgid() { (cd "$ROOT/wasm" && cargo metadata --quiet --format-version 1 >/dev/null && cargo pkgid --quiet riftpipe-web); }
+# fetch <tag> <asset> <dir>: downloads a release asset into <dir>. A 404 names the likely cause: the tag's release isn't
+# published yet (its Release workflow is still running or failed, or someone left it a draft: drafts serve nothing).
+fetch() {
+  local url="$REPO/releases/download/$1/$2" code
+  code="$(curl -sSL -o "$3/$2" -w '%{http_code}' "$url")" || { echo "riftpipe.sh: downloading $url failed" >&2; exit 1; }
+  case "$code" in
+    200) ;;
+    404) rm -f "$3/$2"
+         echo "riftpipe.sh: $url is 404: riftpipe $1 has no published release with $2. Its Release workflow may" \
+           "still be running or have failed, or the release is still a draft: gh release view $1 -R ${REPO#https://github.com/}" >&2
+         exit 1 ;;
+    *) rm -f "$3/$2"; echo "riftpipe.sh: downloading $url: HTTP $code" >&2; exit 1 ;;
+  esac
+}
 triple() {
   case "$(uname -s)-$(uname -m)" in
     Linux-x86_64) echo x86_64-unknown-linux-gnu ;;
@@ -30,8 +53,7 @@ case "${1:-}" in
     v="$(version)"; t="$(triple)"; d="$ROOT/target/riftpipe/$v"; name="riftpipe-$t"
     if [ ! -x "$d/$name/riftpipe" ]; then
       mkdir -p "$d"
-      curl -fsSL -o "$d/$name.tar.gz" "$REPO/releases/download/$v/$name.tar.gz"
-      curl -fsSL -o "$d/$name.tar.gz.sha256" "$REPO/releases/download/$v/$name.tar.gz.sha256"
+      fetch "$v" "$name.tar.gz" "$d"; fetch "$v" "$name.tar.gz.sha256" "$d"
       want="$(cut -d' ' -f1 "$d/$name.tar.gz.sha256")"
       got="$( { sha256sum "$d/$name.tar.gz" 2>/dev/null || shasum -a 256 "$d/$name.tar.gz"; } | cut -d' ' -f1)"
       [ "$want" = "$got" ] || { rm -f "$d/$name.tar.gz"; echo "riftpipe.sh: $name.tar.gz checksum mismatch" >&2; exit 1; }
@@ -40,10 +62,23 @@ case "${1:-}" in
     echo "$d/$name/riftpipe" ;;
   link-src)
     if [ -n "${RIFTPIPE_SRC:-}" ]; then
+      src="$(cd "$RIFTPIPE_SRC" && pwd -P)"; want="path+file://$src/web#"
       mkdir -p "$ROOT/wasm/.cargo"
-      printf '[patch."%s"]\nriftpipe-web = { path = "%s/web" }\n' "$REPO" "$(cd "$RIFTPIPE_SRC" && pwd)" >"$ROOT/wasm/.cargo/config.toml"
+      printf '[patch."%s"]\nriftpipe-web = { path = "%s/web" }\n' "$REPO" "$src" >"$ROOT/wasm/.cargo/config.toml"
+      # Cargo applies the patch only when $src/web's version is the one wasm/Cargo.lock holds. Otherwise it warns
+      # "Patch `riftpipe-web …` was not used in the crate graph" and builds the pinned tag: re-lock riftpipe-web so
+      # the patch takes (this rewrites wasm/Cargo.lock; link-src without RIFTPIPE_SRC puts the pinned entry back).
+      case "$(pkgid 2>/dev/null)" in
+        "$want"*) ;;
+        *) (cd "$ROOT/wasm" && cargo update --quiet -p riftpipe-web) >&2 ;;
+      esac
     else
-      rm -f "$ROOT/wasm/.cargo/config.toml"
-    fi ;;
+      rm -f "$ROOT/wasm/.cargo/config.toml"; want="git+$REPO?tag=$(version)#"
+    fi
+    got="$(pkgid)"
+    case "$got" in
+      "$want"*) echo "riftpipe.sh: kanban-wasm builds riftpipe-web $got" >&2 ;;
+      *) echo "riftpipe.sh: kanban-wasm would build riftpipe-web $got, not $want…: refusing" >&2; exit 1 ;;
+    esac ;;
   *) echo "usage: deploy/riftpipe.sh version|bin|link-src" >&2; exit 2 ;;
 esac
