@@ -79,8 +79,9 @@ A working vertical slice over a board *directory* (no SQLite, no new sync engine
   owner without one, and **🔑 Link with my passkey** on a claimed board whose
   passkey is usable here — the owner's other devices join as admins with no
   approve click (`e2e/passkey-link.mjs`).
-- **Share dialog + general access:** the topbar's **Share** button opens the
-  link (with Copy link) and a **General access** dropdown — Restricted /
+- **Share dialog + general access:** the topbar's **Share** button opens an
+  expiring invite link (Copy invite link; 24 h, each use approved by the owner,
+  the board's live invites listed with Revoke; `e2e/invite-link.mjs`) and a **General access** dropdown — Restricted /
   Anyone with the link — Viewer / Anyone with the link — Editor — that an owner
   (Admin) changes live (`setBoardAccess`; protocol v7). On a Viewer board a
   non-member gets a read-only board and card view ("👁 View only", no add-card,
@@ -119,8 +120,8 @@ A working vertical slice over a board *directory* (no SQLite, no new sync engine
   All view `card=<slug>/<id>`), so the address bar links straight to it; a
   reload or a fresh tab opens it once the board lists it, Back closes it. The
   address bar never holds the board's link (stored on the list, then dropped);
-  **Copy link** in the card pop-up and `riftboard link` give the secret-free
-  card link, which also names the board by its fingerprint (`fp=`, the first 8
+  **Copy link** in the card pop-up gives an expiring invite that opens the
+  card; `riftboard link` gives the secret-free name-only card link, which also names the board by its fingerprint (`fp=`, the first 8
   hex of its topic): it opens the right board whatever slug each device gave
   it, and says so on a device without the board, also when that device has
   another board under the link's slug. If several local boards match, it
