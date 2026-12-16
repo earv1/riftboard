@@ -94,21 +94,36 @@ async function seen(name, pg, title, timeout, since) {
   }
 }
 
-// Card titles in the page's synced tree (OPFS truth, not DOM): each tickets/<id>/card.md's `# title`.
-async function opfsTitles(pg) {
+// The page's synced tree (OPFS truth, not DOM): each tickets/<id>/card.md's `# title` → its id and row.toml.
+async function opfsCards(pg) {
   return await pg.evaluate(async () => {
-    const titles = [];
+    const cards = {};
     for (const id of await globalThis.riftpipe.listDir("tickets")) {
       const md = await globalThis.riftpipe.readFile(`tickets/${id}/card.md`);
-      if (md !== null) titles.push(md.split("\n")[0].replace(/^#\s*/, "").trim());
+      if (md === null) continue;
+      const row = await globalThis.riftpipe.readFile(`tickets/${id}/row.toml`);
+      cards[md.split("\n")[0].replace(/^#\s*/, "").trim()] = { id, row };
     }
-    return titles;
+    return cards;
   }).catch(() => null);
 }
 
+// The card's state in the page's DOM: visible tile, the column it's in, and whether the Unknown column holds it.
+async function domCard(pg, title) {
+  return await pg.evaluate((title) => {
+    const tile = [...document.querySelectorAll(".card .title")].find((t) => t.textContent.trim() === title);
+    return {
+      attached: !!tile,
+      column: tile?.closest("section.column")?.dataset.column ?? (tile?.closest(".unknown-column") ? "(unknown)" : null),
+      tiles: document.querySelectorAll(".card .title").length,
+    };
+  }, title).catch(() => null);
+}
+
 async function diagnose(name, pg, missing, { ownAdd = false } = {}) {
-  const opfs = await opfsTitles(pg);
-  const inOpfs = opfs ? opfs.includes(missing) : "unknown";
+  const opfs = await opfsCards(pg);
+  const card = opfs?.[missing];
+  const inOpfs = opfs ? !!card : "unknown";
   const inDom = await pg.locator(".card .title", { hasText: missing }).first().isVisible().catch(() => "unknown");
   const peers = await pg.evaluate(() => globalThis.riftpipe.connectedPeers()).catch(() => "n/a");
   const stats = await pg.evaluate(() => globalThis.riftpipe.meshStats()).catch(() => "n/a");
@@ -116,9 +131,16 @@ async function diagnose(name, pg, missing, { ownAdd = false } = {}) {
   const refreshes = await pg.evaluate(() => globalThis.riftpipe.boardRefreshes()).catch(() => "n/a");
   console.log(
     `DIAG ${name}: timed out seeing "${missing}" · at diagnosis in OPFS: ${inOpfs}, visible: ${inDom} · ` +
+    `card: ${JSON.stringify(card ?? null)} · dom: ${JSON.stringify(await domCard(pg, missing))} · ` +
     `board refreshes: ${refreshes} · connectedPeers: ${JSON.stringify(peers)} · meshStats: ${JSON.stringify(stats)} · ` +
     `addErrors: ${JSON.stringify(addError)} · ${await phaseSummary(pg, 0)}`,
   );
+  // In OPFS but not shown: does it stay that way past the Unknown column's 5 s row grace and a refresh?
+  if (card && inDom !== true) {
+    await pg.waitForTimeout(8000);
+    const later = await pg.evaluate(() => globalThis.riftpipe.boardRefreshes()).catch(() => "n/a");
+    console.log(`DIAG ${name}: 8 s later "${missing}" dom: ${JSON.stringify(await domCard(pg, missing))} · row: ${JSON.stringify((await opfsCards(pg))?.[missing]?.row ?? null)} · board refreshes: ${later}`);
+  }
 }
 
 async function expectAll(pages, titles) {
