@@ -63,8 +63,8 @@ All notable changes to riftboard are recorded here. The format follows
   v0.1.8: an owner that reopens the board publishes its invite channel records within a few seconds, riftpipe
   tk_a5966f64; v0.1.9: a joined device's wait forgets what members told it when it loses messages and asks them
   again, riftpipe tk_3956b458). v0.1.3's note stands: **after deploying it, reload every open tab of a board.**
-  Until a tab still running the older build reloads, a tab on the new build can keep publishing a card's text that the older tab
-  just replaced, for up to 30 s (riftpipe SECURITY.md, late edits).
+  Until a tab still running the older build reloads, a tab on the new build can keep publishing a card's text that
+  the older tab just replaced, for up to 30 s (riftpipe SECURITY.md, late edits).
 - `deploy/fastloop.sh` dispatches the GitHub Pages workflow for the commit it deployed to hal, so Pages no longer
   lags behind hal until the next `v*` tag.
 - The gate's smoke tier covers browser-to-browser ask to edit and approve on both board types
