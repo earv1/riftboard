@@ -820,12 +820,23 @@ export function App() {
   /** Connected, with the auth state read since: whether this device may write is known. */
   const [liveReady, setLiveReady] = createSignal(false);
   // A board this device joined by a link waits for its auth log (`authWait.ts`): until then the auth bar says
-  // Syncing… and nothing offers Claim. `authWaitChanged` re-reads the stored wait once one ends.
-  const [authWaitChanged, setAuthWaitChanged] = createSignal(0);
+  // Syncing… and nothing offers Claim. Held per tab: seeded from the stored wait when a board goes live or is
+  // joined here, and ended only by this tab's own auth state. A sibling tab ending the stored wait doesn't end
+  // it here, as this tab's session may not hold the owner's claim yet; nor does a storage error skip it.
+  const [waitingHere, setWaitingHere] = createSignal<ReadonlySet<string>>(new Set());
+  const holdAuthWait = (topic: string) => setWaitingHere((s) => (s.has(topic) ? s : new Set(s).add(topic)));
+  const releaseAuthWait = (topic: string) => {
+    endAuthWait(localStorage, topic);
+    setWaitingHere((s) => {
+      if (!s.has(topic)) return s;
+      const next = new Set(s);
+      next.delete(topic);
+      return next;
+    });
+  };
   const authWait = createMemo(() => {
-    authWaitChanged();
     const lv = liveBoard();
-    return lv !== null && !wsMode && isAuthWaiting(localStorage, lv.topic);
+    return lv !== null && !wsMode && waitingHere().has(lv.topic);
   });
   /** End the live board's wait once its auth log was seen; `locked` is the lib's auth state right now. Only once
    *  the board's session is up (`liveReady`): before it, the lib's state is another board's, or none. Only from
@@ -834,9 +845,17 @@ export function App() {
   const checkAuthWait = (locked: boolean) => {
     const lv = liveBoard();
     if (lv === null || !liveReady() || !untrack(authWait) || !authLogSeen(lv.topic, locked, meshCaughtUpTopic())) return;
-    endAuthWait(localStorage, lv.topic);
-    setAuthWaitChanged((n) => n + 1);
+    releaseAuthWait(lv.topic);
   };
+  /** Whether the auth bar and Share offer Claim: the live board's session is up and its state is this tab's
+   *  own read of it (a session's state names this device), the board is unclaimed, and it doesn't wait for its
+   *  auth log. Before that the state is the default or the previous board's, and a click would claim nothing,
+   *  or the board being left. */
+  const offerClaim = () => liveReady() && authState().device !== "" && !authState().locked && !authWait();
+  const authSyncing = () => !authState().locked && authWait();
+  /** What a waiting board waits for: with no peer, the board's host (or anyone who has the board) to come online.
+   *  There's no timeout: guessing "unclaimed" is the fork a Claim would make on a claimed board. */
+  const authSyncingHint = () => (mesh().peers === 0 ? "waiting for the board's host to come online" : "checking whether this board has an owner");
   createEffect(() => {
     const live = liveBoard();
     const connected = liveReady();
@@ -886,6 +905,7 @@ export function App() {
     if (!entry) return;
     setNeedFirstBoard(false);
     setLiveReady(false);
+    if (isAuthWaiting(localStorage, entry.topic)) holdAuthWait(entry.topic);
     setLiveBoard({ slug, topic: entry.topic });
     const res = await connect(link);
     if (!isCurrentRoute(route)) return;
@@ -893,9 +913,8 @@ export function App() {
     const hostLink = res?.hostTicket ? (liveLink() ?? res.hostTicket) : null;
     // This device hosts it (a link to its own board): no host to catch up with, so no auth log to wait for.
     if (hostLink && untrack(authWait)) {
-      endAuthWait(localStorage, entry.topic);
       setAuthState(auth.state());
-      setAuthWaitChanged((n) => n + 1);
+      releaseAuthWait(entry.topic);
     }
     void updateBoards((l) => {
       let next = setLast(l, slug);
@@ -965,11 +984,14 @@ export function App() {
     if (topic === null) return { error: "that isn't a board link" };
     const known = byTopic(loadList(secretKV()), topic);
     if (known) return { error: `this board is already here as “${known.slug}”`, known: known.slug };
+    const waitedBefore = isAuthWaiting(localStorage, topic) || untrack(waitingHere).has(topic);
     try {
       startAuthWait(localStorage, topic);
+      holdAuthWait(topic);
       await updateBoards((l) => addEntry(l, { slug, topic, link: ticket, hosted: false, name: null }));
       if (isCurrent?.() === false) return { error: "The board invite is no longer current." };
     } catch (e) {
+      if (!waitedBefore) releaseAuthWait(topic); // not added: no wait left behind
       return { error: e instanceof Error ? e.message : String(e) };
     }
     return null;
@@ -1948,10 +1970,10 @@ export function App() {
                 <option value="editor" selected={authState().access === "editor"}>Anyone with the link — Editor</option>
               </select>
             </label>
-            <Show when={!authState().locked && authWait()}>
-              <p class="auth-hint share-syncing" role="status">Syncing… checking whether this board has an owner.</p>
+            <Show when={authSyncing()}>
+              <p class="auth-hint share-syncing" role="status">Syncing… {authSyncingHint()}.</p>
             </Show>
-            <Show when={!authState().locked && !authWait()}>
+            <Show when={offerClaim()}>
               <p class="auth-hint">Anyone with the link can edit. Claim the board to choose who can view or edit.</p>
               <button class="share-claim-btn" onClick={lock}>🔓 Claim board</button>
             </Show>
@@ -2069,11 +2091,11 @@ export function App() {
       </Show>
       <Show when={liveBoard() !== null}>
         <div classList={{ "auth-bar": true, "with-activity": showActivity() }}>
-          <Show when={!authState().locked && authWait()}>
+          <Show when={authSyncing()}>
             <span class="auth-status syncing" role="status">Syncing…</span>
-            <span class="auth-hint">checking whether this board has an owner</span>
+            <span class="auth-hint syncing-hint">{authSyncingHint()}</span>
           </Show>
-          <Show when={!authState().locked && !authWait()}>
+          <Show when={offerClaim()}>
             <button
               class="lock-btn"
               title="Become this board's owner — only you (and people you approve) can read or edit"

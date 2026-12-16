@@ -3,7 +3,8 @@
 // unclaimed, and a Claim then forks this device off the owner's board for good: riftpipe keeps the first genesis
 // each device applies. The wait ends once the board shows as claimed, or the mesh caught up with the link's host
 // (its auth log came first: an unclaimed board). Kept per board in localStorage, so a reload mid-wait still
-// waits; a board joined before this existed, or this device's own, never waits.
+// waits; a board joined before this existed, or this device's own, never waits. The app holds each tab's wait in
+// memory too (App.tsx `waitingHere`), and only that tab's own auth state ends it there.
 
 /** The localStorage key prefix; a board's key is `riftboard:auth-wait:<board topic>` (`authWaitKey`). */
 const AUTH_WAIT_KEY_PREFIX = "riftboard:auth-wait:";

@@ -27,6 +27,13 @@ try {
   await ctxB.route("**/config.json", (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: '{"newBoards": false}' })
   );
+  // Whether B's page said Syncing… (riftpipe tk_1c659a4f): a joined board waits for its auth log first.
+  await ctxB.addInitScript(() => {
+    globalThis.syncingShown = false;
+    new MutationObserver(() => {
+      if (document.querySelector(".auth-bar .auth-status.syncing")) globalThis.syncingShown = true;
+    }).observe(document, { childList: true, subtree: true });
+  });
   const a = await ctxA.newPage();
   const b = await ctxB.newPage();
 
@@ -81,6 +88,7 @@ try {
     // A joined board says Syncing… until its auth log is known; this one is open, so Claim follows once B has
     // caught up with A (riftpipe tk_1c659a4f).
     await b.locator(".auth-bar .lock-btn").waitFor({ timeout: TIMEOUT });
+    if (!(await b.evaluate(() => globalThis.syncingShown))) throw new Error("the joined board never said Syncing… before it offered Claim");
     await b.locator(".card .title-link", { hasText: "hello" }).click();
     await b.waitForURL(/[?&]card=tk_[0-9a-f]+(&|$)/, { timeout: TIMEOUT });
     cardUrl = b.url();
