@@ -375,14 +375,14 @@ try {
     await assertCleanCardLinkHistory(c, secrets, inviteKeys);
   });
 
-  await step("11 nobody online: fresh profile F opens A's ticket link; it keeps saying Syncing…, waiting for the host, and neither the auth bar nor Share offers Claim", async () => {
+  await step("11 nobody online: fresh profile F opens A's ticket link; it keeps saying Syncing…, waiting for the host or another member, and neither the auth bar nor Share offers Claim", async () => {
     await f.goto(ticket, { waitUntil: "load" });
     await f.waitForSelector(".auth-bar .auth-status.syncing", { timeout: TIMEOUT });
     await f.locator(".share-btn").click();
     await f.waitForSelector(".share-dialog .share-syncing", { timeout: TIMEOUT });
     await f.waitForTimeout(3000);
     const hint = await text(f.locator(".auth-bar .syncing-hint"));
-    if (hint !== "waiting for the board's host to come online") throw new Error(`Syncing… hint ${JSON.stringify(hint)}`);
+    if (hint !== "waiting for the board's host or another member to come online") throw new Error(`Syncing… hint ${JSON.stringify(hint)}`);
     if (!(await f.locator(".share-dialog .share-syncing").count())) throw new Error("Share stopped saying Syncing…");
     const offered = await f.evaluate(() => globalThis.claimOffered);
     if (offered) throw new Error(`it offered to claim A's board (${offered})`);

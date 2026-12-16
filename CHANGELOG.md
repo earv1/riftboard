@@ -24,7 +24,7 @@ All notable changes to riftboard are recorded here. The format follows
   with its own competing claim. Such a board now says "Syncing…" until it knows whether the board has an owner:
   Claim shows only on a board that turns out to be unclaimed (riftpipe tk_1c659a4f). Claim also stays hidden
   while a reloaded or switched-to board is still connecting, and in a second tab until that tab itself sees the
-  owner's claim. With nobody online, Syncing… says it's waiting for the board's host.
+  owner's claim. With nobody online, Syncing… says it's waiting for the board's host or another member.
 - A board joined by its link could never be claimed once its host was gone for good: it kept saying Syncing….
   With riftpipe v0.1.7 the wait also ends once the device has caught up with another member that has the board's
   full auth log, and it then offers Claim on an unclaimed board (`e2e/claim-any-member.mjs`, in the gate's smoke
@@ -57,13 +57,14 @@ All notable changes to riftboard are recorded here. The format follows
   approves it once and the person reads and edits; while waiting it shows "asked to edit" with its safety code.
 - Share's button is "Copy invite link", and the dialog says the address bar's link opens the board only on your
   own devices.
-- Depends on riftpipe v0.1.8 (expiring invite links; v0.1.5: invite requests that reach a late owner; v0.1.6:
+- Depends on riftpipe v0.1.9 (expiring invite links; v0.1.5: invite requests that reach a late owner; v0.1.6:
   `lockBoard()` refuses with "Board still syncing" on a link-joined device until it has caught up with the host,
   riftpipe tk_b5b0eccc; v0.1.7: or with another member that has the board's full auth log, riftpipe tk_6c0785de;
   v0.1.8: an owner that reopens the board publishes its invite channel records within a few seconds, riftpipe
-  tk_a5966f64). v0.1.3's note stands: **after deploying it, reload every open tab of a board.** Until a tab still
-  running the older build reloads, a tab on the new build can keep publishing a card's text that the older tab
-  just replaced, for up to 30 s (riftpipe SECURITY.md, late edits).
+  tk_a5966f64; v0.1.9: a joined device's wait forgets what members told it when it loses messages and asks them
+  again, riftpipe tk_3956b458). v0.1.3's note stands: **after deploying it, reload every open tab of a board.**
+  Until a tab still running the older build reloads, a tab on the new build can keep publishing a card's text that
+  the older tab just replaced, for up to 30 s (riftpipe SECURITY.md, late edits).
 - `deploy/fastloop.sh` dispatches the GitHub Pages workflow for the commit it deployed to hal, so Pages no longer
   lags behind hal until the next `v*` tag.
 - The gate's smoke tier covers browser-to-browser ask to edit and approve on both board types

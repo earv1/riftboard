@@ -869,9 +869,10 @@ export function App() {
    *  or the board being left. */
   const offerClaim = () => liveReady() && authState().device !== "" && !authState().locked && !authWait();
   const authSyncing = () => !authState().locked && authWait();
-  /** What a waiting board waits for: with no peer, the board's host (or anyone who has the board) to come online.
+  /** What a waiting board waits for: with no peer, the board's host or another member that has its full auth log
+   *  (riftpipe v0.1.7) to come online.
    *  There's no timeout: guessing "unclaimed" is the fork a Claim would make on a claimed board. */
-  const authSyncingHint = () => (mesh().peers === 0 ? "waiting for the board's host to come online" : "checking whether this board has an owner");
+  const authSyncingHint = () => (mesh().peers === 0 ? "waiting for the board's host or another member to come online" : "checking whether this board has an owner");
   createEffect(() => {
     const live = liveBoard();
     const connected = liveReady();
