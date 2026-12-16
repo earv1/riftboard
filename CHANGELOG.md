@@ -27,7 +27,7 @@ All notable changes to riftboard are recorded here. The format follows
   owner's claim. With nobody online, Syncing… says it's waiting for the board's host.
 - An invite opened before its owner had the board open (or in the first seconds after the invite was made)
   reached the owner only after one to five minutes. With riftpipe v0.1.5 the request shows on an owner device
-  within about 10 s of it opening the board (`e2e/invite-late-owner.mjs`, in the gate's smoke tier; riftpipe
+  within about 10–30 s of it opening the board (`e2e/invite-late-owner.mjs`, in the gate's smoke tier; riftpipe
   tk_a083285c).
 
 ### Added
