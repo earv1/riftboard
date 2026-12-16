@@ -6,7 +6,7 @@
 // B opens it directly), and the owner offline (the request keeps waiting). No surface ever holds the board's ticket,
 // topic or secret: the clipboard, the address bar, history writes and the console. A device that joins the claimed
 // board, by approval (B, D) or by its ticket link (E), says Syncing… and never offers to claim it, not even before
-// A's auth log reaches it or on a reload (B); with nobody online (F) it keeps waiting, in the auth bar and in Share
+// A's auth log reaches it, on a reload or while switching to it (B); with nobody online (F) it keeps waiting, in the auth bar and in Share
 // (riftpipe tk_1c659a4f).
 // Run: node e2e/invite-link.mjs (needs the app on PORT, default 8193).
 import { launchBrowser } from "./boards.mjs";
@@ -231,8 +231,37 @@ try {
     if (new URL(b.url()).hash !== "") throw new Error("the invite stayed in B's address bar");
     await assertCleanCardLinkUrl(b, secrets);
     await assertCleanCardLinkHistory(b, secrets);
-    // B's wait ended in step 3; until this load's connect, its page holds no auth state of the board's own.
+    // B's wait ended in step 3; a reload shows the board only once its connect has read Alpha's auth state.
     await neverOfferedClaim(b);
+  });
+
+  await step("8b member B switches from an open board of its own to Alpha: Alpha never offers Claim while it connects", async () => {
+    const alphaLink = await b.evaluate(() => globalThis.riftpipe.boardLink());
+    await b.locator(".drawer-close").click();
+    await b.locator(".new-board").click();
+    await b.locator(".new-board-dialog input[name=board-name]").fill("Bravo");
+    await b.locator(".new-board-dialog button[type=submit]").click();
+    await b.waitForURL(/[?&]b=bravo/, { timeout: TIMEOUT });
+    await b.locator(".auth-bar .lock-btn").waitFor({ timeout: TIMEOUT }); // B's own open board offers Claim
+    // While Alpha is the board connecting (its link is the live one), nothing may offer Claim: the auth state is
+    // still Bravo's, and a click would claim Bravo.
+    await b.evaluate((link) => {
+      globalThis.claimOnAlpha = "";
+      const look = () => {
+        const claim = document.querySelector(".lock-btn, .passkey-claim-btn, .share-claim-btn");
+        if (claim && !globalThis.claimOnAlpha && globalThis.riftpipe.boardLink() === link) {
+          globalThis.claimOnAlpha = `${claim.className}: ${JSON.stringify(globalThis.riftpipe.authState())}`;
+        }
+      };
+      new MutationObserver(look).observe(document, { childList: true, subtree: true });
+      const frame = () => { look(); requestAnimationFrame(frame); };
+      frame();
+    }, alphaLink);
+    await b.selectOption(".board-select", "b:alpha");
+    await b.waitForURL(/[?&]b=alpha/, { timeout: TIMEOUT });
+    await b.waitForSelector(".auth-status.editor", { timeout: TIMEOUT });
+    const offered = await b.evaluate(() => globalThis.claimOnAlpha);
+    if (offered) throw new Error(`switching to Alpha offered to claim it (${offered})`);
   });
 
   let ticket = "";
