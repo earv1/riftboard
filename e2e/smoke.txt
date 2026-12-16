@@ -31,3 +31,4 @@ name-only-link
 invite-link
 hermetic-block
 invite-late-owner
+claim-any-member

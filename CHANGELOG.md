@@ -25,6 +25,10 @@ All notable changes to riftboard are recorded here. The format follows
   Claim shows only on a board that turns out to be unclaimed (riftpipe tk_1c659a4f). Claim also stays hidden
   while a reloaded or switched-to board is still connecting, and in a second tab until that tab itself sees the
   owner's claim. With nobody online, Syncing… says it's waiting for the board's host.
+- A board joined by its link could never be claimed once its host was gone for good: it kept saying Syncing….
+  With riftpipe v0.1.7 the wait also ends once the device has caught up with another member that has the board's
+  full auth log, and it then offers Claim on an unclaimed board (`e2e/claim-any-member.mjs`, in the gate's smoke
+  tier; riftpipe tk_6c0785de).
 - An invite opened before its owner had the board open (or in the first seconds after the invite was made)
   reached the owner only after one to five minutes. With riftpipe v0.1.5 the request shows on an owner device
   within about 10–30 s of it opening the board (`e2e/invite-late-owner.mjs`, in the gate's smoke tier; riftpipe
