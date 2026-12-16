@@ -77,9 +77,9 @@ Deno.test("inviteOpensText — board, unlabelled invite link, card title or card
   assert.equal(inviteOpensText({ target: "tk_1", title: "" }), "Card “tk_1”");
 });
 
-Deno.test("inviteMakerText — you, signed name, or shortened device id", () => {
+Deno.test("inviteMakerText — you, signed name with shortened device id, or shortened device id", () => {
   assert.equal(inviteMakerText({ mine: true, byName: "", by: "" }), "You");
-  assert.equal(inviteMakerText({ mine: false, byName: "Ann", by: "0123abcd..." }), "Ann");
+  assert.equal(inviteMakerText({ mine: false, byName: "Ann", by: "0123abcd..." }), "Ann (Device 0123abcd…)");
   assert.equal(inviteMakerText({ mine: false, byName: "", by: "0123abcdef..." }), "Device 0123abcd…");
 });
 

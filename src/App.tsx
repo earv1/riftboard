@@ -473,6 +473,7 @@ export function App() {
   const endInviteAsk = () => {
     if (inviteAsk() === null) return;
     setInviteAsk(null);
+    setAskSince(0);
     invites.cancel();
     setAskState(invites.state());
   };
@@ -493,11 +494,15 @@ export function App() {
   let shareInviteSeq = 0;
   const [shareCopyError, setShareCopyError] = createSignal("");
   const [shareCopied, setShareCopied] = createSignal(false);
+  let shareCopiedTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(shareCopiedTimer));
   const makeShareInvite = () => {
     const lv = liveBoard();
     if (wsMode || lv === null) return;
     const seq = ++shareInviteSeq;
     setShareCopyError("");
+    setShareCopied(false);
+    clearTimeout(shareCopiedTimer);
     let made: ShareInvite;
     try {
       const fragment = invites.draft();
@@ -528,10 +533,10 @@ export function App() {
   };
   const copyFailed = (e: unknown, copiedAnyway: boolean) => {
     const why = e instanceof Error ? e.message : String(e);
+    if (copiedAnyway) makeShareInvite();
     setShareCopyError(copiedAnyway
       ? `Couldn't activate this invite link: ${why} — don't send the link you copied.`
       : `Couldn't activate this invite link, so nothing was copied: ${why}`);
-    if (copiedAnyway) makeShareInvite();
   };
   /** Copy the shown invite, activating it first: the clipboard gets the link only once its record is stored
    *  (a ClipboardItem holding the promise keeps the user activation, as CardDetail's copyLink does). */
@@ -539,10 +544,13 @@ export function App() {
     const shown = shareInvite();
     if (shown.kind !== "draft" && shown.kind !== "active") return;
     setShareCopyError("");
-    const activation = shown.kind === "active" ? Promise.resolve() : activateShareInvite(shown);
+    const activation = activateShareInvite(shown);
     const text = activation.then(() => new Blob([shown.link], { type: "text/plain" }));
-    const done = () => { setShareCopied(true); setTimeout(() => setShareCopied(false), 2000); };
-    const viaWriteText = () => activation.then(() => navigator.clipboard?.writeText(shown.link)).then(done);
+    const done = () => { setShareCopied(true); clearTimeout(shareCopiedTimer); shareCopiedTimer = setTimeout(() => setShareCopied(false), 2000); };
+    const viaWriteText = () => activation.then(() => {
+      if (!navigator.clipboard?.writeText) throw new Error("no Clipboard API");
+      return navigator.clipboard.writeText(shown.link);
+    }).then(done);
     const write = typeof ClipboardItem !== "undefined" && navigator.clipboard?.write !== undefined
       ? navigator.clipboard.write([new ClipboardItem({ "text/plain": text })]).then(done, () => viaWriteText())
       : viaWriteText();
@@ -551,10 +559,11 @@ export function App() {
       () => copyFailed(e, false),
     ));
   };
-  /** Ctrl/Cmd+C or any copy of the link field: an active link copies natively; a draft is activated first. */
+  /** Ctrl/Cmd+C or any copy of the link field: both draft and active links go through `activateShareInvite`
+   *  (re-verifying status); the only branch is on which browser clipboard API is available. */
   const onShareLinkCopy = (e: ClipboardEvent) => {
     const shown = shareInvite();
-    if (shown.kind !== "draft") return;
+    if (shown.kind !== "draft" && shown.kind !== "active") return;
     if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write !== undefined) {
       e.preventDefault();
       copyShareInvite();
@@ -1212,6 +1221,7 @@ export function App() {
     const v = parseView(location.search);
     replaceRouteUrl(route, location.pathname + filterSearch(location.search, viewFilter()));
     setInviteAsk({ route, slug: v?.kind === "board" ? v.project : null, adopting: false });
+    setAskSince(0);
     setInviteApproved(null);
     setNeedFirstBoard(false);
     setBoard("loaded", true);
@@ -2161,7 +2171,7 @@ export function App() {
                       Safety code <b class="safety">{askState().state === "idle" ? "…" : (askState() as { safety: string }).safety}</b> — the owner sees the same code
                     </p>
                     <p class="invite-ask-wait" role="status">Waiting for the owner… the owner needs to have the board open to approve you.</p>
-                    <Show when={askState().state === "waiting" && inviteUnansweredText((askState() as { peers: number }).peers, askSince(), inviteClock())}>
+                    <Show when={askState().state === "waiting" && askSince() > 0 && inviteUnansweredText((askState() as { peers: number }).peers, askSince(), inviteClock())}>
                       {(hint) => <p class="invite-ask-unanswered" role="status">{hint()}</p>}
                     </Show>
                   </>}

@@ -28,10 +28,11 @@ export function inviteOpensText(inv: Pick<BoardInvite, "target" | "title">): str
   return `Card “${inv.title || inv.target}”`;
 }
 
-/** Who made an invite: "You", its maker's name, or `Device <8 hex>…`. */
+/** Who made an invite: "You", `<name> (Device <8 hex>…)`, or `Device <8 hex>…`. */
 export function inviteMakerText(inv: Pick<BoardInvite, "mine" | "byName" | "by">): string {
   if (inv.mine) return "You";
-  return inv.byName || `Device ${inv.by.slice(0, 8)}…`;
+  const id = `Device ${inv.by.slice(0, 8)}…`;
+  return inv.byName ? `${inv.byName} (${id})` : id;
 }
 
 /** The waiting requester's hint, or null: once `INVITE_UNANSWERED_HINT_MS` passed since `sinceMs` with no peer. */

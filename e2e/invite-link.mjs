@@ -158,7 +158,9 @@ try {
     const left = await text(row.locator(".share-invite-left"));
     if (left !== "23 h left") throw new Error(`the invite has ${JSON.stringify(left)}`);
     await until(a, () => document.querySelector(".share-link-input")?.value.includes("#inv1."));
-    if ((await a.locator(".share-link-input").inputValue()) === invite) throw new Error("reopening Share showed the same link");
+    const reopened = await a.locator(".share-link-input").inputValue();
+    if (reopened === invite) throw new Error("reopening Share showed the same link");
+    inviteKeys.push(inviteKeyOf(reopened));
     await a.locator(".share-close").click();
   });
 
