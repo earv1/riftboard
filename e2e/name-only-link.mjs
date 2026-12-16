@@ -32,7 +32,7 @@ try {
   const consoleChecks = [];
   /** A fresh profile, recording its history writes and console (card-link-security.mjs). */
   const profile = async () => {
-    const ctx = await browser.newContext();
+    const ctx = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
     await recordCardLinkHistory(ctx);
     consoleChecks.push(recordCardLinkConsole(ctx));
     return ctx.newPage();
@@ -64,7 +64,9 @@ try {
     await a.locator(".share-btn").click();
     if ((await text(a.locator(".share-dialog .copy-link-btn"))) !== "Copy invite link") throw new Error("the Share dialog's button isn't Copy invite link");
     const hint = await text(a.locator(".share-dialog .share-invite-hint"));
-    if (hint !== "Invite links work for 24 hours and need your approval when used. The link in the address bar opens the board only on your own devices.") {
+    const SHARE_INVITE_HINT =
+      "Each time you open Share you get a new link. It starts working when you copy it, works for 24 hours, and needs your approval when used. The link in the address bar opens the board only on your own devices.";
+    if (hint !== SHARE_INVITE_HINT) {
       throw new Error(`share hint ${JSON.stringify(hint)}`);
     }
     await until(a, () => document.querySelector(".share-link-input")?.value.includes("#inv1."));
@@ -72,6 +74,8 @@ try {
     if (new URL(invite).searchParams.get("b") !== "alpha") throw new Error("the invite doesn't name board alpha");
     if (invite.includes(await a.evaluate(() => globalThis.riftpipe.boardLink()))) throw new Error("the invite carries the board's ticket");
     secrets.push(await cardLinkSecrets(a));
+    await a.locator(".share-dialog .copy-link-btn").click();
+    await until(a, () => document.querySelector(".share-dialog .copy-link-btn")?.textContent?.includes("Copied"));
     await a.locator(".share-close").click();
   });
 

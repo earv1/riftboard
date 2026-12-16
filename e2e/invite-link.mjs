@@ -107,11 +107,14 @@ try {
     await row.getByRole("button", { name: button }).click();
     await row.waitFor({ state: "detached", timeout: TIMEOUT });
   };
-  /** A's Share dialog: wait for its invite link, then close it. */
+  /** A's Share dialog: wait for its invite link, activate it by copy, then close it. */
   const shareInvite = async () => {
     await a.locator(".share-btn").click();
     await until(a, () => document.querySelector(".share-link-input")?.value.includes("#inv1."));
     const link = await a.locator(".share-link-input").inputValue();
+    const before = await a.evaluate(() => globalThis.riftpipe.boardInvites().length);
+    await a.locator(".copy-link-btn").click();
+    await until(a, (n) => globalThis.riftpipe.boardInvites().length === n + 1, before);
     await a.locator(".share-close").click();
     return link;
   };
@@ -138,7 +141,7 @@ try {
     secrets.push(await cardLinkSecrets(a));
   });
 
-  await step("2 A's Share dialog gives an invite link: board alpha, an invite key, no board secret; it lists the invite", async () => {
+  await step("2 A's Share dialog gives an invite link: board alpha, an invite key, no board secret; it lists the invite once copied; reopening gives a new link", async () => {
     invite = await shareInvite();
     inviteKeys.push(inviteKeyOf(invite));
     assertNoBoardLinkSecrets(invite, "the Share dialog's invite", secrets);
@@ -148,10 +151,14 @@ try {
     const row = a.locator(".share-invites .share-invite");
     await row.first().waitFor({ timeout: TIMEOUT });
     if ((await row.count()) !== 1) throw new Error(`${await row.count()} live invites listed, expected 1`);
+    const what = await text(row.locator(".share-invite-what"));
+    if (what !== "Board") throw new Error(`the invite opens ${JSON.stringify(what)}`);
+    const who = await text(row.locator(".share-invite-who"));
+    if (who !== "You") throw new Error(`the invite's maker shows as ${JSON.stringify(who)}`);
     const left = await text(row.locator(".share-invite-left"));
     if (left !== "23 h left") throw new Error(`the invite has ${JSON.stringify(left)}`);
     await until(a, () => document.querySelector(".share-link-input")?.value.includes("#inv1."));
-    if ((await a.locator(".share-link-input").inputValue()) !== invite) throw new Error("reopening Share made a new invite instead of reusing this device's");
+    if ((await a.locator(".share-link-input").inputValue()) === invite) throw new Error("reopening Share showed the same link");
     await a.locator(".share-close").click();
   });
 
@@ -251,7 +258,6 @@ try {
   await step("5 revoked: A revokes the invite in Share; C, opening it again, is told it was revoked", async () => {
     await a.locator(".share-btn").click();
     await a.locator(".share-invite .invite-revoke-btn").click();
-    await a.waitForSelector(".share-dialog .new-invite-btn", { timeout: TIMEOUT });
     await a.waitForSelector(".share-invites", { state: "detached", timeout: TIMEOUT });
     await a.locator(".share-close").click();
     await c.goto(invite, { waitUntil: "load" });
@@ -285,6 +291,9 @@ try {
     }
     if (cardInvite.split("#")[1] === invite.split("#")[1]) throw new Error("the card link reused the revoked invite");
     await a.locator(".drawer-close").click();
+    await a.locator(".share-btn").click();
+    await a.locator(".share-invites .share-invite", { has: a.locator(".share-invite-what", { hasText: "Card \u201cc1\u201d" }) }).waitFor({ timeout: TIMEOUT });
+    await a.locator(".share-close").click();
     const code = await asks(d, cardInvite);
     if (new URL(d.url()).searchParams.get("card") !== cardId) throw new Error("the card left D's address bar while asking");
     await answer(code, "Approve");
