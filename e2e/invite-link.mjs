@@ -9,8 +9,8 @@
 // tk_09576585). A requester that has its own board alpha (H, G) gets an Add-board dialog after the approval that
 // asks only for a label, never showing the board's link; cancelling it ends the request quietly (H); saving opens the
 // board as alpha-2 (G), whose request showed A its name with the bidi controls replaced (riftpipe's canonical names).
-// G's Share dialog closes when Back opens another board. A reader (E) makes no invites: its Copy link is the
-// name-only card link. A device that joins the claimed board, by approval (B, D) or by its ticket link (E), says
+// G's Share dialog closes when Back opens another board. A reader (E, once A opens the board to viewers) makes no
+// invites: its Copy link is the name-only card link. A device that joins the claimed board, by approval (B, D) or by its ticket link (E), says
 // Syncing… and never offers to claim it: not before A's auth log reaches it, not on a reload, not while switching to
 // it (B). With nobody online (F) it keeps waiting, in the auth bar and in Share (riftpipe tk_1c659a4f).
 // Run: node e2e/invite-link.mjs (needs the app on PORT, default 8193).
@@ -357,7 +357,13 @@ try {
     await saidSyncing(e);
   });
 
-  await step("9b reader E's card Copy link is the name-only card link (b=, A's fingerprint, card=): a reader makes no invites", async () => {
+  await step("9b A opens the board to viewers; reader E's card Copy link is the name-only card link (b=, A's fingerprint, card=)", async () => {
+    await a.locator(".share-btn").click();
+    await a.locator(".access-select").selectOption("viewer");
+    await until(a, () => globalThis.riftpipe.authState().access === "viewer");
+    await a.locator(".share-close").click();
+    await e.locator(".card .title-link", { hasText: "c1" }).waitFor({ timeout: ANSWER_TIMEOUT });
+    if (!(await e.evaluate(() => { const s = globalThis.riftpipe.authState(); return s.locked && !s.canWrite; }))) throw new Error("E isn't a reader");
     await e.locator(".card .title-link", { hasText: "c1" }).click();
     await until(e, () => document.querySelector(".drawer .detail-title")?.value === "c1");
     await e.locator(".drawer .copy-card-link").click();
