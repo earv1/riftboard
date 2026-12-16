@@ -4,9 +4,11 @@
 // offers "Copy invite link" and says the address bar link is for A's own devices. Fresh profile B opens A's
 // address-bar link: the notice explains it, names the button, and holds a box to paste the invite into. B pastes
 // the invite (an expiring one, tk_8ee4d876) there and asks; A approves, and B opens the board as a member, with no
-// secret in its address bar.
+// secret in its address bar. The pasted invite never reaches a history write or the console, A's or B's (riftpipe
+// tk_09576585): the paste opens it from memory, not through the URL.
 // Run: node e2e/name-only-link.mjs (needs the app on PORT, default 8192).
 import { launchBrowser } from "./boards.mjs";
+import { assertCleanCardLinkUrl, cardLinkSecrets, inviteKeyOf, recordCardLinkConsole, recordCardLinkHistory, redactCardLinkError } from "./card-link-security.mjs";
 
 const PORT = process.env.PORT || "8192";
 const base = `http://127.0.0.1:${PORT}/`;
@@ -17,7 +19,7 @@ const step = async (name, fn) => {
     await fn();
     console.log(`ok ${name}`);
   } catch (err) {
-    console.error(`FAIL ${name}: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(`FAIL ${name}: ${redactCardLinkError(err)}`);
     process.exitCode = 1;
     throw err;
   }
@@ -27,8 +29,17 @@ const text = async (locator) => (await locator.textContent())?.replace(/\s+/g, "
 
 const browser = await launchBrowser({ headless: true });
 try {
-  const a = await (await browser.newContext()).newPage();
-  const b = await (await browser.newContext()).newPage();
+  const consoleChecks = [];
+  /** A fresh profile, recording its history writes and console (card-link-security.mjs). */
+  const profile = async () => {
+    const ctx = await browser.newContext();
+    await recordCardLinkHistory(ctx);
+    consoleChecks.push(recordCardLinkConsole(ctx));
+    return ctx.newPage();
+  };
+  const a = await profile();
+  const b = await profile();
+  const secrets = [];
   // A publishes the invite's channel record a few seconds after making it; B asks only after that (invite-link.mjs).
   let channelRecords = 0;
   a.on("console", (m) => { if (m.text().includes("published invite channel record")) channelRecords++; });
@@ -46,7 +57,7 @@ try {
       return s.isAuthor && s.epoch >= 1 && s.access === "restricted";
     });
     const url = new URL(a.url());
-    if (url.searchParams.get("b") !== "alpha" || url.hash !== "") throw new Error(`owner address bar ${a.url()}`);
+    if (url.searchParams.get("b") !== "alpha" || url.hash !== "") throw new Error("owner address bar isn't ?b=alpha with no hash");
     addressBar = url.href;
   });
 
@@ -66,6 +77,7 @@ try {
     }
     if (new URL(invite).searchParams.get("b") !== "alpha") throw new Error("the invite doesn't name board alpha");
     if (invite.includes(await a.evaluate(() => globalThis.riftpipe.boardLink()))) throw new Error("the invite carries the board's ticket");
+    secrets.push(await cardLinkSecrets(a));
     await a.locator(".share-close").click();
   });
 
@@ -95,7 +107,14 @@ try {
     await b.waitForSelector(".invite-approved", { timeout: TIMEOUT });
     if (await b.locator(".invite-ask").count()) throw new Error("the request panel stayed after the board opened");
     const url = new URL(b.url());
-    if (url.searchParams.get("b") !== "alpha" || url.hash !== "") throw new Error(`joiner address bar ${b.url()}`);
+    if (url.searchParams.get("b") !== "alpha" || url.hash !== "") throw new Error("joiner address bar isn't ?b=alpha with no hash");
+  });
+
+  await step("5 the pasted invite never reached a history write or the console, A's or B's", async () => {
+    const keys = [inviteKeyOf(invite)];
+    await assertCleanCardLinkUrl(b, secrets, keys);
+    await assertCleanCardLinkUrl(a, secrets, keys);
+    for (const check of consoleChecks) check(secrets, keys);
   });
 
   console.log("name-only-link: ok");

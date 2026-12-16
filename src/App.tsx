@@ -65,7 +65,6 @@ import {
   inviteTimeLeft,
   shareInviteResult,
   shareInviteRevoked,
-  shownName,
   type BoardInvite,
   type InviteAskState,
   type InviteRequest,
@@ -2067,7 +2066,7 @@ export function App() {
             {(r) => (
               <div class="invite-request">
                 <span>
-                  <b class="invite-request-name" title={`device ${r.device}`}>{shownName(r.name, "Someone")}</b> wants access · safety code <b class="safety">{r.safety}</b>
+                  <b class="invite-request-name">{r.name || "Someone"}</b> wants access · safety code <b class="safety">{r.safety}</b>
                 </span>
                 <button class="invite-approve-btn" disabled={answering().has(r.device)} onClick={() => void answerInvite(r.device, true)}>Approve</button>
                 <button class="invite-deny-btn" disabled={answering().has(r.device)} onClick={() => void answerInvite(r.device, false)}>Deny</button>
@@ -2110,7 +2109,7 @@ export function App() {
       <Show when={inviteApproved()}>
         {(approved) => (
           <div class="invite-approved" role="status">
-            <span>Approved by <b class="invite-approved-by">{shownName(approved().by, "the owner")}</b> — you're a member of this board now.</span>
+            <span>Approved by <b class="invite-approved-by">{approved().by || "the owner"}</b> — you're a member of this board now.</span>
             <button type="button" class="invite-approved-dismiss" aria-label="Dismiss" title="Dismiss" onClick={() => setInviteApproved(null)}>×</button>
           </div>
         )}

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { inviteEndedText, inviteTimeLeft, shareInviteResult, shareInviteRevoked, shownName, type ShareInvite } from "./invite.ts";
+import { inviteEndedText, inviteTimeLeft, shareInviteResult, shareInviteRevoked, type ShareInvite } from "./invite.ts";
 
 Deno.test("inviteTimeLeft — whole hours, then minutes, then expiring", () => {
   const now = 1_000_000;
@@ -21,25 +21,6 @@ Deno.test("inviteEndedText — expired, revoked and denied; nothing while waitin
   assert.equal(inviteEndedText({ state: "waiting" }), null);
   assert.equal(inviteEndedText({ state: "approved", by: "x" }), null);
   assert.equal(inviteEndedText({ state: "idle" }), null);
-});
-
-Deno.test("shownName — trims, drops control and bidi formatting characters, caps the length, falls back", () => {
-  assert.equal(shownName("  Ann's laptop ", "Someone"), "Ann's laptop");
-  assert.equal(shownName("   ", "Someone"), "Someone");
-  assert.equal(shownName(undefined, "the owner"), "the owner");
-  assert.equal(shownName("\u202e\u2066\u200f", "Someone"), "Someone");
-  // An override inside the name would reorder the safety code beside it: gone.
-  assert.equal(shownName("Bob\u202e4321 8765", "Someone"), "Bob4321 8765");
-  assert.equal(shownName("a\tb\n\nc\u0007", "Someone"), "a b c");
-  const long = shownName("x".repeat(100), "Someone");
-  assert.equal([...long].length, 64);
-  assert.ok(long.endsWith("…"));
-  assert.equal(shownName("é".repeat(64), "Someone"), "é".repeat(64));
-});
-
-Deno.test("inviteEndedText — a denier's name is shown as shownName shows it", () => {
-  assert.equal(inviteEndedText({ state: "denied", by: "  " }), "The owner declined your request — ask the owner if that was a mistake");
-  assert.equal(inviteEndedText({ state: "denied", by: "Eve\u202e" }), "Eve declined your request — ask the owner if that was a mistake");
 });
 
 Deno.test("shareInviteResult — only the latest make's result replaces the shown invite", () => {

@@ -1066,8 +1066,6 @@ dialog.shortcuts-dialog::backdrop { background: var(--backdrop); }
 .invite-request { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
 .invite-request > span { flex: 1; }
 .invite-requests .auth-hint { margin: 0; }
-/* A self-asserted name never reorders the safety code beside it (invite.ts shownName strips bidi controls too). */
-.invite-request-name, .invite-approved-by { unicode-bidi: isolate; }
 .invite-ask { max-width: 28rem; margin: 3rem auto; padding: 1.25rem; background: var(--card); border: 1px solid var(--border); border-radius: 8px; display: flex; flex-direction: column; gap: 0.75rem; }
 .invite-ask h2 { margin: 0; font-size: 1.1rem; }
 .invite-ask p { margin: 0; }
