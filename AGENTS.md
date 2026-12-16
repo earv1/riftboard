@@ -6,8 +6,10 @@
   hal (or nas-worker) in the riftpipe-dev container.
 - **The gate is `deploy/hal-check.sh -- deploy/ci/gate.sh`.** It's the acceptance check for any change:
   three lanes, `web`, `bin`, `smoke` (deploy/README.md → The gate).
-- **Shipping is `deploy/fastloop.sh`, from a clean trunk checkout, with the owner's say-so** — it builds
-  the gate's artifacts into an image and deploys it to the live board. Don't run it speculatively.
+- **Shipping is `deploy/fastloop.sh`, from a clean trunk checkout** — it builds the gate's artifacts into
+  an image and deploys it to the live board. Merged, gate-green work ships without asking the owner (standing
+  rule, 2026-12-04/06): run it once your PR is merged, after `pgrep -fl fastloop` shows no other deploy, then
+  live-check. Don't run it from a branch, a dirty tree, or for unmerged work.
 - **Never write private hostnames.** The deploy scripts get the tailnet from `RIFTPIPE_TAILNET` in
   `~/.config/riftpipe/maintainer.env` (deploy/README.md); docs write it as `<tailnet>`.
 - **riftpipe is a pinned dependency**, not a submodule or a registry package — see docs/riftpipe.md for
