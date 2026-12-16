@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
-import { inviteEndedText, inviteTimeLeft, shareInviteResult, shareInviteRevoked, type ShareInvite } from "./invite.ts";
+import {
+  inviteEndedText,
+  inviteMakerText,
+  inviteOpensText,
+  inviteTimeLeft,
+  inviteUnansweredText,
+  shareInviteActivated,
+  shareInviteResult,
+  shareInviteRevoked,
+  type ShareInvite,
+} from "./invite.ts";
 
 Deno.test("inviteTimeLeft — whole hours, then minutes, then expiring", () => {
   const now = 1_000_000;
@@ -24,20 +34,60 @@ Deno.test("inviteEndedText — expired, revoked and denied; nothing while waitin
 });
 
 Deno.test("shareInviteResult — only the latest make's result replaces the shown invite", () => {
-  const made: ShareInvite = { kind: "made", link: "L2", expiresMs: 2 };
-  assert.deepEqual(shareInviteResult({ kind: "making", seq: 2 }, 2, made), made);
+  const draft: ShareInvite = { kind: "draft", link: "L2", id: "i2", expiresMs: 2 };
+  assert.deepEqual(shareInviteResult({ kind: "making", seq: 2 }, 2, draft), draft);
   // An earlier make resolving late, after a later one started:
-  assert.deepEqual(shareInviteResult({ kind: "making", seq: 2 }, 1, { kind: "made", link: "L1", expiresMs: 1 }), { kind: "making", seq: 2 });
+  assert.deepEqual(shareInviteResult({ kind: "making", seq: 2 }, 1, { kind: "draft", link: "L1", id: "i1", expiresMs: 1 }), { kind: "making", seq: 2 });
   // …or after the later one landed, or after a revoke:
-  assert.deepEqual(shareInviteResult(made, 1, { kind: "error", error: "x" }), made);
-  assert.deepEqual(shareInviteResult({ kind: "revoked" }, 2, made), { kind: "revoked" });
+  assert.deepEqual(shareInviteResult(draft, 1, { kind: "error", error: "x" }), draft);
+  assert.deepEqual(shareInviteResult({ kind: "revoked" }, 2, draft), { kind: "revoked" });
 });
 
-Deno.test("shareInviteRevoked — the shown invite, or one still being made, is revoked; another is kept", () => {
-  assert.deepEqual(shareInviteRevoked({ kind: "made", link: "L", expiresMs: 5 }, 5), { kind: "revoked" });
-  assert.deepEqual(shareInviteRevoked({ kind: "making", seq: 3 }, 5), { kind: "revoked" });
-  assert.deepEqual(shareInviteRevoked({ kind: "made", link: "L", expiresMs: 6 }, 5), { kind: "made", link: "L", expiresMs: 6 });
-  assert.deepEqual(shareInviteRevoked({ kind: "error", error: "e" }, 5), { kind: "error", error: "e" });
-  // A revoke while making, then that make's late result: still revoked.
-  assert.deepEqual(shareInviteResult(shareInviteRevoked({ kind: "making", seq: 3 }, 5), 3, { kind: "made", link: "L", expiresMs: 5 }), { kind: "revoked" });
+Deno.test("shareInviteRevoked — an invite with the given id is revoked; another is kept", () => {
+  assert.deepEqual(shareInviteRevoked({ kind: "draft", link: "L", id: "a", expiresMs: 5 }, "a"), { kind: "revoked" });
+  assert.deepEqual(shareInviteRevoked({ kind: "active", link: "L", id: "a", expiresMs: 5 }, "a"), { kind: "revoked" });
+  assert.deepEqual(shareInviteRevoked({ kind: "draft", link: "L", id: "b", expiresMs: 5 }, "a"), { kind: "draft", link: "L", id: "b", expiresMs: 5 });
+  assert.deepEqual(shareInviteRevoked({ kind: "making", seq: 3 }, "a"), { kind: "making", seq: 3 });
+  assert.deepEqual(shareInviteRevoked({ kind: "error", error: "e" }, "a"), { kind: "error", error: "e" });
+});
+
+Deno.test("shareInviteActivated — a matching draft becomes active; others are unchanged", () => {
+  assert.deepEqual(
+    shareInviteActivated({ kind: "draft", link: "L", id: "a", expiresMs: 5 }, "a"),
+    { kind: "active", link: "L", id: "a", expiresMs: 5 },
+  );
+  assert.deepEqual(
+    shareInviteActivated({ kind: "draft", link: "L", id: "b", expiresMs: 5 }, "a"),
+    { kind: "draft", link: "L", id: "b", expiresMs: 5 },
+  );
+  assert.deepEqual(
+    shareInviteActivated({ kind: "active", link: "L", id: "a", expiresMs: 5 }, "a"),
+    { kind: "active", link: "L", id: "a", expiresMs: 5 },
+  );
+  assert.deepEqual(
+    shareInviteActivated({ kind: "active", link: "L", id: "b", expiresMs: 5 }, "a"),
+    { kind: "active", link: "L", id: "b", expiresMs: 5 },
+  );
+});
+
+Deno.test("inviteOpensText — board, unlabelled invite link, card title or card id", () => {
+  assert.equal(inviteOpensText({ target: null, title: "Alpha" }), "Board");
+  assert.equal(inviteOpensText({ target: null, title: "" }), "Invite link");
+  assert.equal(inviteOpensText({ target: "tk_1", title: "Fix it" }), "Card “Fix it”");
+  assert.equal(inviteOpensText({ target: "tk_1", title: "" }), "Card “tk_1”");
+});
+
+Deno.test("inviteMakerText — you, signed name, or shortened device id", () => {
+  assert.equal(inviteMakerText({ mine: true, byName: "", by: "" }), "You");
+  assert.equal(inviteMakerText({ mine: false, byName: "Ann", by: "0123abcd..." }), "Ann");
+  assert.equal(inviteMakerText({ mine: false, byName: "", by: "0123abcdef..." }), "Device 0123abcd…");
+});
+
+Deno.test("inviteUnansweredText — null with peers or before 120s, hint once 120s passed with no peer", () => {
+  assert.equal(inviteUnansweredText(1, 0, 1_000_000), null);
+  assert.equal(inviteUnansweredText(0, 10_000, 10_000 + 119_999), null);
+  assert.equal(
+    inviteUnansweredText(0, 10_000, 10_000 + 120_000),
+    "No owner device has picked up this link yet. If the owner has the board open, the link may not be active — ask them to copy a new one.",
+  );
 });
