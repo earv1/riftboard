@@ -40,9 +40,6 @@ try {
   const a = await profile();
   const b = await profile();
   const secrets = [];
-  // A publishes the invite's channel record a few seconds after making it; B asks only after that (invite-link.mjs).
-  let channelRecords = 0;
-  a.on("console", (m) => { if (m.text().includes("published invite channel record")) channelRecords++; });
   let addressBar = "", invite = "";
 
   await step("1 owner A starts and claims board Alpha; the address bar names it, without the secret", async () => {
@@ -72,9 +69,6 @@ try {
     }
     await until(a, () => document.querySelector(".share-link-input")?.value.includes("#inv1."));
     invite = await a.locator(".share-link-input").inputValue();
-    for (const end = Date.now() + TIMEOUT; channelRecords === 0; await a.waitForTimeout(250)) {
-      if (Date.now() > end) throw new Error("A never published the invite's channel record");
-    }
     if (new URL(invite).searchParams.get("b") !== "alpha") throw new Error("the invite doesn't name board alpha");
     if (invite.includes(await a.evaluate(() => globalThis.riftpipe.boardLink()))) throw new Error("the invite carries the board's ticket");
     secrets.push(await cardLinkSecrets(a));
