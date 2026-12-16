@@ -1,8 +1,9 @@
 // Card links e2e: opening a card puts it in the URL (`card=`), a reload or a fresh tab opens it,
 // Back closes it, closing drops it; the All view's form; a missing card just shows the board.
 // Share links: the address bar never holds the board's link (its secret) — a link arriving in
-// the hash is stored, then dropped; "Copy link" copies `?b=<board>&fp=<fingerprint>&card=<id>`, which opens the
-// card on a device with the board and says so (creating nothing) on one without it.
+// the hash is stored, then dropped; "Copy link" copies an expiring invite to the card (`?b=<board>&card=<id>#inv1.…`,
+// tk_8ee4d876; invite-link.mjs covers using it). The older name-only card link, `?b=<board>&fp=<fingerprint>&card=<id>`,
+// opens the card on a device with the board and says so (creating nothing) on one without it.
 import { launchBrowser } from "./boards.mjs";
 import { assertCleanCardLinkHistory, assertCleanCardLinkUrl, assertNoBoardLinkSecrets, cardLinkSecrets, recordCardLinkConsole, recordCardLinkHistory, redactCardLinkError } from "./card-link-security.mjs";
 
@@ -169,7 +170,7 @@ try {
     if (after !== before) throw new Error(`closing should replace the entry (${before} → ${after})`);
   });
 
-  await step("6 Copy link copies the card's share link, with a short confirmation", async () => {
+  await step("6 Copy link copies an invite to the card, with a short confirmation", async () => {
     await a.locator(".card .title-link", { hasText: "c1" }).click();
     await drawerShows(a, "c1");
     const btn = a.locator(".drawer .copy-card-link");
@@ -180,9 +181,12 @@ try {
     const fp = await a.evaluate(() => globalThis.riftpipe.boardFingerprint());
     assertNoBoardLinkSecrets(copied, "the clipboard", secrets);
     if (!/^[0-9a-f]{8}$/.test(fp ?? "")) throw new Error("alpha did not report an 8-hex fingerprint");
-    if (copied !== `${base}?b=alpha&fp=${fp}&card=${cardId}`) throw new Error("copied link did not match the expected card URL");
+    const invite = new URL(copied);
+    if (`${invite.origin}${invite.pathname}${invite.search}` !== `${base}?b=alpha&card=${cardId}`) throw new Error("copied link did not match the expected card invite URL");
+    if (!/^#inv1\.[0-9a-f]+\.[0-9a-f]{32}\.\d+$/.test(invite.hash)) throw new Error("the copied link holds no invite");
     await noSecret(a);
-    cardLink = copied;
+    // The older card link (name-only, with the fingerprint) must keep working: steps 8–9 use it.
+    cardLink = `${base}?b=alpha&fp=${fp}&card=${cardId}`;
     await a.waitForFunction(() => document.querySelector(".drawer .copy-card-link")?.textContent?.trim() === "Copy link", null, { timeout: 5000 });
     await a.locator(".drawer-close").click();
     await drawerClosed(a);

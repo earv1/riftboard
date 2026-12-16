@@ -33,7 +33,18 @@ import {
   meshStats as wasmMeshStats,
   secretGet,
   secretRemove,
+  createInvite,
+  boardInvites,
+  revokeInvite,
+  inviteRequests,
+  answerInviteRequest,
+  requestInvite,
+  inviteState,
+  cancelInviteRequest,
+  parseInviteLink,
+  boardIdOf,
 } from "../wasm/pkg/kanban_wasm.js";
+import type { BoardInvite, InviteAskState, InviteRequest, InviteTarget } from "./invite.ts";
 import { isDeleted, list, listQuarantine, read, ready, remove, restoreQuarantine, walAppend, walEntries, watch, write } from "./fs.ts";
 import { logEvent, readEvents } from "./events.ts";
 import { parseSiteConfig, type SiteConfig } from "./siteConfig.ts";
@@ -44,6 +55,7 @@ export * from "./board.ts";
 export * from "./projects.ts";
 export * from "./tags.ts";
 export * from "./assignee.ts";
+export * from "./invite.ts";
 // The file-tree change subscription: fires on local writes, remote merges, and
 // sibling-tab edits. The app calls `watch(() => refresh())` once.
 export { watch, read as readFile, write as writeFile, list as listDir, remove as deleteFile, listQuarantine, restoreQuarantine, boardId, readBytes, writeBytes, isFile, linkTopic, ready } from "./fs.ts";
@@ -142,6 +154,36 @@ export const auth = {
   claimWithPasskey: (): Promise<boolean> => claimWithPasskey(),
   linkWithPasskey: (): Promise<boolean> => linkWithPasskey(),
 };
+/** Expiring invite links (riftpipe `web/src/invite.rs`; `invite.ts` has the shapes). Owner side: the open
+ *  board's invites and the requests on them. Requester side: one request through an invite link. */
+export const invites = {
+  /** The fragment of an invite to the open board (`inv1.…`): this device's live one while it has 12 h left,
+   *  else a new one. `ttlMs` (tests) always makes a new one. Rejects when this device can't write the board. */
+  create: (ttlMs?: number): Promise<string> => createInvite(ttlMs),
+  list: (): BoardInvite[] => JSON.parse(boardInvites()),
+  revoke: (id: string): Promise<boolean> => revokeInvite(id),
+  requests: (): InviteRequest[] => JSON.parse(inviteRequests()),
+  answer: (device: string, approve: boolean, myName: string): Promise<boolean> => answerInviteRequest(device, approve, myName),
+  /** Ask through invite link `link`, signed as `name`: resolves to the safety code ("" once expired). A page
+   *  without a board hasn't set up its iroh endpoint yet, so this does first (from the link's own URL params). */
+  request: (link: string, name: string): Promise<string> => {
+    configureIrohNet();
+    return requestInvite(link, name);
+  },
+  state: (): InviteAskState => JSON.parse(inviteState()),
+  cancel: (): void => cancelInviteRequest(),
+  /** What invite link `link` names; null when it isn't one (an old link carries the board's ticket). */
+  parse: (link: string): InviteTarget | null => {
+    const json = parseInviteLink(link);
+    return json ? JSON.parse(json) : null;
+  },
+  /** The board id an invite names a board by, from the board's topic (64 hex). */
+  boardIdOf: (topic: string): string | null => boardIdOf(topic) ?? null,
+};
+/** The lib fires `riftpipe:invite` whenever the invites, their requests or this page's own request change. */
+export function onInviteChange(cb: () => void): void {
+  window.addEventListener("riftpipe:invite", () => cb());
+}
 (globalThis as any).riftpipe = {
   connectedPeers: () => JSON.parse(connectedPeers()),
   routingMap: () => JSON.parse(routingMap()),
@@ -176,6 +218,11 @@ export const auth = {
   walEntries: (p: string) => walEntries(p),
   // The card view's markdown sanitiser, for the e2e (card-markdown.mjs) to probe directly.
   sanitizeMarkdownHtml: (html: string) => sanitizeMarkdownHtml(html),
+  // Invites (e2e: a short-lived invite is `createInvite(2000)`).
+  createInvite: (ttlMs?: number) => createInvite(ttlMs),
+  boardInvites: () => JSON.parse(boardInvites()),
+  inviteRequests: () => JSON.parse(inviteRequests()),
+  inviteState: () => JSON.parse(inviteState()),
 };
 
 // Build-time config (Vite env). Set these for a deployed/cross-network build:
@@ -231,27 +278,33 @@ function signalUrl(): string {
  * Resolves to whether it connected and, when this tab hosts the board, the ticket
  * it now answers on (the board's link to share and store).
  */
+/** How this page's iroh endpoint finds peers: the URL's `?discovery=` / `?pkarr=` (or the build's), and the e2e
+ *  harness's local relays. It must be set before the page's endpoint binds, which the first board connect or the
+ *  first request through an invite link does. */
+function configureIrohNet(): void {
+  const q = new URLSearchParams(location.search);
+  try {
+    setDiscovery(q.get("discovery") ?? env.VITE_DISCOVERY ?? "", q.get("pkarr") ?? env.VITE_PKARR_RELAYS ?? "");
+  } catch (e) {
+    console.warn("bad discovery config; using n0:", e);
+  }
+  // The e2e harness's local relays (e2e/boards.mjs launchBrowser; docs/ci.md → Hermetic network): set before
+  // the app loads, they replace n0's relays and DNS. Unset in a normal page.
+  const net = (globalThis as any).riftpipeIrohNet as { relay?: string; pkarr?: string } | undefined;
+  try {
+    setIrohNet(net?.relay ?? "", net?.pkarr ?? "");
+  } catch (e) {
+    console.warn("bad riftpipeIrohNet; using n0's relays and DNS:", e);
+  }
+}
+
 export async function connectPeer(ticket: string): Promise<{ connected: boolean; hostTicket: string | null }> {
   await ready();
   // The lib nudges the app on every merge via `riftpipe:file-changed`; connect
   // just needs a callback argument, so pass a no-op.
   const noop = () => {};
   if (transport() === "iroh") {
-    // Discovery must be set before the page's endpoint binds (in irohConnect).
-    const q = new URLSearchParams(location.search);
-    try {
-      setDiscovery(q.get("discovery") ?? env.VITE_DISCOVERY ?? "", q.get("pkarr") ?? env.VITE_PKARR_RELAYS ?? "");
-    } catch (e) {
-      console.warn("bad discovery config; using n0:", e);
-    }
-    // The e2e harness's local relays (e2e/boards.mjs launchBrowser; docs/ci.md → Hermetic network): set before
-    // the app loads, they replace n0's relays and DNS. Unset in a normal page.
-    const net = (globalThis as any).riftpipeIrohNet as { relay?: string; pkarr?: string } | undefined;
-    try {
-      setIrohNet(net?.relay ?? "", net?.pkarr ?? "");
-    } catch (e) {
-      console.warn("bad riftpipeIrohNet; using n0's relays and DNS:", e);
-    }
+    configureIrohNet();
     try {
       const result = await irohConnect(ticket, noop);
       if (typeof result === "string" && result) return { connected: true, hostTicket: result };

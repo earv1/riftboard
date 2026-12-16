@@ -142,7 +142,7 @@ try {
   await a.locator(".share-close").click();
   await a.locator(".lock-btn").click();
   if (!(await waitState(a, (s) => s.isAuthor && s.epoch >= 1 && s.access === "restricted"))) fail("A should own a restricted board after Claim");
-  const href = await a.evaluate(() => globalThis.riftpipe.shareLink()); // the Share dialog's invite
+  const href = await a.evaluate(() => globalThis.riftpipe.ticketLink()); // the board's direct ticket link (joins without approval)
   console.log("✓ A hosts, wrote pre-viewer and claimed (restricted)");
 
   await setDial(a, "viewer");

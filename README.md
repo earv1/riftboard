@@ -166,18 +166,31 @@ the hash — a first join, an invite from **Share** — is stored on the board l
 (a newer link for a board already listed replaces its stored one, unless this
 device hosts it) and then dropped from the URL (`history.replaceState`); the URL names the board by
 its slug, `?b=<slug>`, and a reload opens it from the list, so the address bar's link opens the board only on
-devices that already have it. **Share** still builds the full invite (`?b=<slug>#<link>`; **Copy invite link**)
-from the stored link, keeping only the
-URL's `?discovery=` / `?pkarr=` (how to find the board's peers; card links keep
-them too). (The `?transport=ws`
+devices that already have it. (The `?transport=ws`
 bridge mode keeps its signaling room in the hash: it has no list.)
+
+**Invite links** (riftpipe's expiring invite links, riftpipe `docs/planned/invite-links.md`): **Share → Copy invite
+link** gives `?b=<slug>#inv1.…`, keeping only the URL's `?discovery=` / `?pkarr=` (how to find the board's peers;
+card links keep them too). The fragment is a random invite key, never the board's link. An invite works for 24
+hours, and the owner approves each use. Someone who opens it sees a safety code and "Waiting for the owner…";
+every owner device that has the board open shows "*name* wants access" with the same code and **Approve** /
+**Deny**. Approve sends the board's link sealed to the requester's device, and its page opens the board (and the
+link's card), with "Approved by *name*". A device that already has the board opens it straight away. The Share
+dialog lists the board's live invites with their time left; the maker, an Admin, or anyone on an unclaimed
+board can **Revoke** one. A device reuses its own live invite while it has more than 12 hours left, so the card
+links it copies in that time share one invite, and revoking it ends all of them. Only devices that can edit the
+board can make invites. The owner has to have the board open in a browser to approve: the CLI
+(`riftpipe boards run`) doesn't answer invites yet. Old links that carry the board's link
+(`?b=<slug>#<link>`) still join without approval.
 
 **Card links:** the open card is in the URL too, so the address bar is a link
 straight to it — `?b=<slug>&card=<card id>`, the id as the CLI shows it
 (`tk_` + 8 hex; a new card's id is drawn again if the board has a card with it
 — in the web app, also if it had one that was deleted; the CLI doesn't see
 deleted cards, so it could reuse one's id, a 1-in-2³² chance), e.g. `?b=riftpipe&card=tk_3f9a01c2`. The card pop-up's **Copy link**
-copies that link with the board's fingerprint added —
+copies an invite link that opens the card, `?b=<slug>&card=<card id>#inv1.…`
+(on a board this device can't edit, or a card of another board in the All view,
+the name-only link below instead). The name-only card link is that link with the board's fingerprint added —
 `?b=<slug>&fp=<fingerprint>&card=<card id>`, the fingerprint being the first 8
 hex of the board's topic, which riftpipe's logs name it by — and
 `riftboard link <board> <id>` prints the same when the board's `.riftpipe-sync/`

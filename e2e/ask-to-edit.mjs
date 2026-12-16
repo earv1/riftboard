@@ -61,7 +61,7 @@ async function askToEdit({ mode, joinerReload }) {
       }
       // The invite must carry A's relay address (`riftpipe:host-ticket`; card-links.mjs step 1).
       await until(a, () => parseInt(globalThis.riftpipe?.boardLink?.()?.slice(128, 130) ?? "0", 16) > 0, null, 40000);
-      invite = await a.evaluate(() => globalThis.riftpipe.shareLink());
+      invite = await a.evaluate(() => globalThis.riftpipe.ticketLink());
     });
 
     await step(`2 joiner B opens the link, sees the one "Ask to edit" button and asks`, async () => {

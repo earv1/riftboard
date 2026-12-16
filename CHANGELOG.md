@@ -29,13 +29,21 @@ All notable changes to riftboard are recorded here. The format follows
   `riftboard edit --column` or `move` repairs one. Such a card used to sit in the first column looking healthy.
   A card with no row.toml waits 5 s before it shows there, so a peer's new card whose row.toml is still syncing
   doesn't flash in Unknown (at once on a board's first paint with no peer connected).
+- Expiring invite links (riftpipe v0.1.4, riftpipe tk_8ee4d876). Share → Copy invite link and each card's Copy
+  link give an invite that works for 24 hours and holds a random invite key, never the board's secret. Whoever
+  opens it sees a safety code and waits; each owner device with the board open shows "*name* wants access" with
+  the same code and Approve / Deny, and approving opens the board (and the link's card) on their device. Share
+  lists the live invites with Revoke. A device reuses its own invite while it has more than 12 hours left, so
+  revoking it ends every card link copied from it. Old links that carry the board's secret still join without
+  approval. The owner needs the board open in a browser to approve: the CLI doesn't answer invites yet
+  (`e2e/invite-link.mjs`, in the gate's smoke tier).
 
 ### Changed
 - One access request: "Ask to edit", on Restricted and Viewer boards alike ("Ask to join" is gone). The owner
   approves it once and the person reads and edits; while waiting it shows "asked to edit" with its safety code.
 - Share's button is "Copy invite link", and the dialog says the address bar's link opens the board only on your
   own devices.
-- Depends on riftpipe v0.1.3. **After deploying it, reload every open tab of a board.** Until a tab still
+- Depends on riftpipe v0.1.4 (expiring invite links). v0.1.3's note stands: **after deploying it, reload every open tab of a board.** Until a tab still
   running the older build reloads, a tab on the new build can keep publishing a card's text that the older tab
   just replaced, for up to 30 s (riftpipe SECURITY.md, late edits).
 - `deploy/fastloop.sh` dispatches the GitHub Pages workflow for the commit it deployed to hal, so Pages no longer

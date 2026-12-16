@@ -124,8 +124,9 @@ export function CardDetail(props: {
   links?: CardLinks;
   /** The names the assignee picker offers (`assigneeChoices`: everyone + this device's boards); free text is allowed too. */
   assigneeChoices?: () => string[];
-  /** This card's share link (no board secret in it): the "Copy link" button copies it. */
-  shareLink?: string;
+  /** Makes this card's share link (no board secret in it) for the "Copy link" button: an expiring invite that
+   *  opens the card, or the name-only card link. Never rejects. */
+  shareLink?: () => Promise<string>;
 }) {
   /** View-only for this viewer (a link-holder on a Viewer board): no write at all, no Reopen. */
   const viewerOnly = () => props.readOnly?.() ?? false;
@@ -140,14 +141,22 @@ export function CardDetail(props: {
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(copiedTimer));
   const copyLink = async () => {
-    const link = props.shareLink;
-    if (!link) return;
+    const make = props.shareLink;
+    if (!make) return;
+    const link = make();
     try {
-      await navigator.clipboard.writeText(link);
+      // The link may need a round trip (a new invite): a ClipboardItem holding the promise keeps the click's
+      // user activation across it (Safari drops it at the first await).
+      if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) throw new Error("no ClipboardItem");
+      await navigator.clipboard.write([new ClipboardItem({ "text/plain": link.then((l) => new Blob([l], { type: "text/plain" })) })]);
     } catch {
-      // No clipboard here (or it was refused): hand the link over to copy by hand.
-      prompt("Copy this card's link:", link);
-      return;
+      try {
+        await navigator.clipboard.writeText(await link);
+      } catch {
+        // No clipboard here (or it was refused): hand the link over to copy by hand.
+        prompt("Copy this card's link:", await link);
+        return;
+      }
     }
     setCopied(true);
     clearTimeout(copiedTimer);
@@ -465,7 +474,7 @@ export function CardDetail(props: {
                     type="button"
                     class="copy-card-link"
                     classList={{ copied: copied() }}
-                    title="Copy a link to this card (it opens on devices that have this board)"
+                    title="Copy a link to this card. On a board you can edit it is an invite link: it works for 24 hours, and you approve each person who opens it"
                     onClick={() => void copyLink()}
                   >
                     {copied() ? "Copied ✓" : "Copy link"}

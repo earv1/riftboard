@@ -141,10 +141,12 @@ function sharedAppUrl(app: string): URL {
 }
 
 /** The invite to board `slug`: `<app>?b=<slug>#<link>` on the app's URL `app` (its
- *  SHARED_URL_PARAMS kept). It carries the board's link — its secret — on purpose. */
-export function boardInviteLink(app: string, slug: string, link: string): string {
+ *  SHARED_URL_PARAMS kept), with `card=<card>` when it opens a card. `link` is an expiring invite's
+ *  fragment (`inv1.…`, no board secret), or the board's ticket for the old direct link. */
+export function boardInviteLink(app: string, slug: string, link: string, card: string | null = null): string {
   const u = sharedAppUrl(app);
   u.searchParams.set("b", slug);
+  if (card !== null) u.searchParams.set("card", card);
   return u.href + "#" + link;
 }
 

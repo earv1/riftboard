@@ -165,6 +165,15 @@ Deno.test("boardInviteLink / cardShareLink — keep only ?discovery= and ?pkarr=
   for (const k of ["view", "card", "transport"]) assert.equal(u.searchParams.has(k), false, k);
 });
 
+Deno.test("boardInviteLink — a card invite puts card=<id> in the query, the invite in the fragment, and no fp=", () => {
+  const app = "https://riftboard.example/?b=alpha&fp=e7c05b0d&card=tk_00000002&q=x#old";
+  assert.equal(
+    boardInviteLink(app, "alpha", "inv1.KEY.BOARD.123", "tk_1b2c3d4e"),
+    "https://riftboard.example/?b=alpha&card=tk_1b2c3d4e#inv1.KEY.BOARD.123",
+  );
+  assert.equal(boardInviteLink(app, "alpha", "inv1.KEY.BOARD.123", null), "https://riftboard.example/?b=alpha#inv1.KEY.BOARD.123");
+});
+
 Deno.test("cardShareLink — fp=<fingerprint> between b= and card= when given and well-formed", () => {
   assert.equal(
     cardShareLink("https://riftboard.example.ts.net", "riftpipe", "tk_1b2c3d4e", "e7c05b0d"),
