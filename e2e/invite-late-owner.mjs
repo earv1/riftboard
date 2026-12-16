@@ -3,15 +3,18 @@
 // shows on A within LATE_OWNER_MS, not after the minutes a backed-off channel rendezvous took. A approves, and B lands
 // on the board.
 // Run: node e2e/invite-late-owner.mjs (needs the app on PORT, default 8194).
+// BASE=<url> points at an already-served build instead (e.g. a staging deploy) for a measurement against the
+// real public relays, the way shot-unknown-column.mjs does. LATE_OWNER_MS raises the step-3 timeout for such a
+// run, so a slower-than-usual resolve is measured rather than failing the step before it can be timed.
 import { launchBrowser } from "./boards.mjs";
 
 const PORT = process.env.PORT || "8194";
-const base = `http://127.0.0.1:${PORT}/`;
+const base = process.env.BASE || `http://127.0.0.1:${PORT}/`;
 const TIMEOUT = 20000;
 // From A starting to open the board to B's request in A's banner: the board opens, and B's next channel resolve
 // (at most 10 s apart while it has no peers) finds A.
-const LATE_OWNER_MS = 30000;
-const AWAY_MS = 20000;
+const LATE_OWNER_MS = process.env.LATE_OWNER_MS ? Number(process.env.LATE_OWNER_MS) : 30000;
+const AWAY_MS = process.env.AWAY_MS ? Number(process.env.AWAY_MS) : 20000;
 
 const step = async (name, fn) => {
   try {
