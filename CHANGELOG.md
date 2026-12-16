@@ -22,7 +22,9 @@ All notable changes to riftboard are recorded here. The format follows
 - A device that just joined a board, by an approved invite or by its link, offered "Claim board" for the first
   seconds, before the owner's claim had reached it. Clicking it would have cut that device off the board for good,
   with its own competing claim. Such a board now says "Syncing…" until it knows whether the board has an owner:
-  Claim shows only on a board that turns out to be unclaimed (riftpipe tk_1c659a4f).
+  Claim shows only on a board that turns out to be unclaimed (riftpipe tk_1c659a4f). Claim also stays hidden
+  while a reloaded or switched-to board is still connecting, and in a second tab until that tab itself sees the
+  owner's claim. With nobody online, Syncing… says it's waiting for the board's host.
 
 ### Added
 - An **Unknown** column for cards whose `row.toml` doesn't place them on the board (no column, a column the

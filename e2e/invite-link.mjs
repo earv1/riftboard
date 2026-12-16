@@ -5,8 +5,9 @@
 // link's card). Covered: approve (B), deny, revoked, expired (a 2 s invite), a card link (D lands on the card; member
 // B opens it directly), and the owner offline (the request keeps waiting). No surface ever holds the board's ticket,
 // topic or secret: the clipboard, the address bar, history writes and the console. A device that joins the claimed
-// board, by approval (B, D) or by its ticket link (E), never offers to claim it, not even before A's auth log reaches
-// it (riftpipe tk_1c659a4f).
+// board, by approval (B, D) or by its ticket link (E), says Syncing… and never offers to claim it: not before A's
+// auth log reaches it, not on a reload, not while switching to it (B). With nobody online (F) it keeps waiting, in
+// the auth bar and in Share (riftpipe tk_1c659a4f).
 // Run: node e2e/invite-link.mjs (needs the app on PORT, default 8193).
 import { launchBrowser } from "./boards.mjs";
 import { assertCleanCardLinkHistory, assertCleanCardLinkUrl, assertNoBoardLinkSecrets, cardLinkSecrets, recordCardLinkConsole, recordCardLinkHistory, redactCardLinkError } from "./card-link-security.mjs";
@@ -34,17 +35,20 @@ const browser = await launchBrowser({ headless: true });
 try {
   const secrets = [];
   const consoleChecks = [];
-  /** A fresh profile (its own storage and device key), recording its history writes and console, and whether a
-   *  page of it ever showed a way to claim the board (`claimOffered`, read by `neverOfferedClaim`). */
+  /** A fresh profile (its own storage and device key), recording its history writes and console, whether a page
+   *  of it ever showed a way to claim the board (`claimOffered`, read by `neverOfferedClaim`), and whether it said
+   *  Syncing… (`syncingShown`, read by `saidSyncing`). */
   const profile = async () => {
     const ctx = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
     await recordCardLinkHistory(ctx);
     consoleChecks.push(recordCardLinkConsole(ctx));
     await ctx.addInitScript(() => {
       globalThis.claimOffered = "";
+      globalThis.syncingShown = false;
       new MutationObserver(() => {
         const claim = globalThis.claimOffered ? null : document.querySelector(".lock-btn, .passkey-claim-btn, .share-claim-btn");
         if (claim) globalThis.claimOffered = `${claim.className}: ${JSON.stringify(globalThis.riftpipe?.authState?.() ?? null)}`;
+        if (document.querySelector(".auth-bar .auth-status.syncing")) globalThis.syncingShown = true;
       }).observe(document, { childList: true, subtree: true });
     });
     return ctx.newPage();
@@ -54,6 +58,10 @@ try {
     await until(page, () => globalThis.riftpipe.authState().locked);
     const offered = await page.evaluate(() => globalThis.claimOffered);
     if (offered) throw new Error(`it offered to claim A's board (${offered})`);
+  };
+  /** `page`, which just joined the board, said Syncing… while it waited for the board's auth log. */
+  const saidSyncing = async (page) => {
+    if (!(await page.evaluate(() => globalThis.syncingShown))) throw new Error("it never said Syncing… while it waited for the board's auth log");
   };
   const a = await profile();
   // A publishes each new invite's channel record a few seconds after making it. A requester resolves that record
@@ -70,6 +78,7 @@ try {
   const c = await profile();
   const d = await profile();
   const e = await profile();
+  const f = await profile();
 
   /** `page` opens invite `link`: its request panel shows a safety code, which it returns. */
   const asks = async (page, link) => {
@@ -153,6 +162,7 @@ try {
     await assertCleanCardLinkUrl(b, secrets);
     await assertCleanCardLinkHistory(b, secrets);
     await neverOfferedClaim(b);
+    await saidSyncing(b);
   });
 
   await step("4 deny: fresh profile C asks, A denies, C is told", async () => {
@@ -211,22 +221,57 @@ try {
     await assertCleanCardLinkUrl(d, secrets);
     await assertCleanCardLinkHistory(d, secrets);
     await neverOfferedClaim(d);
+    await saidSyncing(d);
   });
 
-  await step("8 member B opens the same card link: the card opens directly, no request", async () => {
+  await step("8 member B opens the same card link: the card opens directly, no request, and its reload never offers Claim", async () => {
     await b.goto(cardInvite, { waitUntil: "load" });
     await until(b, () => document.querySelector(".drawer .detail-title")?.value === "c1");
     if (await b.locator(".invite-ask").count()) throw new Error("a member asked through the invite");
     if (new URL(b.url()).hash !== "") throw new Error("the invite stayed in B's address bar");
     await assertCleanCardLinkUrl(b, secrets);
     await assertCleanCardLinkHistory(b, secrets);
+    // B's wait ended in step 3; a reload shows the board only once its connect has read Alpha's auth state.
+    await neverOfferedClaim(b);
   });
 
-  await step("9 ticket join: fresh profile E opens A's ticket link; it never offers to claim, and can ask to edit", async () => {
-    await e.goto(await a.evaluate(() => globalThis.riftpipe.ticketLink()), { waitUntil: "load" });
+  await step("8b member B switches from an open board of its own to Alpha: Alpha never offers Claim while it connects", async () => {
+    const alphaLink = await b.evaluate(() => globalThis.riftpipe.boardLink());
+    await b.locator(".drawer-close").click();
+    await b.locator(".new-board").click();
+    await b.locator(".new-board-dialog input[name=board-name]").fill("Bravo");
+    await b.locator(".new-board-dialog button[type=submit]").click();
+    await b.waitForURL(/[?&]b=bravo/, { timeout: TIMEOUT });
+    await b.locator(".auth-bar .lock-btn").waitFor({ timeout: TIMEOUT }); // B's own open board offers Claim
+    // While Alpha is the board connecting (its link is the live one), nothing may offer Claim: the auth state is
+    // still Bravo's, and a click would claim Bravo.
+    await b.evaluate((link) => {
+      globalThis.claimOnAlpha = "";
+      const look = () => {
+        const claim = document.querySelector(".lock-btn, .passkey-claim-btn, .share-claim-btn");
+        if (claim && !globalThis.claimOnAlpha && globalThis.riftpipe.boardLink() === link) {
+          globalThis.claimOnAlpha = `${claim.className}: ${JSON.stringify(globalThis.riftpipe.authState())}`;
+        }
+      };
+      new MutationObserver(look).observe(document, { childList: true, subtree: true });
+      const frame = () => { look(); requestAnimationFrame(frame); };
+      frame();
+    }, alphaLink);
+    await b.selectOption(".board-select", "b:alpha");
+    await b.waitForURL(/[?&]b=alpha/, { timeout: TIMEOUT });
+    await b.waitForSelector(".auth-status.editor", { timeout: TIMEOUT });
+    const offered = await b.evaluate(() => globalThis.claimOnAlpha);
+    if (offered) throw new Error(`switching to Alpha offered to claim it (${offered})`);
+  });
+
+  let ticket = "";
+  await step("9 ticket join: fresh profile E opens A's ticket link; it says Syncing…, never offers to claim, and can ask to edit", async () => {
+    ticket = await a.evaluate(() => globalThis.riftpipe.ticketLink());
+    await e.goto(ticket, { waitUntil: "load" });
     await e.waitForSelector(".auth-status.no-access", { timeout: ANSWER_TIMEOUT });
     await e.locator(".auth-bar .ask-btn").waitFor({ timeout: TIMEOUT });
     await neverOfferedClaim(e);
+    await saidSyncing(e);
   });
 
   await step("10 owner offline: with A closed, C's request through a live invite keeps waiting", async () => {
@@ -238,6 +283,20 @@ try {
     if (wait !== "Waiting for the owner… the owner needs to have the board open to approve you.") throw new Error(`waiting text ${JSON.stringify(wait)}`);
     if ((await c.evaluate(() => globalThis.riftpipe.inviteState().state)) !== "waiting") throw new Error("the request stopped waiting");
     await assertCleanCardLinkHistory(c, secrets);
+  });
+
+  await step("11 nobody online: fresh profile F opens A's ticket link; it keeps saying Syncing…, waiting for the host, and neither the auth bar nor Share offers Claim", async () => {
+    await f.goto(ticket, { waitUntil: "load" });
+    await f.waitForSelector(".auth-bar .auth-status.syncing", { timeout: TIMEOUT });
+    await f.locator(".share-btn").click();
+    await f.waitForSelector(".share-dialog .share-syncing", { timeout: TIMEOUT });
+    await f.waitForTimeout(3000);
+    const hint = await text(f.locator(".auth-bar .syncing-hint"));
+    if (hint !== "waiting for the board's host to come online") throw new Error(`Syncing… hint ${JSON.stringify(hint)}`);
+    if (!(await f.locator(".share-dialog .share-syncing").count())) throw new Error("Share stopped saying Syncing…");
+    const offered = await f.evaluate(() => globalThis.claimOffered);
+    if (offered) throw new Error(`it offered to claim A's board (${offered})`);
+    await f.locator(".share-close").click();
   });
 
   for (const check of consoleChecks) check(secrets);
