@@ -49,7 +49,7 @@ try {
   await a.goto(url, { waitUntil: "load" });
   await openBoard(a, { timeout: 20000 });
   await a.waitForFunction(() => !!globalThis.riftpipe?.boardLink?.(), null, { timeout: 60000 });
-  const href = await a.evaluate(() => globalThis.riftpipe.shareLink()); // the Share dialog's invite
+  const href = await a.evaluate(() => globalThis.riftpipe.ticketLink()); // the board's direct ticket link (joins without approval)
   // The invite keeps how to find the board: C, opening it, looks it up the DHT way too.
   const inv = new URL(href);
   if (inv.searchParams.get("discovery") !== "dht" || inv.searchParams.get("pkarr") !== RELAY) {

@@ -1,0 +1,52 @@
+// Expiring invite links (riftpipe `core::invite`, docs/planned/invite-links.md there): the shapes the lib's
+// invite calls return, and the words the app shows for them. Pure, no I/O (unit-tested in invite.test.ts).
+
+/** One of the open board's live invites (`boardInvites()`): `by` is the maker's device id. */
+export type BoardInvite = { id: string; by: string; mine: boolean; createdMs: number; expiresMs: number };
+
+/** A request waiting on one of the open board's invites (`inviteRequests()`): the requester's device id, its
+ *  signed name, and the safety code its own page shows. */
+export type InviteRequest = { device: string; name: string; safety: string };
+
+/** What an invite link names (`parseInviteLink()`): the board's public id (32 hex) and when the invite ends. */
+export type InviteTarget = { board: string; expiresMs: number };
+
+/** Where this page's own request through an invite stands (`inviteState()`). `link` (the board's link) once
+ *  approved; `by` names the device that approved or declined it. */
+export type InviteAskState =
+  | { state: "idle" }
+  | {
+    state: "waiting" | "approved" | "denied" | "revoked" | "expired";
+    board: string;
+    expiresMs: number;
+    safety: string;
+    peers: number;
+    link?: string;
+    by?: string;
+  };
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+
+/** How long an invite ending at `expiresMs` has left at `now`: "23 h left", "45 min left", or "expiring" in its
+ *  last minute (and after). */
+export function inviteTimeLeft(expiresMs: number, now: number): string {
+  const left = expiresMs - now;
+  if (left >= HOUR_MS) return `${Math.floor(left / HOUR_MS)} h left`;
+  if (left >= MINUTE_MS) return `${Math.floor(left / MINUTE_MS)} min left`;
+  return "expiring";
+}
+
+/** The message for a request that ended without an approval; null while it waits, or once approved. */
+export function inviteEndedText(ask: { state: string; by?: string }): string | null {
+  switch (ask.state) {
+    case "expired":
+      return "This invite has expired — ask the owner for a new one";
+    case "revoked":
+      return "This invite was revoked — ask the owner for a new one";
+    case "denied":
+      return `${ask.by || "The owner"} declined your request — ask the owner if that was a mistake`;
+    default:
+      return null;
+  }
+}

@@ -121,7 +121,7 @@ try {
   const aDevice = (await authState(a)).device;
   await addCard(a, "owner-secret");
   await a.waitForSelector("text=owner-secret", { timeout: 10000 });
-  const href = await a.evaluate(() => globalThis.riftpipe.shareLink()); // the Share dialog's invite
+  const href = await a.evaluate(() => globalThis.riftpipe.ticketLink()); // the board's direct ticket link (joins without approval)
   console.log(`✓ A hosts + claimed (device ${aDevice.slice(0, 10)}…) and wrote owner-secret`);
 
   const J = join(WORK, "j1");

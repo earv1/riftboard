@@ -58,6 +58,14 @@ import {
   cardSearch,
   boardInviteLink,
   cardShareLink,
+  SHARED_URL_PARAMS,
+  invites,
+  onInviteChange,
+  inviteEndedText,
+  inviteTimeLeft,
+  type BoardInvite,
+  type InviteAskState,
+  type InviteRequest,
   linkFingerprint,
   withoutFingerprint,
   BOARD_FP_PARAM,
@@ -344,6 +352,7 @@ export function App() {
     setPending(auth.pending());
     setMembers(auth.members());
     setCanPasskey(auth.passkeySupported());
+    refreshInvites();
   };
   const [authError, setAuthError] = createSignal("");
   const [removing, setRemoving] = createSignal<ReadonlySet<string>>(new Set());
@@ -407,8 +416,119 @@ export function App() {
   // A non-member of a Restricted board sees no content at all — not even cards it read
   // while the board was open (or before it was removed).
   const noAccess = () => authState().locked && !authState().authorized && authState().access === "restricted";
-  // The Share dialog: the link, and (Admins) the general-access dial.
+  // The Share dialog: the invite link, the live invites, and (Admins) the general-access dial.
   const [showShare, setShowShare] = createSignal(false);
+
+  // ── Expiring invite links (riftpipe `invite.rs`; `invite.ts`) ──
+  // Owner side: the open board's live invites, and the requests on them this device may answer.
+  const [inviteRequests, setInviteRequests] = createSignal<InviteRequest[]>([]);
+  const [liveInvites, setLiveInvites] = createSignal<BoardInvite[]>([]);
+  /** Now, for the invites' time left: moves with every refresh (the 2 s auth poll). */
+  const [inviteClock, setInviteClock] = createSignal(Date.now());
+  /** Requester side: this page's request through an invite link (`inviteState()`). */
+  const [askState, setAskState] = createSignal<InviteAskState>({ state: "idle" });
+  /** The request this page made from route `route` (its address bar, invite fragment stripped, is `?b=<slug>`
+   *  and maybe `card=`); `adopting` once its approval is being opened. Null when this page isn't asking. */
+  const [inviteAsk, setInviteAsk] = createSignal<{ route: BoardRoute; slug: string | null; adopting: boolean } | null>(null);
+  /** "Approved by <by>": shown on the board an approved request opened, until dismissed or another route. */
+  const [inviteApproved, setInviteApproved] = createSignal<{ route: BoardRoute; by: string } | null>(null);
+  const refreshInvites = () => {
+    setInviteRequests(invites.requests());
+    setLiveInvites(invites.list());
+    setInviteClock(Date.now());
+    const s = invites.state();
+    setAskState(s);
+    const ask = inviteAsk();
+    if (ask !== null && !ask.adopting && s.state === "approved" && s.link) {
+      setInviteAsk({ ...ask, adopting: true });
+      void inBoardOrder(() => openApprovedInvite(ask.route, s.link!, s.by ?? ""));
+    }
+  };
+  /** Stop this page's request (the route moved on, or it was opened). */
+  const endInviteAsk = () => {
+    if (inviteAsk() === null) return;
+    setInviteAsk(null);
+    invites.cancel();
+    setAskState(invites.state());
+  };
+  const [answering, setAnswering] = createSignal<ReadonlySet<string>>(new Set());
+  const answerInvite = async (device: string, approve: boolean) => {
+    if (answering().has(device)) return;
+    setAnswering((current) => new Set([...current, device]));
+    try {
+      await authAction(() => invites.answer(device, approve, savedDeviceName()));
+    } finally {
+      setAnswering((current) => new Set([...current].filter((id) => id !== device)));
+    }
+  };
+  /** The Share dialog's invite: being made, made (`link`), refused (`error`), or revoked from the list. */
+  type ShareInvite = { kind: "making" } | { kind: "made"; link: string; expiresMs: number } | { kind: "error"; error: string } | { kind: "revoked" };
+  const [shareInvite, setShareInvite] = createSignal<ShareInvite>({ kind: "making" });
+  const makeShareInvite = async () => {
+    const lv = liveBoard();
+    if (wsMode || lv === null) return;
+    setShareInvite({ kind: "making" });
+    try {
+      const fragment = await invites.create();
+      if (liveBoard() !== lv) return;
+      setShareInvite({ kind: "made", link: boardInviteLink(location.href, lv.slug, fragment), expiresMs: invites.parse(fragment)?.expiresMs ?? 0 });
+    } catch (e) {
+      if (liveBoard() !== lv) return;
+      setShareInvite({
+        kind: "error",
+        error: readOnly()
+          ? "Only people who can edit this board can make invite links."
+          : `Couldn't make an invite link: ${e instanceof Error ? e.message : String(e)}`,
+      });
+    }
+    refreshInvites();
+  };
+  const openShare = () => {
+    setShowShare(true);
+    void makeShareInvite();
+  };
+  /** Whether this device may revoke `inv`: its maker, an Admin, or anyone on an unclaimed board. */
+  const mayRevoke = (inv: BoardInvite) => inv.mine || !authState().locked || authState().isAdmin;
+  const revokeShareInvite = async (inv: BoardInvite) => {
+    const ok = await authAction(() => invites.revoke(inv.id));
+    const shown = shareInvite();
+    if (ok && inv.mine && shown.kind === "made" && shown.expiresMs === inv.expiresMs) setShareInvite({ kind: "revoked" });
+    refreshInvites();
+  };
+  /** The copy of a card's link: an invite that opens the card, when this device can make one for the card's
+   *  board (the live one); else the name-only card link, which opens on devices that have the board. Never
+   *  rejects. */
+  const cardInviteLink = async (project: string, id: string): Promise<string> => {
+    const nameOnly = cardShareLink(location.href, project, id, fingerprintOf(project));
+    if (liveBoard()?.slug !== project || readOnly()) return nameOnly;
+    try {
+      return boardInviteLink(location.href, project, await invites.create(), id);
+    } catch {
+      return nameOnly;
+    }
+  };
+  /** A pasted invite link (a paste box): open it as a route, as if it had been opened from the address bar.
+   *  False when `link` isn't an invite link. */
+  const openInviteLink = (link: string): boolean => {
+    const text = link.trim();
+    if (invites.parse(text) === null) return false;
+    const hashAt = text.indexOf("#");
+    // A URL brings its own `?b=` / `card=`; a bare fragment names no board, so only this page's shared params stay.
+    let search: string;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(text)) {
+      try { search = new URL(text).search; } catch { return false; }
+    } else {
+      const here = new URLSearchParams(location.search);
+      const q = new URLSearchParams();
+      for (const k of SHARED_URL_PARAMS) for (const v of here.getAll(k)) q.append(k, v);
+      search = q.size ? `?${q}` : "";
+    }
+    flushFilterUrl();
+    history.pushState(null, "", location.pathname + search + "#" + text.slice(hashAt + 1));
+    filterFromUrl();
+    void queueRoute().catch(() => {});
+    return true;
+  };
   // `false` when the lib refused (not an Admin, already that mode): the caller puts the
   // dropdown back on the board's real setting.
   const setAccess = (m: AccessMode) => authAction(() => auth.setAccess(m));
@@ -901,8 +1021,105 @@ export function App() {
     return "blocked";
   };
 
+  /** Board link `ticket` (the URL's hash, or an approved invite's link): the listed board it names, with
+   *  `ticket` stored as its link, or a new list entry (asking for a label when the URL's `?b=` is taken),
+   *  then `?b=<slug>` in the URL and no hash. "none" when `ticket` isn't a board link or the label was
+   *  cancelled; "blocked" when the route moved on or the list couldn't be saved. */
+  const adoptLink = async (route: BoardRoute, ticket: string): Promise<{ slug: string; link: string } | "blocked" | "none"> => {
+    const kv = secretKV();
+    const list = loadList(kv);
+    const topic = await linkTopic(ticket);
+    if (!isCurrentRoute(route)) return "blocked";
+    if (topic === null) {
+      console.warn("the URL's #… isn't a board link; ignoring it");
+      replaceRouteUrl(route, location.pathname + location.search);
+      return "none";
+    }
+    const known = byTopic(list, topic);
+    if (known) {
+      // A joined board's newer link replaces the stored one. Keep the invite in the URL
+      // until the write commits: a reload must find it here or in the sealed list.
+      // A board this device hosts keeps its own link.
+      if (!known.hosted && known.link !== ticket) {
+        try {
+          await updateBoards((l) => updateEntry(l, known.slug, { link: ticket }));
+        } catch {
+          if (isCurrentRoute(route)) {
+            setStartError("Couldn't save the updated board link on this device — reload to try again.");
+            setBoard("loaded", true);
+          }
+          return "blocked";
+        }
+        if (!isCurrentRoute(route)) return "blocked";
+      }
+      replaceRoute(route, known.slug);
+      return { slug: known.slug, link: ticket };
+    }
+    let slug: string | null = proposedSlug(location.search, topic);
+    if (bySlug(list, slug)) {
+      slug = await askAddBoard(route, ticket, freeSlug(list, slug));
+      if (!isCurrentRoute(route)) return "blocked";
+    } else {
+      const err = await addBoardFromLink(ticket, slug, () => isCurrentRoute(route));
+      if (!isCurrentRoute(route)) return "blocked";
+      if (err) {
+        slug = await askAddBoard(route, ticket, freeSlug(loadList(kv), slug), err.error);
+        if (!isCurrentRoute(route)) return "blocked";
+      }
+    }
+    if (slug !== null) {
+      replaceRoute(route, slug);
+      return { slug, link: ticket };
+    }
+    replaceRouteUrl(route, location.pathname + filterSearch(location.search, viewFilter())); // cancelled: no link
+    return "none";
+  };
+
+  /** An invite link (`#inv1.…`) to board id `board` in the URL. A listed board it names opens (and the URL's card): this
+   *  device is a member already. Otherwise this page asks the owner through it: the fragment leaves the
+   *  address bar (`?b=<slug>`, and `card=`, stay), and the request panel shows until it's answered. */
+  const startInvite = (route: BoardRoute, board: string): { slug: string; link: string } | "blocked" => {
+    const known = loadList(secretKV()).boards.find((e) => invites.boardIdOf(e.topic) === board);
+    if (known) {
+      replaceRoute(route, known.slug);
+      return { slug: known.slug, link: known.link };
+    }
+    const href = location.href;
+    const v = parseView(location.search);
+    replaceRouteUrl(route, location.pathname + filterSearch(location.search, viewFilter()));
+    setInviteAsk({ route, slug: v?.kind === "board" ? v.project : null, adopting: false });
+    setInviteApproved(null);
+    setNeedFirstBoard(false);
+    setBoard("loaded", true);
+    void invites.request(href, savedDeviceName()).then(
+      () => refreshInvites(),
+      (e) => {
+        if (inviteAsk()?.route === route) setStartError(`Couldn't ask the owner through this invite link: ${e instanceof Error ? e.message : String(e)}`);
+      },
+    );
+    return "blocked";
+  };
+
+  /** This page's request was approved with board link `link`: open the board (and the URL's card) as a link
+   *  in the address bar would, without putting the link in the URL. Runs in board order. */
+  const openApprovedInvite = async (route: BoardRoute, link: string, by: string) => {
+    if (!isCurrentRoute(route) || inviteAsk()?.route !== route) return;
+    const start = await adoptLink(route, link);
+    if (start === "blocked") return;
+    if (start === "none") {
+      endInviteAsk();
+      setStartError("The owner's approval didn't hold a board link this device could open — ask the owner for a new invite link.");
+      return;
+    }
+    setInviteApproved({ route, by });
+    awaitUrlCard(route, start.slug);
+    await goLive(route, start.slug, start.link);
+    if (isCurrentRoute(route)) endInviteAsk();
+  };
+
   /** The board the URL names, with the link to connect over — or "host" (a pre-upgrade browser's
-   *  own board: connect with no link), or null (no board yet). A link in the hash is stored (a
+   *  own board: connect with no link), or null (no board yet). An invite link in the hash opens a
+   *  listed board it names, or asks the owner (`startInvite`). A board link in the hash is stored (a
    *  link this list doesn't know is added, asking for a label when its slug is taken) and then
    *  dropped from the URL, which keeps only `?b=<slug>`. A `?b=` (and `fp=`, which wins) this
    *  list lacks shows a message, and the last board opens instead (without the URL's card).
@@ -913,50 +1130,10 @@ export function App() {
     setBoardList(list);
     const hash = location.hash.slice(1);
     if (hash && fp === null) {
-      const topic = await linkTopic(hash);
-      if (!isCurrentRoute(route)) return "blocked";
-      if (topic === null) {
-        console.warn("the URL's #… isn't a board link; ignoring it");
-        replaceRouteUrl(route, location.pathname + location.search);
-      } else {
-        const known = byTopic(list, topic);
-        if (known) {
-          // A joined board's newer link replaces the stored one. Keep the invite in the URL
-          // until the write commits: a reload must find it here or in the sealed list.
-          // A board this device hosts keeps its own link.
-          if (!known.hosted && known.link !== hash) {
-            try {
-              await updateBoards((l) => updateEntry(l, known.slug, { link: hash }));
-            } catch {
-              if (isCurrentRoute(route)) {
-                setStartError("Couldn't save the updated board link on this device — reload to try again.");
-                setBoard("loaded", true);
-              }
-              return "blocked";
-            }
-            if (!isCurrentRoute(route)) return "blocked";
-          }
-          replaceRoute(route, known.slug);
-          return { slug: known.slug, link: hash };
-        }
-        let slug: string | null = proposedSlug(location.search, topic);
-        if (bySlug(list, slug)) {
-          slug = await askAddBoard(route, hash, freeSlug(list, slug));
-          if (!isCurrentRoute(route)) return "blocked";
-        } else {
-          const err = await addBoardFromLink(hash, slug, () => isCurrentRoute(route));
-          if (!isCurrentRoute(route)) return "blocked";
-          if (err) {
-            slug = await askAddBoard(route, hash, freeSlug(loadList(kv), slug), err.error);
-            if (!isCurrentRoute(route)) return "blocked";
-          }
-        }
-        if (slug !== null) {
-          replaceRoute(route, slug);
-          return { slug, link: hash };
-        }
-        replaceRouteUrl(route, location.pathname + filterSearch(location.search, viewFilter())); // cancelled: no link
-      }
+      const invite = invites.parse(hash);
+      if (invite !== null) return startInvite(route, invite.board);
+      const start = await adoptLink(route, hash);
+      if (start !== "none") return start;
     }
     const v = parseView(location.search);
     const fresh = loadList(kv);
@@ -1040,6 +1217,9 @@ export function App() {
     setOpen(null);
     pendingCard = null;
     setBoardLinkNotice(null);
+    // Another route: this page's request through an invite (and an approval's banner) belonged to the last one.
+    if (inviteAsk()?.route !== route) endInviteAsk();
+    if (inviteApproved()?.route !== route) setInviteApproved(null);
     const fp = linkFingerprint(location.search);
     // A bridge room has no local board fingerprint to match. Only fingerprint-free links work there.
     if (fp.kind === "invalid" || (wsMode && fp.kind !== "absent")) {
@@ -1104,8 +1284,9 @@ export function App() {
       const lv = liveBoard();
       return lv === null || wsMode ? null : boardFingerprint(lv.topic);
     };
-    // The Share dialog's invite to the live board (`?b=<slug>#<link>`).
-    (globalThis as any).riftpipe.shareLink = () => shareLink();
+    // The live board's direct link, which carries its ticket (`?b=<slug>#<ticket>`): the old link that joins
+    // without approval (console / e2e use; the Share dialog gives an expiring invite instead).
+    (globalThis as any).riftpipe.ticketLink = () => ticketLink();
 
     // One subscription for every change to the synced tree — our own edits, a
     // peer's merged edit, or another tab in this profile. All funnel through the
@@ -1149,6 +1330,9 @@ export function App() {
       const lv = liveBoard();
       if (lv !== null && e.key === seenKey(lv.topic)) setSeen(loadSeen(localStorage, lv.topic, new Date().toISOString()));
     });
+
+    // Invites changed (a request came or was answered, an invite made or revoked), or this page's request did.
+    onInviteChange(refreshInvites);
 
     // A hosted board's link with its relay address, once the endpoint reached a relay.
     window.addEventListener("riftpipe:host-ticket", (e) => {
@@ -1569,10 +1753,16 @@ export function App() {
     </article>
   );
 
-  /** The invite to the live board: its slug (a joiner's proposed label) and its link — the
-   *  board's secret, put in a URL on purpose (the address bar never shows it). */
-  const shareLink = () =>
-    wsMode ? location.href : boardInviteLink(location.href, liveBoard()?.slug ?? "", liveLink() ?? "");
+  /** The live board's direct link: its slug (a joiner's proposed label) and its ticket — the board's
+   *  secret, put in a URL on purpose (the address bar never shows it). The app no longer offers it to
+   *  copy; old copies of it still join without approval. */
+  const ticketLink = () => boardInviteLink(location.href, liveBoard()?.slug ?? "", liveLink() ?? "");
+  /** The Share dialog's link: the expiring invite (iroh), or this page's address (ws: the signaling room). */
+  const shareDialogLink = (): string | null => {
+    if (wsMode) return location.href;
+    const invite = shareInvite();
+    return invite.kind === "made" ? invite.link : null;
+  };
 
   return (
     <Show when={board.loaded} fallback={<div class="loading">loading…</div>}>
@@ -1624,7 +1814,7 @@ export function App() {
             <button class="rename-board" title="Rename this board (every device sees the new name)" onClick={() => void renameCurrent()}>Rename</button>
           </Show>
           <Show when={liveBoard() !== null}>
-            <button class="share-btn" title="Share this board: copy its invite link and set who can open it" onClick={() => setShowShare(true)}>
+            <button class="share-btn" title="Share this board: copy its invite link and set who can open it" onClick={openShare}>
               Share
             </button>
             <button
@@ -1672,11 +1862,48 @@ export function App() {
           <div class="share-backdrop" onClick={() => setShowShare(false)} />
           <div class="share-dialog" role="dialog" aria-label="Share">
             <h3>Share “{board.title}”</h3>
-            <div class="share-link">
-              <input class="share-link-input" aria-label="Invite link" readOnly value={shareLink()} onFocus={(e) => e.currentTarget.select()} />
-              <button class="copy-link-btn" onClick={() => void navigator.clipboard?.writeText(shareLink())}>{COPY_INVITE_LINK}</button>
-            </div>
-            <p class="auth-hint share-invite-hint">Send this invite link to share the board. The link in the address bar opens it only on your own devices.</p>
+            <Show
+              when={shareInvite().kind !== "error" || wsMode}
+              fallback={<p class="auth-hint share-invite-error" role="alert">{(shareInvite() as { error: string }).error}</p>}
+            >
+              <div class="share-link">
+                <input
+                  class="share-link-input"
+                  aria-label="Invite link"
+                  readOnly
+                  value={shareDialogLink() ?? ""}
+                  placeholder={shareInvite().kind === "revoked" ? "Revoked — make a new invite link" : "Making an invite link…"}
+                  onFocus={(e) => e.currentTarget.select()}
+                />
+                <Show
+                  when={shareInvite().kind !== "revoked" || wsMode}
+                  fallback={<button class="new-invite-btn" onClick={() => void makeShareInvite()}>New invite link</button>}
+                >
+                  <button class="copy-link-btn" disabled={shareDialogLink() === null} onClick={() => { const l = shareDialogLink(); if (l) void navigator.clipboard?.writeText(l); }}>{COPY_INVITE_LINK}</button>
+                </Show>
+              </div>
+            </Show>
+            <Show when={!wsMode} fallback={<p class="auth-hint share-invite-hint">Send this link to share the board.</p>}>
+              <p class="auth-hint share-invite-hint">Invite links work for 24 hours and need your approval when used. The link in the address bar opens the board only on your own devices.</p>
+              <Show when={liveInvites().length > 0}>
+                <div class="share-invites">
+                  <h4>Live invite links</h4>
+                  <ul>
+                    <For each={liveInvites()}>
+                      {(inv) => (
+                        <li class="share-invite">
+                          <span class="share-invite-who" title={`made by device ${inv.by}`}>{inv.mine ? "Yours" : `Device ${inv.by.slice(0, 8)}…`}</span>
+                          <span class="share-invite-left">{inviteTimeLeft(inv.expiresMs, inviteClock())}</span>
+                          <Show when={mayRevoke(inv)}>
+                            <button class="invite-revoke-btn" title="Stop this invite link working: anyone who opens it is told it was revoked" onClick={() => void revokeShareInvite(inv)}>Revoke</button>
+                          </Show>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </div>
+              </Show>
+            </Show>
             <label class="share-access">
               General access
               <select
@@ -1737,6 +1964,11 @@ export function App() {
                 }
               }}
               propose={proposedLabel}
+              openInvite={(link) => {
+                if (!openInviteLink(link)) return false;
+                cancelAddBoard(req);
+                return true;
+              }}
               onAdded={(slug) => {
                 if (dismissAddBoard(req, slug) && !req.resolve) void switchBoard(slug);
               }}
@@ -1748,6 +1980,60 @@ export function App() {
             />
           );
         }}
+      </Show>
+      <Show when={inviteRequests().length > 0}>
+        <div class="invite-requests" role="region" aria-label="Invite requests">
+          <For each={inviteRequests()}>
+            {(r) => (
+              <div class="invite-request">
+                <span>
+                  <b class="invite-request-name">{r.name || "Someone"}</b> wants access · safety code <b class="safety">{r.safety}</b>
+                </span>
+                <button class="invite-approve-btn" disabled={answering().has(r.device)} onClick={() => void answerInvite(r.device, true)}>Approve</button>
+                <button class="invite-deny-btn" disabled={answering().has(r.device)} onClick={() => void answerInvite(r.device, false)}>Deny</button>
+              </div>
+            )}
+          </For>
+          <p class="auth-hint">Approve only if their screen shows the same safety code.</p>
+        </div>
+      </Show>
+      <Show when={inviteAsk()}>
+        {(ask) => (
+          <div class="invite-ask">
+            <h2>
+              <Show when={ask().slug} fallback="Asking to join a board">{(slug) => <>Asking to join <b>{slug()}</b></>}</Show>
+            </h2>
+            <Show
+              when={inviteEndedText(askState())}
+              fallback={
+                <Show
+                  when={askState().state === "approved"}
+                  fallback={<>
+                    <p class="invite-ask-code">
+                      Safety code <b class="safety">{askState().state === "idle" ? "…" : (askState() as { safety: string }).safety}</b> — the owner sees the same code
+                    </p>
+                    <p class="invite-ask-wait" role="status">Waiting for the owner… the owner needs to have the board open to approve you.</p>
+                  </>}
+                >
+                  <p role="status">Approved — opening the board…</p>
+                </Show>
+              }
+            >
+              {(ended) => <>
+                <p class="invite-ask-ended" role="alert">{ended()}</p>
+                <OpenBoardLink label="Paste the invite link" add={addBoardFromLink} propose={proposedLabel} openInvite={openInviteLink} onAdded={(slug) => void switchBoard(slug)} />
+              </>}
+            </Show>
+          </div>
+        )}
+      </Show>
+      <Show when={inviteApproved()}>
+        {(approved) => (
+          <div class="invite-approved" role="status">
+            <span>Approved by <b class="invite-approved-by">{approved().by || "the owner"}</b> — you're a member of this board now.</span>
+            <button type="button" class="invite-approved-dismiss" aria-label="Dismiss" title="Dismiss" onClick={() => setInviteApproved(null)}>×</button>
+          </div>
+        )}
       </Show>
       <Show when={liveBoard() !== null}>
         <div classList={{ "auth-bar": true, "with-activity": showActivity() }}>
@@ -1903,7 +2189,7 @@ export function App() {
             <div class="missing-board-body">
               <span role="status">{boardLinkNoticeText(notice())}</span>
               <Show when={notice().kind === "missing"}>
-                <OpenBoardLink label="Paste the invite link" add={addBoardFromLink} propose={proposedLabel} onAdded={(slug) => void switchBoard(slug)} />
+                <OpenBoardLink label="Paste the invite link" add={addBoardFromLink} propose={proposedLabel} openInvite={openInviteLink} onAdded={(slug) => void switchBoard(slug)} />
               </Show>
             </div>
             <button type="button" class="missing-board-dismiss" aria-label="Dismiss" title="Dismiss" onClick={() => setBoardLinkNotice(null)}>×</button>
@@ -1926,7 +2212,7 @@ export function App() {
             <NewBoardForm submit={createNewBoard} />
           </Show>
           <Show when={boardLinkNotice()?.kind !== "missing"}>
-            <OpenBoardLink label="Open a board link" add={addBoardFromLink} propose={proposedLabel} onAdded={(slug) => void switchBoard(slug)} />
+            <OpenBoardLink label="Open a board link" add={addBoardFromLink} propose={proposedLabel} openInvite={openInviteLink} onAdded={(slug) => void switchBoard(slug)} />
           </Show>
         </div>
       </Show>
@@ -2247,7 +2533,7 @@ export function App() {
             cardHref: (id) => location.pathname + cardSearch(location.search, { project: c.project, id }) + keptHash(),
             openCard: (id) => showCard({ project: c.project, id }),
           }}
-          shareLink={wsMode ? undefined : cardShareLink(location.href, c.project, c.id, fingerprintOf(c.project))}
+          shareLink={wsMode ? undefined : () => cardInviteLink(c.project, c.id)}
           assigneeChoices={() => assigneeChoices(projects().map((p) => p.title))}
         />}
       </Show>
@@ -2402,6 +2688,8 @@ function AddBoardDialog(props: {
   saving: boolean;
   add: (link: string, slug: string) => Promise<AddBoardResult>;
   propose: (link: string) => Promise<string>;
+  /** Open `link` when it's an expiring invite (a route of its own, not a list entry); false when it isn't one. */
+  openInvite: (link: string) => boolean;
   onAdded: (slug: string) => void;
   onSwitch: (slug: string) => void;
   onCancel: () => void;
@@ -2446,6 +2734,7 @@ function AddBoardDialog(props: {
   const submit = async (e: SubmitEvent) => {
     e.preventDefault();
     if (props.saving || !props.isCurrent()) return;
+    if (!routeBound && props.openInvite(link())) return;
     const label = slug().trim();
     const err = await props.add(link(), label);
     if (!props.isCurrent()) return;
@@ -2519,12 +2808,15 @@ function OpenBoardLink(props: {
   label: string;
   add: (link: string, slug: string) => Promise<AddBoardResult>;
   propose: (link: string) => Promise<string>;
+  /** Open `link` when it's an expiring invite (a route of its own, not a list entry); false when it isn't one. */
+  openInvite: (link: string) => boolean;
   onAdded: (slug: string) => void;
 }) {
   const [link, setLink] = createSignal("");
   const [error, setError] = createSignal("");
   const open = async () => {
     setError("");
+    if (props.openInvite(link())) return;
     const slug = await props.propose(link());
     const err = await props.add(link(), slug);
     if (err?.known) props.onAdded(err.known);

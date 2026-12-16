@@ -2,7 +2,9 @@
 // the sender's slug (tk_3d6aad83). Browsers A and B each start a board named "Alpha" (slug alpha); B then joins
 // A's Alpha, which it has to list as alpha-2. A card link from either one opens the right board on the other,
 // whatever slug each gave it; a link to B's own Alpha says, on A, that A's alpha is a different board; a link
-// without fp= (an older one) still finds the board by slug.
+// without fp= (an older one) still finds the board by slug. Copy link now copies an expiring invite (tk_8ee4d876;
+// card-links.mjs, invite-link.mjs), so these fingerprint card links are built from the address bar: the older
+// card link form, which must keep working.
 import { launchBrowser } from "./boards.mjs";
 import { assertCleanCardLinkUrl, assertNoBoardLinkSecrets, cardLinkSecrets, recordCardLinkConsole, recordCardLinkHistory, redactCardLinkError } from "./card-link-security.mjs";
 
@@ -64,14 +66,14 @@ try {
     await page.locator(".first-board button[type=submit]").click();
     await page.waitForSelector(".add-card input", { timeout: TIMEOUT });
   };
-  /** Open card `title`, press Copy link, return what it copied; the drawer is closed again. */
-  const copyLink = async (page, title) => {
+  /** Open card `title` and build its fingerprint card link (`?b=<slug>&fp=<fingerprint>&card=<id>`) from the
+   *  address bar's `b=` and `card=` and the board's fingerprint; the drawer is closed again. */
+  const fingerprintLink = async (page, title) => {
     await page.locator(".card .title-link", { hasText: title }).click();
     await drawerShows(page, title);
-    await page.locator(".drawer .copy-card-link").click();
-    await page.waitForFunction(() => document.querySelector(".drawer .copy-card-link")?.textContent?.includes("Copied"), null, { timeout: TIMEOUT });
-    const link = await page.evaluate(() => navigator.clipboard.readText());
-    assertNoBoardLinkSecrets(link, "the clipboard", secrets);
+    const q = params(page);
+    const link = `${base}?b=${q.get("b")}&fp=${await boardFp(page)}&card=${q.get("card")}`;
+    assertNoBoardLinkSecrets(link, "the card link", secrets);
     await assertCleanCardLinkUrl(page, secrets);
     await closeDrawer(page);
     return link;
@@ -123,8 +125,8 @@ try {
     if ((await boardFp(b)) !== fpA) throw new Error("alpha-2 on B does not have A's fingerprint");
   });
 
-  await step("3 A's Copy link names alpha and A's fingerprint", async () => {
-    linkX = await copyLink(a, "x1");
+  await step("3 A's card link names alpha and A's fingerprint", async () => {
+    linkX = await fingerprintLink(a, "x1");
     idX = new URL(linkX).searchParams.get("card") ?? "";
     if (!/^tk_[0-9a-f]{8}$/.test(idX)) throw new Error("A's copied link did not contain a valid card ID");
     if (linkX !== `${base}?b=alpha&fp=${fpA}&card=${idX}`) throw new Error("A's copied link did not match the expected card URL");
@@ -142,8 +144,8 @@ try {
     await closeDrawer(b);
   });
 
-  await step("5 B's Copy link for that card names alpha-2 and the same fingerprint; on A it opens A's alpha", async () => {
-    const linkB = await copyLink(b, "x1");
+  await step("5 B's card link for that card names alpha-2 and the same fingerprint; on A it opens A's alpha", async () => {
+    const linkB = await fingerprintLink(b, "x1");
     if (linkB !== `${base}?b=alpha-2&fp=${fpA}&card=${idX}`) throw new Error("B's copied link did not match the expected URL for A's card");
     await a.goto(linkB, { waitUntil: "load" });
     await drawerShows(a, "x1");
@@ -157,7 +159,7 @@ try {
     await onBoard(b, "alpha");
     await hasTitle(b, "y1");
     if ((await boardFp(b)) !== fpB) throw new Error("B's alpha did not have its own fingerprint");
-    const linkY = await copyLink(b, "y1");
+    const linkY = await fingerprintLink(b, "y1");
     if (!linkY.startsWith(`${base}?b=alpha&fp=${fpB}&card=tk_`)) throw new Error("B's copied link did not match the expected URL for its own card");
     await a.goto(linkY, { waitUntil: "load" });
     await a.waitForSelector(".missing-board", { timeout: TIMEOUT });

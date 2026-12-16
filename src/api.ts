@@ -33,7 +33,18 @@ import {
   meshStats as wasmMeshStats,
   secretGet,
   secretRemove,
+  createInvite,
+  boardInvites,
+  revokeInvite,
+  inviteRequests,
+  answerInviteRequest,
+  requestInvite,
+  inviteState,
+  cancelInviteRequest,
+  parseInviteLink,
+  boardIdOf,
 } from "../wasm/pkg/kanban_wasm.js";
+import type { BoardInvite, InviteAskState, InviteRequest, InviteTarget } from "./invite.ts";
 import { isDeleted, list, listQuarantine, read, ready, remove, restoreQuarantine, walAppend, walEntries, watch, write } from "./fs.ts";
 import { logEvent, readEvents } from "./events.ts";
 import { parseSiteConfig, type SiteConfig } from "./siteConfig.ts";
@@ -44,6 +55,7 @@ export * from "./board.ts";
 export * from "./projects.ts";
 export * from "./tags.ts";
 export * from "./assignee.ts";
+export * from "./invite.ts";
 // The file-tree change subscription: fires on local writes, remote merges, and
 // sibling-tab edits. The app calls `watch(() => refresh())` once.
 export { watch, read as readFile, write as writeFile, list as listDir, remove as deleteFile, listQuarantine, restoreQuarantine, boardId, readBytes, writeBytes, isFile, linkTopic, ready } from "./fs.ts";
@@ -142,6 +154,32 @@ export const auth = {
   claimWithPasskey: (): Promise<boolean> => claimWithPasskey(),
   linkWithPasskey: (): Promise<boolean> => linkWithPasskey(),
 };
+/** Expiring invite links (riftpipe `web/src/invite.rs`; `invite.ts` has the shapes). Owner side: the open
+ *  board's invites and the requests on them. Requester side: one request through an invite link. */
+export const invites = {
+  /** The fragment of an invite to the open board (`inv1.…`): this device's live one while it has 12 h left,
+   *  else a new one. `ttlMs` (tests) always makes a new one. Rejects when this device can't write the board. */
+  create: (ttlMs?: number): Promise<string> => createInvite(ttlMs),
+  list: (): BoardInvite[] => JSON.parse(boardInvites()),
+  revoke: (id: string): Promise<boolean> => revokeInvite(id),
+  requests: (): InviteRequest[] => JSON.parse(inviteRequests()),
+  answer: (device: string, approve: boolean, myName: string): Promise<boolean> => answerInviteRequest(device, approve, myName),
+  /** Ask through invite link `link`, signed as `name`: resolves to the safety code ("" once expired). */
+  request: (link: string, name: string): Promise<string> => requestInvite(link, name),
+  state: (): InviteAskState => JSON.parse(inviteState()),
+  cancel: (): void => cancelInviteRequest(),
+  /** What invite link `link` names; null when it isn't one (an old link carries the board's ticket). */
+  parse: (link: string): InviteTarget | null => {
+    const json = parseInviteLink(link);
+    return json ? JSON.parse(json) : null;
+  },
+  /** The board id an invite names a board by, from the board's topic (64 hex). */
+  boardIdOf: (topic: string): string | null => boardIdOf(topic) ?? null,
+};
+/** The lib fires `riftpipe:invite` whenever the invites, their requests or this page's own request change. */
+export function onInviteChange(cb: () => void): void {
+  window.addEventListener("riftpipe:invite", () => cb());
+}
 (globalThis as any).riftpipe = {
   connectedPeers: () => JSON.parse(connectedPeers()),
   routingMap: () => JSON.parse(routingMap()),
@@ -176,6 +214,11 @@ export const auth = {
   walEntries: (p: string) => walEntries(p),
   // The card view's markdown sanitiser, for the e2e (card-markdown.mjs) to probe directly.
   sanitizeMarkdownHtml: (html: string) => sanitizeMarkdownHtml(html),
+  // Invites (e2e: a short-lived invite is `createInvite(2000)`).
+  createInvite: (ttlMs?: number) => createInvite(ttlMs),
+  boardInvites: () => JSON.parse(boardInvites()),
+  inviteRequests: () => JSON.parse(inviteRequests()),
+  inviteState: () => JSON.parse(inviteState()),
 };
 
 // Build-time config (Vite env). Set these for a deployed/cross-network build:

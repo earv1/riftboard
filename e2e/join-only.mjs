@@ -56,7 +56,7 @@ try {
     await a.waitForFunction(() => parseInt(globalThis.riftpipe?.boardLink?.()?.slice(128, 130) ?? "0", 16) > 0, null, {
       timeout: 40000,
     });
-    invite = await a.evaluate(() => globalThis.riftpipe.shareLink());
+    invite = await a.evaluate(() => globalThis.riftpipe.ticketLink());
     if (!invite.includes("#")) throw new Error("expected an invite with a link in the hash");
   });
 

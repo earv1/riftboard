@@ -41,14 +41,8 @@ try {
     await input.press("Enter");
     await hasTitle(page, title);
   };
-  const readShareLink = async (page) => {
-    await page.locator(".share-btn").click();
-    await page.waitForSelector(".share-link-input", { timeout: TIMEOUT });
-    const link = await page.locator(".share-link-input").inputValue();
-    await page.locator(".share-close").click();
-    await page.waitForSelector(".share-dialog", { state: "detached", timeout: TIMEOUT });
-    return link;
-  };
+  // The board's direct ticket link (joins without approval): this spec is about the board list, not invites.
+  const readShareLink = (page) => page.evaluate(() => globalThis.riftpipe.ticketLink());
 
   let alphaLink = "";
   let betaLink = "";

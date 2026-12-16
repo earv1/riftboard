@@ -3,7 +3,8 @@
 // that only opens on devices that already have the board. Owner A claims a board (Restricted); A's Share dialog
 // offers "Copy invite link" and says the address bar link is for A's own devices. Fresh profile B opens A's
 // address-bar link: the notice explains it, names the button, and holds a box to paste the invite into. B pastes
-// the invite there and reaches "Ask to edit", with no secret in its address bar.
+// the invite (an expiring one, tk_8ee4d876) there and asks; A approves, and B opens the board as a member, with no
+// secret in its address bar.
 // Run: node e2e/name-only-link.mjs (needs the app on PORT, default 8192).
 import { launchBrowser } from "./boards.mjs";
 
@@ -46,18 +47,19 @@ try {
     addressBar = url.href;
   });
 
-  await step("2 A's Share dialog: Copy invite link, and the address bar link is only for A's own devices", async () => {
+  await step("2 A's Share dialog: Copy invite link (an expiring invite), and the address bar link is only for A's own devices", async () => {
     // The invite must carry A's relay address (`riftpipe:host-ticket`; card-links.mjs step 1).
     await until(a, () => parseInt(globalThis.riftpipe?.boardLink?.()?.slice(128, 130) ?? "0", 16) > 0, null, 40000);
     await a.locator(".share-btn").click();
     if ((await text(a.locator(".share-dialog .copy-link-btn"))) !== "Copy invite link") throw new Error("the Share dialog's button isn't Copy invite link");
     const hint = await text(a.locator(".share-dialog .share-invite-hint"));
-    if (hint !== "Send this invite link to share the board. The link in the address bar opens it only on your own devices.") {
+    if (hint !== "Invite links work for 24 hours and need your approval when used. The link in the address bar opens the board only on your own devices.") {
       throw new Error(`share hint ${JSON.stringify(hint)}`);
     }
+    await until(a, () => document.querySelector(".share-link-input")?.value.includes("#inv1."));
     invite = await a.locator(".share-link-input").inputValue();
-    if (invite !== (await a.evaluate(() => globalThis.riftpipe.shareLink()))) throw new Error("the Share dialog shows another link");
-    if (!new URL(invite).hash) throw new Error(`the invite holds no board link: ${invite}`);
+    if (new URL(invite).searchParams.get("b") !== "alpha") throw new Error("the invite doesn't name board alpha");
+    if (invite.includes(await a.evaluate(() => globalThis.riftpipe.boardLink()))) throw new Error("the invite carries the board's ticket");
     await a.locator(".share-close").click();
   });
 
@@ -76,13 +78,16 @@ try {
     if (await b.evaluate(() => globalThis.riftpipe.hostsOwnBoard())) throw new Error("a board secret was minted");
   });
 
-  await step("4 B pastes the invite into the notice and reaches Ask to edit, with no secret in the address bar", async () => {
+  await step("4 B pastes the invite into the notice and asks; A approves; B opens the board, with no secret in the address bar", async () => {
     await b.getByRole("textbox", { name: "Paste the invite link" }).fill(invite);
     await b.locator(".missing-board .open-board-link-btn").click();
-    await b.waitForSelector(".auth-status.no-access", { timeout: 40000 });
-    const asks = await b.locator(".auth-bar button", { hasText: /^Ask/ }).allInnerTexts();
-    if (JSON.stringify(asks.map((t) => t.trim())) !== JSON.stringify(["Ask to edit"])) throw new Error(`ask buttons ${JSON.stringify(asks)}`);
-    if (await b.locator(".missing-board").count()) throw new Error("the notice stayed after the board opened");
+    await b.waitForSelector(".invite-ask .invite-ask-wait", { timeout: TIMEOUT });
+    if (await b.locator(".missing-board").count()) throw new Error("the notice stayed after the invite was pasted");
+    await a.waitForSelector(".invite-requests .invite-approve-btn", { timeout: 40000 });
+    await a.locator(".invite-requests .invite-approve-btn").click();
+    await b.waitForSelector(".auth-status.editor", { timeout: 40000 });
+    await b.waitForSelector(".invite-approved", { timeout: TIMEOUT });
+    if (await b.locator(".invite-ask").count()) throw new Error("the request panel stayed after the board opened");
     const url = new URL(b.url());
     if (url.searchParams.get("b") !== "alpha" || url.hash !== "") throw new Error(`joiner address bar ${b.url()}`);
   });
