@@ -25,6 +25,10 @@ All notable changes to riftboard are recorded here. The format follows
   Claim shows only on a board that turns out to be unclaimed (riftpipe tk_1c659a4f). Claim also stays hidden
   while a reloaded or switched-to board is still connecting, and in a second tab until that tab itself sees the
   owner's claim. With nobody online, Syncing… says it's waiting for the board's host.
+- An invite opened before its owner had the board open (or in the first seconds after the invite was made)
+  reached the owner only after one to five minutes. With riftpipe v0.1.5 the request shows on an owner device
+  within about 10 s of it opening the board (`e2e/invite-late-owner.mjs`, in the gate's smoke tier; riftpipe
+  tk_a083285c).
 
 ### Added
 - An **Unknown** column for cards whose `row.toml` doesn't place them on the board (no column, a column the
@@ -49,7 +53,9 @@ All notable changes to riftboard are recorded here. The format follows
   approves it once and the person reads and edits; while waiting it shows "asked to edit" with its safety code.
 - Share's button is "Copy invite link", and the dialog says the address bar's link opens the board only on your
   own devices.
-- Depends on riftpipe v0.1.4 (expiring invite links). v0.1.3's note stands: **after deploying it, reload every open tab of a board.** Until a tab still
+- Depends on riftpipe v0.1.6 (expiring invite links; v0.1.5: invite requests that reach a late owner; v0.1.6:
+  `lockBoard()` refuses with "Board still syncing" on a link-joined device until it has caught up with the host,
+  riftpipe tk_b5b0eccc). v0.1.3's note stands: **after deploying it, reload every open tab of a board.** Until a tab still
   running the older build reloads, a tab on the new build can keep publishing a card's text that the older tab
   just replaced, for up to 30 s (riftpipe SECURITY.md, late edits).
 - `deploy/fastloop.sh` dispatches the GitHub Pages workflow for the commit it deployed to hal, so Pages no longer
