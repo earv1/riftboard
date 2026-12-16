@@ -164,8 +164,12 @@ export const invites = {
   revoke: (id: string): Promise<boolean> => revokeInvite(id),
   requests: (): InviteRequest[] => JSON.parse(inviteRequests()),
   answer: (device: string, approve: boolean, myName: string): Promise<boolean> => answerInviteRequest(device, approve, myName),
-  /** Ask through invite link `link`, signed as `name`: resolves to the safety code ("" once expired). */
-  request: (link: string, name: string): Promise<string> => requestInvite(link, name),
+  /** Ask through invite link `link`, signed as `name`: resolves to the safety code ("" once expired). A page
+   *  without a board hasn't set up its iroh endpoint yet, so this does first (from the link's own URL params). */
+  request: (link: string, name: string): Promise<string> => {
+    configureIrohNet();
+    return requestInvite(link, name);
+  },
   state: (): InviteAskState => JSON.parse(inviteState()),
   cancel: (): void => cancelInviteRequest(),
   /** What invite link `link` names; null when it isn't one (an old link carries the board's ticket). */
@@ -274,27 +278,33 @@ function signalUrl(): string {
  * Resolves to whether it connected and, when this tab hosts the board, the ticket
  * it now answers on (the board's link to share and store).
  */
+/** How this page's iroh endpoint finds peers: the URL's `?discovery=` / `?pkarr=` (or the build's), and the e2e
+ *  harness's local relays. It must be set before the page's endpoint binds, which the first board connect or the
+ *  first request through an invite link does. */
+function configureIrohNet(): void {
+  const q = new URLSearchParams(location.search);
+  try {
+    setDiscovery(q.get("discovery") ?? env.VITE_DISCOVERY ?? "", q.get("pkarr") ?? env.VITE_PKARR_RELAYS ?? "");
+  } catch (e) {
+    console.warn("bad discovery config; using n0:", e);
+  }
+  // The e2e harness's local relays (e2e/boards.mjs launchBrowser; docs/ci.md → Hermetic network): set before
+  // the app loads, they replace n0's relays and DNS. Unset in a normal page.
+  const net = (globalThis as any).riftpipeIrohNet as { relay?: string; pkarr?: string } | undefined;
+  try {
+    setIrohNet(net?.relay ?? "", net?.pkarr ?? "");
+  } catch (e) {
+    console.warn("bad riftpipeIrohNet; using n0's relays and DNS:", e);
+  }
+}
+
 export async function connectPeer(ticket: string): Promise<{ connected: boolean; hostTicket: string | null }> {
   await ready();
   // The lib nudges the app on every merge via `riftpipe:file-changed`; connect
   // just needs a callback argument, so pass a no-op.
   const noop = () => {};
   if (transport() === "iroh") {
-    // Discovery must be set before the page's endpoint binds (in irohConnect).
-    const q = new URLSearchParams(location.search);
-    try {
-      setDiscovery(q.get("discovery") ?? env.VITE_DISCOVERY ?? "", q.get("pkarr") ?? env.VITE_PKARR_RELAYS ?? "");
-    } catch (e) {
-      console.warn("bad discovery config; using n0:", e);
-    }
-    // The e2e harness's local relays (e2e/boards.mjs launchBrowser; docs/ci.md → Hermetic network): set before
-    // the app loads, they replace n0's relays and DNS. Unset in a normal page.
-    const net = (globalThis as any).riftpipeIrohNet as { relay?: string; pkarr?: string } | undefined;
-    try {
-      setIrohNet(net?.relay ?? "", net?.pkarr ?? "");
-    } catch (e) {
-      console.warn("bad riftpipeIrohNet; using n0's relays and DNS:", e);
-    }
+    configureIrohNet();
     try {
       const result = await irohConnect(ticket, noop);
       if (typeof result === "string" && result) return { connected: true, hostTicket: result };

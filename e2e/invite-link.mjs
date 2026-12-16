@@ -104,6 +104,7 @@ try {
     if ((await row.count()) !== 1) throw new Error(`${await row.count()} live invites listed, expected 1`);
     const left = await text(row.locator(".share-invite-left"));
     if (left !== "23 h left") throw new Error(`the invite has ${JSON.stringify(left)}`);
+    await until(a, () => document.querySelector(".share-link-input")?.value.includes("#inv1."));
     if ((await a.locator(".share-link-input").inputValue()) !== invite) throw new Error("reopening Share made a new invite instead of reusing this device's");
     await a.locator(".share-close").click();
   });
