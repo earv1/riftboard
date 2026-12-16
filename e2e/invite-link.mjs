@@ -5,9 +5,9 @@
 // link's card). Covered: approve (B), deny, revoked, expired (a 2 s invite), a card link (D lands on the card; member
 // B opens it directly), and the owner offline (the request keeps waiting). No surface ever holds the board's ticket,
 // topic or secret: the clipboard, the address bar, history writes and the console. A device that joins the claimed
-// board, by approval (B, D) or by its ticket link (E), says Syncing… and never offers to claim it, not even before
-// A's auth log reaches it, on a reload or while switching to it (B); with nobody online (F) it keeps waiting, in the auth bar and in Share
-// (riftpipe tk_1c659a4f).
+// board, by approval (B, D) or by its ticket link (E), says Syncing… and never offers to claim it: not before A's
+// auth log reaches it, not on a reload, not while switching to it (B). With nobody online (F) it keeps waiting, in
+// the auth bar and in Share (riftpipe tk_1c659a4f).
 // Run: node e2e/invite-link.mjs (needs the app on PORT, default 8193).
 import { launchBrowser } from "./boards.mjs";
 import { assertCleanCardLinkHistory, assertCleanCardLinkUrl, assertNoBoardLinkSecrets, cardLinkSecrets, recordCardLinkConsole, recordCardLinkHistory, redactCardLinkError } from "./card-link-security.mjs";
