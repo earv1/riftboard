@@ -30,7 +30,12 @@ const text = async (locator) => (await locator.textContent())?.replace(/\s+/g, "
 const browser = await launchBrowser({ headless: true });
 try {
   const profile = () => browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] }).then((ctx) => ctx.newPage());
-  const a = await profile();
+  const ownerCtx = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+  // A join-only deploy (src/siteConfig.ts) has no "claim a new board" form; A's browser skips its config.json, the
+  // way any browser serving its own copy of the bundle would (siteConfig.ts: "UX, not a security boundary"), so a
+  // live check against one (BASE=<join-only deploy>) can still claim a fresh board.
+  await ownerCtx.route("**/config.json", (route) => route.fulfill({ status: 404, body: "" }));
+  const a = await ownerCtx.newPage();
   const b = await profile();
   const c = await profile();
   const d = await profile();
