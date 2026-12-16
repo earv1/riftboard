@@ -42,11 +42,11 @@ run against this repo uses this to catch a breaking change before it reaches a t
 Cargo uses that patch only when the checkout's `riftpipe-web` version is the one `wasm/Cargo.lock` holds; otherwise
 it warns "Patch … was not used in the crate graph" and builds the pinned tag. So when the versions differ (riftpipe's
 trunk right after a version bump), `link-src` re-locks `riftpipe-web` to the checkout, which rewrites
-`wasm/Cargo.lock` (`git checkout wasm/Cargo.lock` undoes it). Either way, linked or not, it then asks cargo which
-`riftpipe-web` it resolves (`cargo pkgid`), prints it (`riftpipe.sh: kanban-wasm builds riftpipe-web …`), and fails
-unless that is the checkout's `web/` (or, without `RIFTPIPE_SRC`, the pinned tag). The gate's `web` lane and
-`e2e/run-suite.sh periodic` run it before every wasm build. `deploy/ci/test-riftpipe-link-src.sh` tests it with a
-checkout one version ahead of the pin.
+`wasm/Cargo.lock` (`link-src` without `RIFTPIPE_SRC` puts the pinned entry back). Either way, linked or not, it then
+resolves the dependencies in `wasm/` as the build will (`cargo metadata`, then `cargo pkgid riftpipe-web`), prints the
+`riftpipe-web` it got (`riftpipe.sh: kanban-wasm builds riftpipe-web …`), and fails unless that is the checkout's
+`web/` (or, without `RIFTPIPE_SRC`, the pinned tag). The gate's `web` lane and `e2e/run-suite.sh periodic` run it
+before every wasm build. `deploy/ci/test-riftpipe-link-src.sh` tests it with a checkout one version ahead of the pin.
 
 The pinned tag's binary comes from its GitHub release. riftpipe's release workflow publishes that release once all
 its archives are attached; until then (or if it was left a draft) `bin` fails with a 404 that names the tag.

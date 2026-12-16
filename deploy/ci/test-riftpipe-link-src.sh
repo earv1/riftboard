@@ -18,9 +18,9 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 link() { "$RB/deploy/riftpipe.sh" link-src >"$T/$1.log" 2>&1; }
 # locked_web: wasm/Cargo.lock's riftpipe-web entry, "<version> <source>" (source empty for a path dependency).
 locked_web() {
-  awk '/^\[\[package\]\]/ { if (n == "riftpipe-web") print v, s; n = v = s = "" }
+  tr -d '"' <"$LOCK" | awk '/^\[\[package\]\]/ { if (n == "riftpipe-web") print v, s; n = v = s = "" }
        /^name = / { n = $3 } /^version = / { v = $3 } /^source = / { s = $3 }
-       END { if (n == "riftpipe-web") print v, s }' "$LOCK" | tr -d '"'
+       END { if (n == "riftpipe-web") print v, s }'
 }
 
 # 1. No RIFTPIPE_SRC: the pinned tag, and link-src says so.
@@ -42,8 +42,13 @@ SRC="$(cd "$SRC" && pwd -P)"
 # 2. The trap this guards against: the patch alone, on the pinned lock, isn't used, and cargo resolves the pin.
 mkdir -p "$RB/wasm/.cargo"
 printf '[patch."https://github.com/earv1/riftpipe"]\nriftpipe-web = { path = "%s/web" }\n' "$SRC" >"$RB/wasm/.cargo/config.toml"
-cargo pkgid --manifest-path "$RB/wasm/Cargo.toml" riftpipe-web >"$T/unpatched.id" 2>"$T/unpatched.log"
-grep -q 'was not used in the crate graph' "$T/unpatched.log" && grep -q '^git+' "$T/unpatched.id" \
+# metadata: cargo resolves kanban-wasm's dependencies (what a build does first), stderr to $T/<name>.log.
+# (Cargo reads wasm/.cargo/config.toml only when it runs in wasm/.)
+metadata() { (cd "$RB/wasm" && cargo metadata --format-version 1 >/dev/null 2>"$T/$1.log"); }
+metadata unpatched
+(cd "$RB/wasm" && cargo pkgid riftpipe-web) >"$T/unpatched.id"
+grep -q 'was not used in the crate graph' "$T/unpatched.log" \
+  && grep -q "^git+https://github.com/earv1/riftpipe?tag=$PIN#" "$T/unpatched.id" \
   || { cat "$T/unpatched.id" "$T/unpatched.log"; fail "expected cargo to ignore a version-mismatched patch"; }
 echo "ok   a bare patch to a 0.1.99 checkout is unused: cargo resolves $(cat "$T/unpatched.id")"
 cp "$T/Cargo.lock.pinned" "$LOCK"; rm -rf "$RB/wasm/.cargo"
@@ -53,7 +58,8 @@ RIFTPIPE_SRC="$SRC" link ahead || { cat "$T/ahead.log"; fail "link-src with a 0.
 grep -qF "builds riftpipe-web path+file://$SRC/web#riftpipe-web@0.1.99" "$T/ahead.log" \
   || { cat "$T/ahead.log"; fail "link-src didn't report $SRC/web"; }
 [ "$(locked_web)" = "0.1.99 " ] || fail "wasm/Cargo.lock's riftpipe-web is '$(locked_web)', not the 0.1.99 path dependency"
-grep -q 'was not used' "$T/ahead.log" && { cat "$T/ahead.log"; fail "link-src left the patch unused"; }
+metadata ahead-metadata
+if grep -q 'was not used' "$T/ahead-metadata.log"; then cat "$T/ahead-metadata.log"; fail "link-src left the patch unused"; fi
 echo "ok   0.1.99 checkout: $(tail -n 1 "$T/ahead.log")"
 
 # 4. A checkout cargo can't patch in (its web/ isn't riftpipe-web): link-src fails, it doesn't build the pin.
@@ -62,12 +68,13 @@ sed -i.bak 's/^name = "riftpipe-web"$/name = "not-riftpipe-web"/' "$SRC/web/Carg
 if RIFTPIPE_SRC="$SRC" link unpatchable; then cat "$T/unpatchable.log"; fail "link-src passed with a checkout it can't patch in"; fi
 echo "ok   unpatchable checkout: link-src failed: $(tail -n 1 "$T/unpatchable.log")"
 
-# 5. Back to no RIFTPIPE_SRC after a linked run (wasm/Cargo.lock still re-locked): the pin again.
+# 5. Back to no RIFTPIPE_SRC after a linked run (wasm/Cargo.lock still re-locked): the pin again, same lock as before.
 sed -i.bak 's/^name = "not-riftpipe-web"$/name = "riftpipe-web"/' "$SRC/web/Cargo.toml"; rm -f "$SRC/web/Cargo.toml.bak"
 RIFTPIPE_SRC="$SRC" link relink || { cat "$T/relink.log"; fail "link-src with the 0.1.99 RIFTPIPE_SRC failed"; }
 link unlinked || { cat "$T/unlinked.log"; fail "link-src without RIFTPIPE_SRC after a linked run failed"; }
 grep -qF "builds riftpipe-web git+https://github.com/earv1/riftpipe?tag=$PIN#" "$T/unlinked.log" \
   || { cat "$T/unlinked.log"; fail "link-src after a linked run didn't go back to $PIN"; }
 [ ! -e "$RB/wasm/.cargo/config.toml" ] || fail "link-src without RIFTPIPE_SRC left wasm/.cargo/config.toml"
-echo "ok   unlinked again: $(tail -n 1 "$T/unlinked.log")"
+diff -u "$T/Cargo.lock.pinned" "$LOCK" || fail "wasm/Cargo.lock after unlinking isn't the pinned one (diff above)"
+echo "ok   unlinked again, wasm/Cargo.lock back to the pinned one: $(tail -n 1 "$T/unlinked.log")"
 echo "PASS deploy/ci/test-riftpipe-link-src.sh"

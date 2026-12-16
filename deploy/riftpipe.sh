@@ -7,15 +7,18 @@
 #   link-src  with RIFTPIPE_SRC set: writes wasm/.cargo/config.toml, which patches the git dependency to
 #             $RIFTPIPE_SRC/web (riftpipe's periodic run tests its trunk this way), and re-locks riftpipe-web in
 #             wasm/Cargo.lock when the checkout's version differs from the pin's; without it: removes that file.
-#             Either way it then checks which riftpipe-web cargo resolves (`cargo pkgid`), prints it, and fails
+#             Either way it then resolves the riftpipe-web cargo will build (pkgid below), prints it, and fails
 #             unless it is $RIFTPIPE_SRC/web, or the pinned tag.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REPO=https://github.com/earv1/riftpipe
 version() { sed -n 's/^riftpipe-web = .*tag = "\([^"]*\)".*/\1/p' "$ROOT/wasm/Cargo.toml"; }
-# pkgid: the riftpipe-web package cargo resolves for kanban-wasm (wasm/.cargo/config.toml's patch included), like
+# pkgid: the riftpipe-web package cargo resolves for kanban-wasm, like
 # git+https://github.com/earv1/riftpipe?tag=v0.1.7#riftpipe-web@0.1.7 or path+file:///…/web#riftpipe-web@0.1.8.
-pkgid() { cargo pkgid --quiet --manifest-path "$ROOT/wasm/Cargo.toml" riftpipe-web; }
+# `cargo metadata` resolves the dependencies as a build does (and updates wasm/Cargo.lock); `cargo pkgid` reads the
+# lock. Both run in wasm/, like the wasm-pack build: cargo reads .cargo/config.toml (the patch) from the directory
+# it runs in, not from --manifest-path's.
+pkgid() { (cd "$ROOT/wasm" && cargo metadata --quiet --format-version 1 >/dev/null && cargo pkgid --quiet riftpipe-web); }
 # fetch <tag> <asset> <dir>: downloads a release asset into <dir>. A 404 names the likely cause: the tag's release isn't
 # published yet (its Release workflow is still running or failed, or someone left it a draft: drafts serve nothing).
 fetch() {
@@ -64,10 +67,10 @@ case "${1:-}" in
       printf '[patch."%s"]\nriftpipe-web = { path = "%s/web" }\n' "$REPO" "$src" >"$ROOT/wasm/.cargo/config.toml"
       # Cargo applies the patch only when $src/web's version is the one wasm/Cargo.lock holds. Otherwise it warns
       # "Patch `riftpipe-web …` was not used in the crate graph" and builds the pinned tag: re-lock riftpipe-web so
-      # the patch takes (this rewrites wasm/Cargo.lock; `git checkout wasm/Cargo.lock` undoes it).
+      # the patch takes (this rewrites wasm/Cargo.lock; link-src without RIFTPIPE_SRC puts the pinned entry back).
       case "$(pkgid 2>/dev/null)" in
         "$want"*) ;;
-        *) cargo update --quiet --manifest-path "$ROOT/wasm/Cargo.toml" -p riftpipe-web >&2 ;;
+        *) (cd "$ROOT/wasm" && cargo update --quiet -p riftpipe-web) >&2 ;;
       esac
     else
       rm -f "$ROOT/wasm/.cargo/config.toml"; want="git+$REPO?tag=$(version)#"
