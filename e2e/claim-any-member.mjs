@@ -57,6 +57,25 @@ try {
       await who.page.waitForTimeout(250);
     }
   };
+  /** On a failure: what `who` knows about the mesh and the board's auth, and its last mesh log lines. With `tryLock`,
+   *  what `lockBoard()` says too (it claims the board if it may). */
+  const dump = async (tag, who, tryLock) => {
+    const state = await who.page.evaluate(async (tryLock) => {
+      const r = globalThis.riftpipe;
+      let lock = null;
+      try {
+        if (tryLock) lock = await r.lockBoard();
+      } catch (e) {
+        lock = `rejected: ${e}`;
+      }
+      return {
+        auth: r.authState(), caughtUp: r.meshCaughtUpTopic() ?? null, status: r.meshStatus(), peers: r.connectedPeers(),
+        stats: r.meshStats(), lockBoard: lock,
+      };
+    }, tryLock).catch((e) => `unavailable: ${e}`);
+    console.log(`${tag}: ${JSON.stringify(state)}`);
+    for (const l of who.lines.filter((l) => /\[(mesh|rendezvous|discovery)\]/.test(l)).slice(-30)) console.log(`${tag} | ${l}`);
+  };
   const a = await profile("A");
   const m = await profile("M");
   const f = await profile("F");
@@ -93,7 +112,11 @@ try {
     await a.ctx.close();
     await f.page.goto(ticket, { waitUntil: "load" });
     await hasTitle(f.page, "c1", FIND_TIMEOUT);
-    await f.page.locator(".auth-bar .lock-btn").waitFor({ timeout: FIND_TIMEOUT });
+    await f.page.locator(".auth-bar .lock-btn").waitFor({ timeout: FIND_TIMEOUT }).catch(async (err) => {
+      await dump("M", m, false);
+      await dump("F", f, true);
+      throw err;
+    });
     if (!(await f.page.evaluate(() => globalThis.syncingShown))) throw new Error("F never said Syncing… before it offered Claim");
     if (!f.lines.some((l) => l.includes("[rendezvous] found"))) throw new Error("F never resolved the board record");
     if (!(await f.page.evaluate(() => globalThis.riftpipe.meshCaughtUpTopic()))) throw new Error("F offers Claim but hasn't caught up");
@@ -106,7 +129,9 @@ try {
     const owner = await f.page.evaluate(() => globalThis.riftpipe.authState());
     if (!owner.locked || !owner.isAuthor) throw new Error(`F isn't the owner: ${JSON.stringify(owner)}`);
     await m.page.waitForFunction(() => globalThis.riftpipe.authState().locked, null, { timeout: TIMEOUT, polling: 250 });
-    if (await m.page.locator(".auth-bar .lock-btn").count()) throw new Error("M still offers Claim on F's claimed board");
+    await m.page.locator(".auth-bar .lock-btn").waitFor({ state: "detached", timeout: TIMEOUT });
+    const taken = await m.page.evaluate(() => globalThis.riftpipe.authState());
+    if (taken.author !== owner.device) throw new Error(`M follows another claim: ${JSON.stringify(taken)}`);
   });
 
   console.log("claim-any-member: ok");
