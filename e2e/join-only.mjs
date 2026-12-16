@@ -1,7 +1,9 @@
 // Join-only e2e (tk_f088ac4d): a site whose config.json says {"newBoards": false} shows "Open a board link" instead
 // of the first-board form and has no New board button, yet an invite link still joins, and the joined board and
-// its card links reopen. Without a config.json (this preview serves none) the app is unchanged: browser A sees the
-// first-board form and New board, and starts the board that browser B joins. B's config.json is served by a route.
+// its card links reopen. The joined board is open, so once B has caught up with A it offers Claim (it said Syncing…
+// until then: riftpipe tk_1c659a4f). Without a config.json (this preview serves none) the app is unchanged: browser A
+// sees the first-board form and New board, and starts the board that browser B joins. B's config.json is served by a
+// route.
 import { launchBrowser, openBoard } from "./boards.mjs";
 
 const PORT = process.env.PORT || "8192";
@@ -76,6 +78,9 @@ try {
     await b.waitForSelector(".add-card input", { timeout: TIMEOUT });
     await hasTitle(b, "hello");
     await noNewBoard(b);
+    // A joined board says Syncing… until its auth log is known; this one is open, so Claim follows once B has
+    // caught up with A (riftpipe tk_1c659a4f).
+    await b.locator(".auth-bar .lock-btn").waitFor({ timeout: TIMEOUT });
     await b.locator(".card .title-link", { hasText: "hello" }).click();
     await b.waitForURL(/[?&]card=tk_[0-9a-f]+(&|$)/, { timeout: TIMEOUT });
     cardUrl = b.url();
