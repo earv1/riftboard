@@ -81,16 +81,6 @@ try {
     if (!(await page.evaluate(() => globalThis.syncingShown))) throw new Error("it never said Syncing… while it waited for the board's auth log");
   };
   const a = await profile();
-  // A publishes each new invite's channel record a few seconds after making it. A requester resolves that record
-  // when it asks and then backs off (riftpipe's channel rendezvous), so each step opens a new invite only once it's
-  // published, as a link sent to someone would be.
-  let channelRecords = 0;
-  a.on("console", (m) => { if (m.text().includes("published invite channel record")) channelRecords++; });
-  const channelPublished = async (before) => {
-    for (const end = Date.now() + TIMEOUT; channelRecords <= before; await a.waitForTimeout(250)) {
-      if (Date.now() > end) throw new Error("A never published the new invite's channel record");
-    }
-  };
   const b = await profile();
   const c = await profile();
   const d = await profile();
@@ -149,10 +139,8 @@ try {
   });
 
   await step("2 A's Share dialog gives an invite link: board alpha, an invite key, no board secret; it lists the invite", async () => {
-    const before = channelRecords;
     invite = await shareInvite();
     inviteKeys.push(inviteKeyOf(invite));
-    await channelPublished(before);
     assertNoBoardLinkSecrets(invite, "the Share dialog's invite", secrets);
     const u = new URL(invite);
     if (u.searchParams.get("b") !== "alpha" || u.searchParams.has("fp") || !INVITE_HASH.test(u.hash)) throw new Error("the Share invite isn't ?b=alpha#inv1.…");
@@ -286,7 +274,6 @@ try {
     await a.locator(".card .title-link", { hasText: "c1" }).click();
     await until(a, () => document.querySelector(".drawer .detail-title")?.value === "c1");
     cardId = new URL(a.url()).searchParams.get("card") ?? "";
-    const before = channelRecords;
     await a.locator(".drawer .copy-card-link").click();
     await until(a, () => document.querySelector(".drawer .copy-card-link")?.textContent?.includes("Copied"));
     cardInvite = await a.evaluate(() => navigator.clipboard.readText());
@@ -298,7 +285,6 @@ try {
     }
     if (cardInvite.split("#")[1] === invite.split("#")[1]) throw new Error("the card link reused the revoked invite");
     await a.locator(".drawer-close").click();
-    await channelPublished(before);
     const code = await asks(d, cardInvite);
     if (new URL(d.url()).searchParams.get("card") !== cardId) throw new Error("the card left D's address bar while asking");
     await answer(code, "Approve");

@@ -551,7 +551,12 @@ export function App() {
     })[a];
   const claimPasskey = async () => {
     setPasskeyMsg("");
-    if (!(await auth.claimWithPasskey())) setPasskeyMsg("passkey not set up (cancelled or unsupported)");
+    try {
+      if (!(await auth.claimWithPasskey())) setPasskeyMsg("passkey not set up (cancelled or unsupported)");
+    } catch (error) {
+      // riftpipe v0.1.6 rejects with "Board still syncing: …" on a link-joined device that hasn't caught up.
+      setPasskeyMsg(error instanceof Error ? error.message : String(error));
+    }
     refreshAuth();
   };
   const linkPasskey = async () => {
