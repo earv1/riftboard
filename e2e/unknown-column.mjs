@@ -5,7 +5,7 @@
 // lands, except on a board's first paint with no peer connected.
 // "Restore to <column>" puts one back where the Activity log last had it (with the assignee the row lost);
 // dragging one to a column writes a whole row; once none is left, the Unknown column goes.
-import { launchBrowser, openBoard, waitForFile } from "./boards.mjs";
+import { addColumn, launchBrowser, openBoard, waitForFile } from "./boards.mjs";
 const PORT = process.env.PORT || "8194";
 const TIMEOUT = 20000;
 const base = `http://127.0.0.1:${PORT}/`;
@@ -52,6 +52,14 @@ try {
   await inUnknown("Row on its way").waitFor({ timeout: TIMEOUT }).catch(() => fail("a card with no row.toml should show in Unknown once its grace is over"));
   if (Date.now() - t0 < GRACE_MS) fail(`the card showed in Unknown after ${Date.now() - t0} ms, inside the grace`);
   if ((await inUnknown("Row on its way").locator(".row-problem-reason").textContent())?.trim() !== "row.toml missing") fail("its reason should be row.toml missing");
+  // While Unknown shows first, the first add input is the first real column's (Unknown has none), and an add
+  // from it lands there: iroh-mesh-n's "adds to the synced first column" (riftpipe tk_326a6b88).
+  if ((await colNames())[0] !== "Unknown") fail(`columns = ${JSON.stringify(await colNames())}, want Unknown first`);
+  if ((await addColumn(p)) !== "Todo") fail(`the first add input adds to ${JSON.stringify(await addColumn(p))}, want Todo`);
+  await p.locator(".add-card input").first().fill("Added beside Unknown");
+  await p.locator(".add-card input").first().press("Enter");
+  await column("Todo").locator(".card", { hasText: "Added beside Unknown" }).waitFor({ timeout: TIMEOUT });
+  console.log("✓ with Unknown first, the first add input adds to the first real column");
   // Its row lands: it moves to its column (a read, no user action) and the Unknown column goes.
   await p.evaluate(() => window.riftpipe.writeFile("tickets/tk_grace001/row.toml", 'column = "Todo"\ndone = false\nposition = 9\n'));
   await column("Todo").locator(".card", { hasText: "Row on its way" }).waitFor({ timeout: TIMEOUT });

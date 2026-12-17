@@ -8,7 +8,7 @@
 // On a timeout, sample OPFS and the DOM again: a card already materialized but still
 // not visible has a different failure path from a card that hasn't reached OPFS.
 import assert from "node:assert/strict";
-import { launchBrowser, openBoard } from "./boards.mjs";
+import { addColumn, launchBrowser, openBoard } from "./boards.mjs";
 import { pageNow, phaseSummary, tracePerf } from "./addTiming.mjs";
 
 const PORT = process.env.PORT || "8129";
@@ -143,9 +143,11 @@ async function diagnose(name, pg, missing, { ownAdd = false } = {}) {
   }
 }
 
-// A joiner's timeline (tk_326a6b88 DIAG): file merges, mesh status and catch-up events, and each change of
-// the rendered column titles, in page ms.
+// TRACE_MESH_COLUMNS=1: each joiner records a timeline for columnDiag (riftpipe tk_326a6b88): file merges,
+// mesh status and catch-up events, and each change of the rendered columns, the Unknown column's cards and the
+// add inputs, in page ms. Off by default: the observer runs on every DOM change, which costs CPU under load.
 async function traceColumns(pg) {
+  if (process.env.TRACE_MESH_COLUMNS !== "1") return;
   await pg.addInitScript(() => {
     const log = (globalThis.__columnTimeline = []);
     const t = () => Math.round(performance.now());
@@ -167,14 +169,25 @@ async function traceColumns(pg) {
   });
 }
 
+// The rendered columns, the Unknown column's cards with their reasons, and the add inputs' columns.
+const shownColumns = (pg) => pg.evaluate(() => ({
+  titles: [...document.querySelectorAll(".column-title")].map((h) => h.textContent.trim()),
+  unknown: [...document.querySelectorAll(".unknown-column .card")].map((c) =>
+    `${c.querySelector(".title")?.textContent.trim()}: ${c.querySelector(".row-problem-reason")?.textContent.trim()}`
+  ),
+  addInputs: [...document.querySelectorAll(".add-card input")].map((i) => i.closest("section.column")?.dataset.column ?? null),
+})).catch(() => null);
+
+// Where a joiner's add would land wasn't the synced first column: what the page shows, each card's row in OPFS
+// and the mesh, then the same 8 s later (a row still in flight has landed by then).
 async function columnDiag(name, pg) {
-  const at = await pageNow(pg).catch(() => null);
-  const timeline = await pg.evaluate(() => globalThis.__columnTimeline).catch(() => null);
-  console.log(`DIAG ${name} first column at ${Math.round(at)} ms: timeline ${JSON.stringify(timeline)}`);
-  console.log(`DIAG ${name} first column OPFS: ${JSON.stringify(await opfsCards(pg))} · mesh ${JSON.stringify(await pg.evaluate(() => globalThis.riftpipe.meshStatus()).catch(() => null))}`);
+  const at = Math.round(await pageNow(pg).catch(() => NaN));
+  const timeline = await pg.evaluate(() => globalThis.__columnTimeline ?? null).catch(() => null);
+  if (timeline) console.log(`DIAG ${name} add column at ${at} ms: timeline ${JSON.stringify(timeline)}`);
+  const mesh = await pg.evaluate(() => globalThis.riftpipe.meshStatus()).catch(() => null);
+  console.log(`DIAG ${name} add column at ${at} ms: ${JSON.stringify(await shownColumns(pg))} · OPFS ${JSON.stringify(await opfsCards(pg))} · mesh ${JSON.stringify(mesh)}`);
   await pg.waitForTimeout(8000);
-  const cols = await pg.evaluate(() => [...document.querySelectorAll(".column-title")].map((h) => h.textContent.trim())).catch(() => null);
-  console.log(`DIAG ${name} first column 8 s later: ${JSON.stringify(cols)} · OPFS ${JSON.stringify(await opfsCards(pg))}`);
+  console.log(`DIAG ${name} add column 8 s later: ${JSON.stringify(await shownColumns(pg))} · OPFS ${JSON.stringify(await opfsCards(pg))}`);
 }
 
 async function expectAll(pages, titles) {
@@ -251,9 +264,12 @@ try {
       await pg.evaluate(() => { globalThis.releaseBoardMd(); });
     }
     await openMeshBoard(name, pg);
-    const firstColumn = await pg.locator(".column-title").first().textContent();
-    if (firstColumn !== "Backlog") await columnDiag(name, pg);
-    assert.equal(firstColumn, "Backlog", `${name} adds to the synced first column`);
+    // Where its add lands, not the first column's title: the Unknown column shows first, with no add input,
+    // while a card's row.toml is still in flight past its grace (a joiner's catch-up sends every card.md
+    // before any row, so under load the rows trail by seconds).
+    const added = await addColumn(pg);
+    if (added !== "Backlog") await columnDiag(name, pg);
+    assert.equal(added, "Backlog", `${name} adds to the synced first column`);
     pages.push([name, pg]);
     const t = `${name}-` + rnd();
     round1.push(t);
