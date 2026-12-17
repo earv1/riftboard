@@ -4,7 +4,7 @@
 // the hash is stored, then dropped; "Copy link" copies an expiring invite to the card (`?b=<board>&card=<id>#inv1.…`,
 // tk_8ee4d876; invite-link.mjs covers using it). The older name-only card link, `?b=<board>&fp=<fingerprint>&card=<id>`,
 // opens the card on a device with the board and says so (creating nothing) on one without it.
-import { launchBrowser } from "./boards.mjs";
+import { launchBrowser, randomizeTicketSecret, stripTicketAddresses, ticketIdentity, ticketSecretPrefix, waitForHostTicket } from "./boards.mjs";
 import { assertCleanCardLinkHistory, assertCleanCardLinkUrl, assertNoBoardLinkSecrets, cardLinkSecrets, recordCardLinkConsole, recordCardLinkHistory, redactCardLinkError } from "./card-link-security.mjs";
 
 const PORT = process.env.PORT || "8167";
@@ -120,12 +120,9 @@ try {
     await a.waitForSelector(".add-card input", { timeout: TIMEOUT });
     await addIn(a, "Todo", "c1");
     await addIn(a, "Todo", "c2");
-    // A link is hex(postcard((secret, EndpointAddr))): byte 64 counts the host's addresses. The board opens
-    // before its endpoint reaches a relay, on a link with none (what step 7b builds as "another address"),
-    // and the one with the relay address follows (`riftpipe:host-ticket`): take that one.
-    await a.waitForFunction(() => parseInt(globalThis.riftpipe?.boardLink?.()?.slice(128, 130) ?? "0", 16) > 0, null, {
-      timeout: 40000,
-    });
+    // The board opens before its endpoint reaches a relay, on a link with no address (what step 7b builds as
+    // "another address"), and the one with the relay address follows (`riftpipe:host-ticket`): take that one.
+    await waitForHostTicket(a);
     secrets.push(await cardLinkSecrets(a));
     ticket = secrets[0].ticket;
     await noSecret(a);
@@ -261,7 +258,7 @@ try {
 
   await step("7b a newer link for a board B joined, under another ?b=: it opens alpha and is stored", async () => {
     // The same board on another address: its secret and host id, no relay address.
-    const other = ticket.slice(0, 128) + "00";
+    const other = stripTicketAddresses(ticket);
     if (other === ticket) throw new Error("the test link should differ from the invite");
     secrets.push({ ticket: other });
     await b.goto(`${base}?b=elsewhere#${other}`, { waitUntil: "load" });
@@ -354,7 +351,7 @@ try {
       await globalThis.riftpipe.writeFile(`${dir}/row.toml`, 'column = "Done"\ndone = true\nposition = 1\n');
       await globalThis.riftpipe.writeFile(`${dir}/card.md`, "# Archived fixture\n");
     });
-    const alternate = ticket.slice(0, 128) + "00";
+    const alternate = stripTicketAddresses(ticket);
     const lostSearch = [];
     for (const [name, target] of [
       ["card", b.locator(".card .title-link", { hasText: "c1" })],
@@ -385,10 +382,9 @@ try {
       const page = await ctx.newPage();
       await page.goto(`${base}?b=alpha#${ticket}`, { waitUntil: "load" });
       await hasTitle(page, "c1");
-      const secret = crypto.randomUUID().replaceAll("-", "").repeat(2);
-      const other = secret + ticket.slice(64, 128) + "00";
+      const other = randomizeTicketSecret(ticket);
       const draft = `${base}?b=beta#${other}`;
-      secrets.push({ ticket: other, secret });
+      secrets.push({ ticket: other, secret: ticketSecretPrefix(other) });
       await page.clock.install();
       await page.locator(".add-board").click();
       const dialog = page.getByRole("dialog", { name: "Add a board" });
@@ -518,9 +514,8 @@ try {
 
   await step("13 a card opened while a pasted link waits (Add-board dialog): its URL doesn't copy the link", async () => {
     // A board this device doesn't have, proposed as alpha (taken): the dialog asks for a label.
-    const rand = [...crypto.getRandomValues(new Uint8Array(32))].map((x) => x.toString(16).padStart(2, "0")).join("");
-    const pasted = rand + ticket.slice(64, 128) + "00";
-    secrets.push({ ticket: pasted, secret: rand });
+    const pasted = randomizeTicketSecret(ticket);
+    secrets.push({ ticket: pasted, secret: ticketSecretPrefix(pasted) });
     await a.goto(`${base}?b=alpha`, { waitUntil: "load" });
     await hasTitle(a, "c1");
     await a.evaluate((t) => { location.hash = t; }, pasted);
@@ -539,9 +534,8 @@ try {
   });
 
   await step("13b Back dismisses Add Board and rejects the actual route, not the invite's cached route", async () => {
-    const secret = crypto.randomUUID().replaceAll("-", "").repeat(2);
-    const invite = secret + ticket.slice(64, 128) + "00";
-    secrets.push({ ticket: invite, secret });
+    const invite = randomizeTicketSecret(ticket);
+    secrets.push({ ticket: invite, secret: ticketSecretPrefix(invite) });
     await a.goto(`${base}?b=alpha`, { waitUntil: "load" });
     await hasTitle(a, "c1"); // The malformed card link below names a real card in the live board.
     await a.evaluate(({ id, invite }) => {
@@ -578,7 +572,7 @@ try {
     await noSecret(a);
     // A hosts on a link with no address until its endpoint reaches the relay again. Compare the
     // board (secret + host id), not step 1's relay address.
-    if ((await boardLink(a))?.slice(0, 128) !== ticket.slice(0, 128)) throw new Error("a isn't live on alpha");
+    if (ticketIdentity(await boardLink(a)) !== ticketIdentity(ticket)) throw new Error("a isn't live on alpha");
   });
 
   await step("15 ws mode (the native bridge): the room stays in the hash, and there is no Copy link", async () => {
@@ -675,6 +669,30 @@ try {
       }
       if (caught !== "the browser console contains an invite link (redacted)") {
         throw new Error("the synthetic invite console leak was not caught");
+      }
+      // A v2 `t2.` ticket in a diagnostic or console line is redacted / caught too (including mixed-case base64url).
+      const v2Ticket = randomizeTicketSecret(ticket);
+      let v2Diagnostic;
+      try {
+        await step("synthetic t2 failure", () => { throw new Error(`navigating to ${base}?b=alpha#${v2Ticket}`); });
+      } catch (error) {
+        v2Diagnostic = error.message;
+      }
+      if (!/^FAIL synthetic t2 failure \(card-links\.mjs:[\d ←]+\): navigating to \S+#t2\.<redacted>$/.test(v2Diagnostic ?? "")) {
+        throw new Error("the synthetic t2 failure did not produce a redacted diagnostic");
+      }
+      await Promise.all([
+        ctx.waitForEvent("console", { predicate: (m) => m.text().startsWith("synthetic t2 leak:"), timeout: TIMEOUT }),
+        page.evaluate((v) => console.warn(`synthetic t2 leak: ${v}`), v2Ticket),
+      ]);
+      let v2Caught;
+      try {
+        checkConsole([{ ticket: v2Ticket, secret: ticketSecretPrefix(v2Ticket) }]);
+      } catch (error) {
+        v2Caught = error.message;
+      }
+      if (v2Caught !== "the browser console contains a board ticket (redacted)") {
+        throw new Error("the synthetic t2 console leak was not caught");
       }
     } finally {
       await ctx.close();

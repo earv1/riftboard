@@ -6,7 +6,7 @@
 // open board (tk_8ee4d876; card-links.mjs, invite-link.mjs), so A's links here are built from the address bar's
 // b= and card= and the board's fingerprint (each checked: riftpipe tk_09576585): the older card link form, which must
 // keep working, and the one Copy link gives a reader (invite-link.mjs step 9b).
-import { launchBrowser } from "./boards.mjs";
+import { launchBrowser, waitForHostTicket } from "./boards.mjs";
 import { assertCleanCardLinkUrl, assertNoBoardLinkSecrets, cardLinkSecrets, recordCardLinkConsole, recordCardLinkHistory, redactCardLinkError } from "./card-link-security.mjs";
 
 const PORT = process.env.PORT || "8191";
@@ -98,9 +98,7 @@ try {
     await firstBoard(a, "Alpha");
     await addIn(a, "Todo", "x1");
     // A's link gains its relay address after the board opens (`riftpipe:host-ticket`); B joins on that one.
-    await a.waitForFunction(() => parseInt(globalThis.riftpipe?.boardLink?.()?.slice(128, 130) ?? "0", 16) > 0, null, {
-      timeout: 40000,
-    });
+    await waitForHostTicket(a);
     secrets.push(await cardLinkSecrets(a));
     ticketA = secrets[0].ticket;
     fpA = (await boardFp(a)) ?? "";

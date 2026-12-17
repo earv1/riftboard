@@ -15,7 +15,7 @@
 // reload, not while switching to it (B). With nobody online (F) it keeps waiting, in the auth bar and in Share
 // (riftpipe tk_1c659a4f).
 // Run: node e2e/invite-link.mjs (needs the app on PORT, default 8193).
-import { launchBrowser } from "./boards.mjs";
+import { launchBrowser, waitForHostTicket } from "./boards.mjs";
 import {
   assertCleanCardLinkHistory,
   assertCleanCardLinkUrl,
@@ -137,7 +137,7 @@ try {
       return s.isAuthor && s.epoch >= 1 && s.access === "restricted";
     });
     // The approval sends the board's link, which must carry A's relay address (`riftpipe:host-ticket`).
-    await until(a, () => parseInt(globalThis.riftpipe?.boardLink?.()?.slice(128, 130) ?? "0", 16) > 0, null, 40000);
+    await waitForHostTicket(a);
     secrets.push(await cardLinkSecrets(a));
   });
 

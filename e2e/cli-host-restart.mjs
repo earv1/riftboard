@@ -7,7 +7,7 @@
 // During the gap the browser and the CLI's disk also edit DIFFERENT fields of
 // the seed card's row.toml; both edits must survive (per-field merge).
 import assert from "node:assert/strict";
-import { launchBrowser } from "./boards.mjs";
+import { launchBrowser, ticketBoardId } from "./boards.mjs";
 import { spawn } from "child_process";
 import { readdirSync, existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync, rmSync } from "fs";
 import { join } from "path";
@@ -120,7 +120,7 @@ try {
   // Run 2: same dir ⇒ same identity + board secret.
   const run2 = await startCli("2");
   if (run1.id !== run2.id) throw new Error(`restarted CLI has a different EndpointId (${run1.id} vs ${run2.id})`);
-  if (run1.ticket.slice(0, 64) !== run2.ticket.slice(0, 64)) throw new Error("restarted CLI has a different board secret");
+  if (ticketBoardId(run1.ticket) !== ticketBoardId(run2.ticket)) throw new Error("restarted CLI has a different board secret");
   console.log("CLI run 2: same EndpointId, same board secret");
 
   let landed = false;

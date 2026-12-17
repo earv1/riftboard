@@ -8,7 +8,7 @@
 // On a timeout, sample OPFS and the DOM again: a card already materialized but still
 // not visible has a different failure path from a card that hasn't reached OPFS.
 import assert from "node:assert/strict";
-import { addColumn, launchBrowser, openBoard } from "./boards.mjs";
+import { addColumn, launchBrowser, openBoard, waitForHostTicket } from "./boards.mjs";
 import { pageNow, phaseSummary, tracePerf } from "./addTiming.mjs";
 
 const PORT = process.env.PORT || "8129";
@@ -227,8 +227,7 @@ try {
   await openMeshBoard("A", a);
   // A host can edit before the endpoint reaches a relay. Join with the addressed ticket,
   // not the earlier id-only ticket (which requires endpoint discovery to work).
-  await a.waitForFunction(() => parseInt(globalThis.riftpipe?.boardLink?.()?.slice(128, 130) ?? "0", 16) > 0, null, { timeout: 40000 });
-  const ticket = await a.evaluate(() => globalThis.riftpipe.boardLink());
+  const ticket = await waitForHostTicket(a);
   await a.evaluate(() => globalThis.riftpipe.writeFile("board.md", "# My Board\n\n- Backlog\n- Doing\n- Done\n"));
   await a.waitForSelector('section[data-column="Backlog"] .add-card input', { timeout: BOARD_OPEN_TIMEOUT_MS });
   const pages = [["A", a]];

@@ -7,7 +7,7 @@
 // secret in its address bar. The pasted invite never reaches a history write or the console, A's or B's (riftpipe
 // tk_09576585): the paste opens it from memory, not through the URL.
 // Run: node e2e/name-only-link.mjs (needs the app on PORT, default 8192).
-import { launchBrowser } from "./boards.mjs";
+import { launchBrowser, waitForHostTicket } from "./boards.mjs";
 import { assertCleanCardLinkUrl, cardLinkSecrets, inviteKeyOf, recordCardLinkConsole, recordCardLinkHistory, redactCardLinkError } from "./card-link-security.mjs";
 
 const PORT = process.env.PORT || "8192";
@@ -60,7 +60,7 @@ try {
 
   await step("2 A's Share dialog: Copy invite link (an expiring invite), and the address bar link is only for A's own devices", async () => {
     // The invite must carry A's relay address (`riftpipe:host-ticket`; card-links.mjs step 1).
-    await until(a, () => parseInt(globalThis.riftpipe?.boardLink?.()?.slice(128, 130) ?? "0", 16) > 0, null, 40000);
+    await waitForHostTicket(a);
     await a.locator(".share-btn").click();
     if ((await text(a.locator(".share-dialog .copy-link-btn"))) !== "Copy invite link") throw new Error("the Share dialog's button isn't Copy invite link");
     const hint = await text(a.locator(".share-dialog .share-invite-hint"));

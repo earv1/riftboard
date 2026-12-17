@@ -1,3 +1,4 @@
+import { decodeTicket, ticketSecretPrefix } from "./boards.mjs";
 // Shared leak checks for the card-link smoke specs. Never print a captured URL or clipboard value.
 const HISTORY_KEY = "__cardLinkHistory";
 /** An expiring invite's fragment, `inv1.<board id>.<invite key>.<expiry>` (riftpipe `core::invite`): its key lets
@@ -43,8 +44,8 @@ export async function cardLinkSecrets(page) {
     }
     return { ticket, topics };
   });
-  if (!/^[0-9a-f]{130,}$/.test(ticket ?? "") || topics.length !== 1) throw new Error("could not read the fixture ticket and full topic");
-  return { ticket, topic: topics[0], secret: ticket.slice(0, 64) }; // The first 32 ticket bytes are the board secret.
+  if (!decodeTicket(ticket) || topics.length !== 1) throw new Error("could not read the fixture ticket and full topic");
+  return { ticket, topic: topics[0], secret: ticketSecretPrefix(ticket) };
 }
 
 const decoded = (value) => value.replace(/%([0-9a-f]{2})/gi, (_, byte) => String.fromCharCode(parseInt(byte, 16))).toLowerCase();
@@ -52,9 +53,9 @@ const decoded = (value) => value.replace(/%([0-9a-f]{2})/gi, (_, byte) => String
 export function assertNoBoardLinkSecrets(value, surface, boards) {
   const text = decoded(value);
   for (const { ticket, topic, secret } of boards) {
-    if (ticket && text.includes(ticket)) throw new Error(`${surface} contains a board ticket (redacted)`);
-    if (topic && text.includes(topic)) throw new Error(`${surface} contains a full board topic (redacted)`);
-    if (secret && text.includes(secret)) throw new Error(`${surface} contains a board secret (redacted)`);
+    if (ticket && text.includes(ticket.toLowerCase())) throw new Error(`${surface} contains a board ticket (redacted)`);
+    if (topic && text.includes(topic.toLowerCase())) throw new Error(`${surface} contains a full board topic (redacted)`);
+    if (secret && text.includes(secret.toLowerCase())) throw new Error(`${surface} contains a board secret (redacted)`);
   }
 }
 
@@ -92,5 +93,6 @@ export function redactCardLinkError(error) {
   const message = error instanceof Error ? error.message : String(error);
   return message
     .replace(/inv1(?:\.|%2e)[0-9a-f]+(?:\.|%2e)[0-9a-f]{32}(?:(?:\.|%2e)\d+)?/gi, "inv1.<redacted>")
+    .replace(/t2(?:\.|%2e)(?:[A-Za-z0-9_-]|%(?:2d|5f|3[0-9]|[46][1-9a-f]|[57][0-9a])){40,}/gi, "t2.<redacted>")
     .replace(/(?:[0-9a-f]|%(?:3[0-9]|[46][1-6])){64,}/gi, "<redacted>");
 }
