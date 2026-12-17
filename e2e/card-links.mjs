@@ -612,7 +612,7 @@ try {
   await step("16 synthetic clipboard failures and console leaks produce redacted diagnostics", async () => {
     const secret = "12".repeat(32);
     const topic = "ab".repeat(32);
-    const ticket = secret + "34".repeat(33);
+    const v1Ticket = secret + "34".repeat(33);
     const ctx = await browser.newContext();
     try {
       const checkConsole = recordCardLinkConsole(ctx);
@@ -620,7 +620,7 @@ try {
       for (const [kind, value, label] of [
         ["secret", secret, "board secret"],
         ["topic", topic, "full board topic"],
-        ["ticket", ticket, "board ticket"],
+        ["ticket", v1Ticket, "board ticket"],
       ]) {
         let diagnostic;
         try {
@@ -646,30 +646,6 @@ try {
           throw new Error("the synthetic console leak did not produce a redacted diagnostic");
         }
       }
-      // An invite link (`#inv1.…`) in the console is caught too, and a diagnostic that holds one is redacted.
-      const inviteLink = `${base}?b=alpha#inv1.${"5a".repeat(16)}.${"78".repeat(16)}.1700000000000`;
-      let diagnostic;
-      try {
-        await step("synthetic invite failure", () => { throw new Error(`navigating to ${inviteLink}`); });
-      } catch (error) {
-        diagnostic = error.message;
-      }
-      if (!/^FAIL synthetic invite failure \(card-links\.mjs:[\d ←]+\): navigating to \S+#inv1\.<redacted>$/.test(diagnostic ?? "")) {
-        throw new Error("the synthetic invite failure did not produce a redacted diagnostic");
-      }
-      await Promise.all([
-        ctx.waitForEvent("console", { predicate: (m) => m.text().startsWith("synthetic invite leak:"), timeout: TIMEOUT }),
-        page.evaluate((v) => console.warn(`synthetic invite leak: ${v}`), inviteLink),
-      ]);
-      let caught;
-      try {
-        checkConsole([]);
-      } catch (error) {
-        caught = error.message;
-      }
-      if (caught !== "the browser console contains an invite link (redacted)") {
-        throw new Error("the synthetic invite console leak was not caught");
-      }
       // A v2 `t2.` ticket in a diagnostic or console line is redacted / caught too (including mixed-case base64url).
       const v2Ticket = randomizeTicketSecret(ticket);
       let v2Diagnostic;
@@ -693,6 +669,30 @@ try {
       }
       if (v2Caught !== "the browser console contains a board ticket (redacted)") {
         throw new Error("the synthetic t2 console leak was not caught");
+      }
+      // An invite link (`#inv1.…`) in the console is caught too, and a diagnostic that holds one is redacted.
+      const inviteLink = `${base}?b=alpha#inv1.${"5a".repeat(16)}.${"78".repeat(16)}.1700000000000`;
+      let diagnostic;
+      try {
+        await step("synthetic invite failure", () => { throw new Error(`navigating to ${inviteLink}`); });
+      } catch (error) {
+        diagnostic = error.message;
+      }
+      if (!/^FAIL synthetic invite failure \(card-links\.mjs:[\d ←]+\): navigating to \S+#inv1\.<redacted>$/.test(diagnostic ?? "")) {
+        throw new Error("the synthetic invite failure did not produce a redacted diagnostic");
+      }
+      await Promise.all([
+        ctx.waitForEvent("console", { predicate: (m) => m.text().startsWith("synthetic invite leak:"), timeout: TIMEOUT }),
+        page.evaluate((v) => console.warn(`synthetic invite leak: ${v}`), inviteLink),
+      ]);
+      let caught;
+      try {
+        checkConsole([]);
+      } catch (error) {
+        caught = error.message;
+      }
+      if (caught !== "the browser console contains an invite link (redacted)") {
+        throw new Error("the synthetic invite console leak was not caught");
       }
     } finally {
       await ctx.close();
