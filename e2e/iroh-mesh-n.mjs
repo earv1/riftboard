@@ -143,6 +143,40 @@ async function diagnose(name, pg, missing, { ownAdd = false } = {}) {
   }
 }
 
+// A joiner's timeline (tk_326a6b88 DIAG): file merges, mesh status and catch-up events, and each change of
+// the rendered column titles, in page ms.
+async function traceColumns(pg) {
+  await pg.addInitScript(() => {
+    const log = (globalThis.__columnTimeline = []);
+    const t = () => Math.round(performance.now());
+    for (const ev of ["riftpipe:file-changed", "riftpipe:mesh-status", "riftpipe:mesh-caught-up"]) {
+      addEventListener(ev, (e) => {
+        if (ev === "riftpipe:file-changed" && /^(events|canvas)\//.test(e.detail)) return;
+        log.push([t(), ev.slice(9), e.detail]);
+      });
+    }
+    let last = "";
+    new MutationObserver(() => {
+      const cols = [...document.querySelectorAll(".column-title")].map((h) => h.textContent.trim());
+      const unknown = [...document.querySelectorAll(".unknown-column .card")].map((c) =>
+        `${c.querySelector(".title")?.textContent.trim()}: ${c.querySelector(".row-problem-reason")?.textContent.trim()}`
+      );
+      const now = JSON.stringify([cols, unknown, document.querySelectorAll(".add-card input").length]);
+      if (now !== last) { last = now; log.push([t(), "columns", now]); }
+    }).observe(document, { childList: true, subtree: true, characterData: true });
+  });
+}
+
+async function columnDiag(name, pg) {
+  const at = await pageNow(pg).catch(() => null);
+  const timeline = await pg.evaluate(() => globalThis.__columnTimeline).catch(() => null);
+  console.log(`DIAG ${name} first column at ${Math.round(at)} ms: timeline ${JSON.stringify(timeline)}`);
+  console.log(`DIAG ${name} first column OPFS: ${JSON.stringify(await opfsCards(pg))} · mesh ${JSON.stringify(await pg.evaluate(() => globalThis.riftpipe.meshStatus()).catch(() => null))}`);
+  await pg.waitForTimeout(8000);
+  const cols = await pg.evaluate(() => [...document.querySelectorAll(".column-title")].map((h) => h.textContent.trim())).catch(() => null);
+  console.log(`DIAG ${name} first column 8 s later: ${JSON.stringify(cols)} · OPFS ${JSON.stringify(await opfsCards(pg))}`);
+}
+
 async function expectAll(pages, titles) {
   let failed = 0;
   for (const [name, pg] of pages) {
@@ -193,6 +227,7 @@ try {
     const name = names[i];
     const pg = await (await newContext()).newPage();
     pg.on("pageerror", (e) => console.log(`${name} pageerror:`, e.message));
+    await traceColumns(pg);
     if (i === 1) {
       // Keep the real board.md in flight on B until we can inspect the UI. Deleting it on A
       // would instead simulate a legacy board, where catch-up can legitimately allow Todo.
@@ -216,7 +251,9 @@ try {
       await pg.evaluate(() => { globalThis.releaseBoardMd(); });
     }
     await openMeshBoard(name, pg);
-    assert.equal(await pg.locator(".column-title").first().textContent(), "Backlog", `${name} adds to the synced first column`);
+    const firstColumn = await pg.locator(".column-title").first().textContent();
+    if (firstColumn !== "Backlog") await columnDiag(name, pg);
+    assert.equal(firstColumn, "Backlog", `${name} adds to the synced first column`);
     pages.push([name, pg]);
     const t = `${name}-` + rnd();
     round1.push(t);
