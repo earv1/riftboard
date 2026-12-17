@@ -218,6 +218,7 @@ const newContext = async () => {
   return c;
 };
 let code = 1;
+const joiners = [];
 try {
   // A hosts.
   const a = await (await newContext()).newPage();
@@ -241,6 +242,7 @@ try {
     const pg = await (await newContext()).newPage();
     pg.on("pageerror", (e) => console.log(`${name} pageerror:`, e.message));
     await traceColumns(pg);
+    joiners.push([name, pg]);
     if (i === 1) {
       // Keep the real board.md in flight on B until we can inspect the UI. Deleting it on A
       // would instead simulate a legacy board, where catch-up can legitimately allow Todo.
@@ -378,6 +380,24 @@ try {
 } catch (e) {
   console.log("FAIL:", e.message);
 } finally {
+  if (process.env.TRACE_MESH_COLUMNS === "1") {
+    for (const [name, pg] of joiners) {
+      const summary = await pg.evaluate(() => {
+        const timeline = globalThis.__columnTimeline;
+        if (!Array.isArray(timeline)) return null;
+        const missing = timeline.filter(([, ev, detail]) =>
+          ev === "columns" && typeof detail === "string" && detail.includes("row.toml missing")
+        );
+        return { count: missing.length, events: timeline.length, missing };
+      }).catch(() => null);
+      if (!summary) {
+        console.log(`DIAG ${name} columnTimeline: unavailable`);
+      } else {
+        const detail = summary.count ? ` · ${JSON.stringify(summary.missing)}` : "";
+        console.log(`DIAG ${name} columnTimeline: row.toml missing=${summary.count} (events=${summary.events})${detail}`);
+      }
+    }
+  }
   console.log(`own-add render ms (every addCard that showed): ${JSON.stringify(ownAddMs)}`);
   await browser.close();
 }
