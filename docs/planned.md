@@ -79,6 +79,11 @@ A working vertical slice over a board *directory* (no SQLite, no new sync engine
   owner without one, and **🔑 Link with my passkey** on a claimed board whose
   passkey is usable here — the owner's other devices join as admins with no
   approve click (`e2e/passkey-link.mjs`).
+  Creator-bound boards (`t2.` tickets; protocol v8) bind unclaimed claim
+  rights to the board's creator device (`canClaim`), hiding Claim for other
+  browsers until the creator delegates via `riftpipe delegate-claim` (live
+  gossip or offline `d1.` token paste under **Claim from creator…** in the
+  auth bar / Share dialog).
 - **Share dialog + general access:** the topbar's **Share** button opens an
   expiring invite link (Copy invite link; 24 h, each use approved by the owner,
   the board's live invites listed with Revoke; `e2e/invite-link.mjs`) and a **General access** dropdown — Restricted /

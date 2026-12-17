@@ -205,6 +205,72 @@ a {
   font-size: 0.78rem;
   color: var(--muted);
 }
+.auth-bar .delegated-hint,
+.share-dialog .delegated-hint { color: var(--success); font-weight: 500; }
+.auth-bar .awaiting-delegation,
+.share-dialog .awaiting-delegation { color: var(--muted); }
+.auth-bar .claim-delegation[open] { flex-basis: 100%; }
+.claim-delegation-toggle {
+  cursor: pointer;
+  color: var(--link);
+  font-size: 0.85rem;
+  user-select: none;
+}
+.claim-delegation-panel {
+  margin-top: 0.4rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  font-size: 0.85rem;
+}
+.claim-delegation-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+.claim-delegation-label { color: var(--muted); }
+.claim-delegation-device,
+.claim-delegation-cmd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78rem;
+  padding: 0.1rem 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  word-break: break-all;
+}
+.copy-device-id-btn,
+.copy-delegate-cmd-btn,
+.delegation-apply-btn {
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--card);
+  cursor: pointer;
+  font-size: 0.82rem;
+}
+.delegation-apply-btn:disabled { opacity: 0.55; cursor: default; }
+.claim-delegation-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+.delegation-token-input {
+  flex: 1;
+  min-width: 14rem;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 0.82rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.delegation-error { color: var(--danger); margin: 0; }
 
 .columns {
   display: flex;
