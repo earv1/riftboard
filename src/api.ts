@@ -45,6 +45,7 @@ import {
   cancelInviteRequest,
   parseInviteLink,
   boardIdOf,
+  acceptClaimDelegation,
 } from "../wasm/pkg/kanban_wasm.js";
 import type { BoardInvite, InviteAskState, InviteRequest, InviteTarget } from "./invite.ts";
 import { isDeleted, list, listQuarantine, read, ready, remove, restoreQuarantine, walAppend, walEntries, watch, write } from "./fs.ts";
@@ -107,7 +108,8 @@ import { sanitizeMarkdownHtml } from "./sanitize.ts";
 //   riftpipe.revokeDevice(id)    → admin-only: remove a device (rotates the read key)
 //   riftpipe.setBoardAccess(mode)  → admin-only: "restricted" | "viewer" | "editor"
 //   riftpipe.boardMembers()      → authorized devices [{device,role,founder,me}]
-//   riftpipe.authState()         → { locked, device, authorized, isAuthor, author, requested, myRequest, canRead, canWrite, access, epoch, isAdmin, passkeys, passkeyHere }
+//   riftpipe.authState()         → { locked, device, authorized, isAuthor, author, requested, myRequest, canRead, canWrite, access, epoch, isAdmin, passkeys, passkeyHere, canClaim, creator, delegated }
+//   riftpipe.acceptClaimDelegation(token) → accept a creator-signed claim delegation token (`d1.…`)
 //   riftpipe.passkeySupported()  → can this page use passkey device-linking (secure domain origin)?
 //   riftpipe.claimWithPasskey()  → claim the board (if unclaimed) and register a passkey — no approve click for other devices
 //   riftpipe.linkWithPasskey()   → join a claimed board by asserting its registered passkey — no approve click
@@ -139,6 +141,9 @@ export type AuthState = {
   isAdmin: boolean;
   passkeys: number;
   passkeyHere: boolean;
+  canClaim: boolean;
+  creator: string;
+  delegated: boolean;
 };
 export type PendingRequest = { device: string; name: string; safety: string };
 export type Member = { device: string; role: "admin" | "member"; founder: boolean; me: boolean };
@@ -155,6 +160,7 @@ export const auth = {
   passkeySupported: (): boolean => passkeySupported(),
   claimWithPasskey: (): Promise<boolean> => claimWithPasskey(),
   linkWithPasskey: (): Promise<boolean> => linkWithPasskey(),
+  acceptClaimDelegation: (token: string): Promise<boolean> => Promise.resolve(acceptClaimDelegation(token)),
 };
 export type InviteLabel = { target: string | null; title: string; byName: string };
 /** Expiring invite links (riftpipe `web/src/invite.rs`; `invite.ts` has the shapes). Owner side: the open
@@ -209,6 +215,7 @@ export function onInviteChange(cb: () => void): void {
   passkeySupported: () => passkeySupported(),
   claimWithPasskey: () => claimWithPasskey(),
   linkWithPasskey: () => linkWithPasskey(),
+  acceptClaimDelegation: (token: string) => Promise.resolve(acceptClaimDelegation(token)),
   meshStatus: () => meshStatus(),
   meshCaughtUpTopic,
   // Whether this browser has a board secret (hosts a board of its own).
