@@ -6,7 +6,7 @@
 // BASE=<url> points at an already-served build instead (e.g. a staging deploy) for a measurement against the
 // real public relays, the way shot-unknown-column.mjs does. LATE_OWNER_MS raises the step-3 timeout for such a
 // run, so a slower-than-usual resolve is measured rather than failing the step before it can be timed.
-import { launchBrowser } from "./boards.mjs";
+import { launchBrowser, waitForHostTicket } from "./boards.mjs";
 
 const PORT = process.env.PORT || "8194";
 const base = process.env.BASE || `http://127.0.0.1:${PORT}/`;
@@ -51,7 +51,7 @@ try {
       return s.isAuthor && s.epoch >= 1 && s.access === "restricted";
     });
     // The approval sends the board's link, which must carry A's relay address (`riftpipe:host-ticket`).
-    await until(a, () => parseInt(globalThis.riftpipe?.boardLink?.()?.slice(128, 130) ?? "0", 16) > 0, null, 40000);
+    await waitForHostTicket(a);
     await a.locator(".share-btn").click();
     await until(a, () => document.querySelector(".share-link-input")?.value.includes("#inv1."));
     invite = await a.locator(".share-link-input").inputValue();

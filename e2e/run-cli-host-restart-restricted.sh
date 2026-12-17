@@ -98,7 +98,13 @@ PIDS+=($!)
 for _ in $(seq 1 30); do [ -f "$FOUNDER.ticket" ] && break; sleep 0.5; done
 TICKET2="$(cat "$FOUNDER.ticket" 2>/dev/null || true)"
 if [ -z "$TICKET2" ]; then echo "FAIL: restarted founder never printed a ticket"; fail=1; fi
-if [ "${TICKET2:0:64}" = "${TICKET1:0:64}" ]; then
+ticket_secret_prefix() {
+  case "$1" in
+    t2.*) printf '%s' "${1:0:89}" ;;
+    *)    printf '%s' "${1:0:64}" ;;
+  esac
+}
+if [ "$(ticket_secret_prefix "$TICKET2")" = "$(ticket_secret_prefix "$TICKET1")" ]; then
   echo "OK: restarted founder resumed the same board (matching ticket secret)"
 else
   echo "FAIL: restarted founder's ticket secret changed"; fail=1

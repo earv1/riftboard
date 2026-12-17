@@ -1,10 +1,11 @@
 // Join-only e2e (tk_f088ac4d): a site whose config.json says {"newBoards": false} shows "Open a board link" instead
 // of the first-board form and has no New board button, yet an invite link still joins, and the joined board and
-// its card links reopen. The joined board is open, so once B has caught up with A it offers Claim (it said Syncing…
-// until then: riftpipe tk_1c659a4f). Without a config.json (this preview serves none) the app is unchanged: browser A
-// sees the first-board form and New board, and starts the board that browser B joins. B's config.json is served by a
+// its card links reopen. The joined board is an open creator-bound (`t2.`) board, so once B has caught up with A it
+// settles from Syncing… to "Unclaimed · created on another device" without offering Claim (riftpipe tk_1c659a4f,
+// tk_4ccb7365). Without a config.json (this preview serves none) the app is unchanged: browser A sees the first-board
+// form and New board, and starts the board that browser B joins. B's config.json is served by a
 // route.
-import { launchBrowser, openBoard } from "./boards.mjs";
+import { launchBrowser, openBoard, waitForHostTicket } from "./boards.mjs";
 
 const PORT = process.env.PORT || "8192";
 const base = `http://127.0.0.1:${PORT}/`;
@@ -62,9 +63,7 @@ try {
     await hasTitle(a, "hello");
     await a.waitForSelector(".topbar .new-board", { timeout: TIMEOUT });
     // The invite B joins must carry the host's relay address (`riftpipe:host-ticket`; card-links.mjs step 1).
-    await a.waitForFunction(() => parseInt(globalThis.riftpipe?.boardLink?.()?.slice(128, 130) ?? "0", 16) > 0, null, {
-      timeout: 40000,
-    });
+    await waitForHostTicket(a);
     invite = await a.evaluate(() => globalThis.riftpipe.ticketLink());
     if (!invite.includes("#")) throw new Error("expected an invite with a link in the hash");
   });
@@ -85,10 +84,13 @@ try {
     await b.waitForSelector(".add-card input", { timeout: TIMEOUT });
     await hasTitle(b, "hello");
     await noNewBoard(b);
-    // A joined board says Syncing… until its auth log is known; this one is open, so Claim follows once B has
-    // caught up with A (riftpipe tk_1c659a4f).
-    await b.locator(".auth-bar .lock-btn").waitFor({ timeout: TIMEOUT });
-    if (!(await b.evaluate(() => globalThis.syncingShown))) throw new Error("the joined board never said Syncing… before it offered Claim");
+    // A joined board says Syncing… until its auth log is known; this creator-bound board is open, so once B catches up
+    // with A it shows "Unclaimed · created on another device" and does not offer Claim to a non-creator.
+    await b.locator(".auth-bar .awaiting-delegation").waitFor({ timeout: TIMEOUT });
+    if (await b.locator(".auth-bar .lock-btn, .auth-bar .passkey-claim-btn").count()) {
+      throw new Error("non-creator joiner B was offered Claim on A's creator-bound board");
+    }
+    if (!(await b.evaluate(() => globalThis.syncingShown))) throw new Error("the joined board never said Syncing… before settling");
     await b.locator(".card .title-link", { hasText: "hello" }).click();
     await b.waitForURL(/[?&]card=tk_[0-9a-f]+(&|$)/, { timeout: TIMEOUT });
     cardUrl = b.url();

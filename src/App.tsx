@@ -347,6 +347,7 @@ export function App() {
     {
       locked: false, device: "", authorized: false, isAuthor: false, author: "", requested: false, myRequest: null, canRead: true,
       access: "editor", canWrite: true, epoch: 0, isAdmin: false, passkeys: 0, passkeyHere: false,
+      canClaim: false, creator: "", delegated: false,
     },
   );
   // The author's inbox: who has asked to edit (device id + safety code), one entry per device.
@@ -422,6 +423,85 @@ export function App() {
       <button class="ask-btn" onClick={askForAccess}>Ask to edit</button>
     </Show>
   );
+  const ClaimDelegationControls = (props: { device: string; onAccepted: () => void }) => {
+    const [token, setToken] = createSignal("");
+    const [tokenError, setTokenError] = createSignal("");
+    const [copiedWhich, setCopiedWhich] = createSignal<"" | "id" | "cmd">("");
+    const [copyError, setCopyError] = createSignal("");
+    let copyTimer: ReturnType<typeof setTimeout> | undefined;
+    onCleanup(() => clearTimeout(copyTimer));
+    const copyText = async (text: string, which: "id" | "cmd", fallbackMsg: string) => {
+      setCopyError("");
+      try {
+        if (!navigator.clipboard?.writeText) throw new Error("no Clipboard API");
+        await navigator.clipboard.writeText(text);
+        setCopiedWhich(which);
+        clearTimeout(copyTimer);
+        copyTimer = setTimeout(() => setCopiedWhich(""), 2000);
+      } catch {
+        setCopyError(fallbackMsg);
+      }
+    };
+    const delegateCmd = () => `riftpipe delegate-claim <board> ${props.device}`;
+    const applyToken = async (e: Event) => {
+      e.preventDefault();
+      const raw = token().trim();
+      if (!raw) return;
+      setTokenError("");
+      try {
+        if (await auth.acceptClaimDelegation(raw)) {
+          setToken("");
+          props.onAccepted();
+        } else {
+          setTokenError("Invalid delegation token for this board and device");
+        }
+      } catch {
+        setTokenError("Invalid delegation token for this board and device");
+      }
+    };
+    return (
+      <details class="claim-delegation">
+        <summary class="claim-delegation-toggle">Claim from creator…</summary>
+        <div class="claim-delegation-panel">
+          <div class="claim-delegation-row">
+            <span class="claim-delegation-label">This device:</span>
+            <code class="claim-delegation-device">{props.device}</code>
+            <button
+              type="button"
+              class="copy-device-id-btn"
+              onClick={() => void copyText(props.device, "id", "Copy the device ID above: the clipboard isn't available here.")}
+            >
+              {copiedWhich() === "id" ? "Copied ✓" : "Copy device ID"}
+            </button>
+          </div>
+          <div class="claim-delegation-row claim-delegation-cmd-row">
+            <span class="claim-delegation-label">Run on creator:</span>
+            <code class="claim-delegation-cmd">{delegateCmd()}</code>
+            <button
+              type="button"
+              class="copy-delegate-cmd-btn"
+              onClick={() => void copyText(delegateCmd(), "cmd", "Copy the CLI command above: the clipboard isn't available here.")}
+            >
+              {copiedWhich() === "cmd" ? "Copied ✓" : "Copy command"}
+            </button>
+          </div>
+          <form class="claim-delegation-form" onSubmit={(e) => void applyToken(e)}>
+            <input
+              type="text"
+              class="delegation-token-input"
+              placeholder="Paste delegation token (d1.…)"
+              aria-label="Delegation token"
+              value={token()}
+              onInput={(e) => { setToken(e.currentTarget.value); setTokenError(""); }}
+            />
+            <button type="submit" class="delegation-apply-btn" disabled={!token().trim()}>Apply</button>
+          </form>
+          <Show when={copyError()}><p class="auth-hint delegation-error" role="alert">{copyError()}</p></Show>
+          <Show when={tokenError()}><p class="auth-hint delegation-error" role="alert">{tokenError()}</p></Show>
+        </div>
+      </details>
+    );
+  };
   const approve = (device: string) => authAction(() => auth.grantDevice(device));
   const revoke = async (device: string) => {
     if (removing().has(device)) return;
@@ -929,8 +1009,20 @@ export function App() {
    *  own read of it (a session's state names this device), the board is unclaimed, and it doesn't wait for its
    *  auth log. Before that the state is the default or the previous board's, and a click would claim nothing,
    *  or the board being left. */
-  const offerClaim = () => liveReady() && authState().device !== "" && !authState().locked && !authWait();
-  const authSyncing = () => !authState().locked && authWait();
+  const offerClaim = () =>
+    liveReady() &&
+    authState().device !== "" &&
+    !authState().locked &&
+    authState().canClaim &&
+    (!authWait() || authState().creator !== "");
+  const awaitingDelegation = () =>
+    liveReady() &&
+    authState().device !== "" &&
+    !authState().locked &&
+    !authState().canClaim &&
+    authState().creator !== "" &&
+    !authWait();
+  const authSyncing = () => !authState().locked && authWait() && !offerClaim();
   /** What a waiting board waits for: with no peer, the board's host or another member that has its full auth log
    *  (riftpipe v0.1.7) to come online.
    *  There's no timeout: guessing "unclaimed" is the fork a Claim would make on a claimed board. */
@@ -2077,8 +2169,15 @@ export function App() {
               <p class="auth-hint share-syncing" role="status">Syncing… {authSyncingHint()}.</p>
             </Show>
             <Show when={offerClaim()}>
+              <Show when={authState().delegated}>
+                <p class="auth-hint delegated-hint">Delegated to this device — claim to become the owner</p>
+              </Show>
               <p class="auth-hint">Anyone with the link can edit. Claim the board to choose who can view or edit.</p>
               <button class="share-claim-btn" onClick={lock}>🔓 Claim board</button>
+            </Show>
+            <Show when={awaitingDelegation()}>
+              <p class="auth-hint awaiting-delegation">Unclaimed · created on another device</p>
+              <ClaimDelegationControls device={authState().device} onAccepted={refreshAuth} />
             </Show>
             <Show when={authState().locked && !authState().isAdmin}>
               <p class="auth-hint">Only the board's owner can change access.</p>
@@ -2213,7 +2312,14 @@ export function App() {
             <Show when={canPasskey()}>
               <button class="passkey-claim-btn" title="Claim this board and register a passkey (Face ID / Touch ID / security key) — your other devices can then join with it, no approval needed" onClick={claimPasskey}>🔑 Claim with passkey</button>
             </Show>
+            <Show when={authState().delegated}>
+              <span class="auth-hint delegated-hint">Delegated to this device — claim to become the owner</span>
+            </Show>
             <span class="auth-hint">anyone with the link can edit until you claim it</span>
+          </Show>
+          <Show when={awaitingDelegation()}>
+            <span class="auth-hint awaiting-delegation">Unclaimed · created on another device</span>
+            <ClaimDelegationControls device={authState().device} onAccepted={refreshAuth} />
           </Show>
           <Show when={authState().locked && authState().isAdmin && authState().canRead}>
             <span class="auth-status owner">{authState().isAuthor ? "🔒 You own this board" : "🔒 Your device · board admin"}</span>

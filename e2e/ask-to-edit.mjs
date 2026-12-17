@@ -8,7 +8,7 @@
 //     the reloaded A again: B keeps re-announcing a pending ask (riftpipe ≥ 0.1.1).
 // A's inbox shows B with B's safety code; A approves; B reads A's card and its own edit reaches A.
 // Run: node e2e/ask-to-edit.mjs (needs the app on PORT, default 8192).
-import { launchBrowser, openBoard } from "./boards.mjs";
+import { launchBrowser, openBoard, waitForHostTicket } from "./boards.mjs";
 
 const PORT = process.env.PORT || "8192";
 const base = `http://127.0.0.1:${PORT}/`;
@@ -60,7 +60,7 @@ async function askToEdit({ mode, joinerReload }) {
         await a.locator(".share-close").click();
       }
       // The invite must carry A's relay address (`riftpipe:host-ticket`; card-links.mjs step 1).
-      await until(a, () => parseInt(globalThis.riftpipe?.boardLink?.()?.slice(128, 130) ?? "0", 16) > 0, null, 40000);
+      await waitForHostTicket(a);
       invite = await a.evaluate(() => globalThis.riftpipe.ticketLink());
     });
 

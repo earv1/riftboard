@@ -9,7 +9,7 @@
 // periodic tier's run-board-isolation.sh n0's. A's link is handed out before A reaches a relay; the spec
 // also checks that it then gains the relay address (`riftpipe:host-ticket`).
 // On a failure, SHOTS=<dir> saves a screenshot of each page; the pages' state and console are printed.
-import { launchBrowser, openBoard } from "./boards.mjs";
+import { launchBrowser, openBoard, waitForHostTicket } from "./boards.mjs";
 
 const PORT = process.env.PORT || "8128";
 const base = `http://127.0.0.1:${PORT}/`;
@@ -44,11 +44,7 @@ try {
   await openBoard(a, { timeout: 20000 });
   await a.waitForFunction(() => !!globalThis.riftpipe?.boardLink?.(), { timeout: 40000 });
   const firstA = await a.evaluate(() => globalThis.riftpipe.boardLink());
-  // A link is hex(postcard((secret, EndpointAddr))): byte 64 counts the host's addresses.
-  await a.waitForFunction(() => parseInt(globalThis.riftpipe.boardLink().slice(128, 130), 16) > 0, null, {
-    timeout: 40000,
-  });
-  const ticketA = await a.evaluate(() => globalThis.riftpipe.boardLink());
+  const ticketA = await waitForHostTicket(a);
   console.log(t(), `A's link has its relay address (${firstA === ticketA ? "from the start" : "updated after the board opened"})`);
   const titleA = "cardA-" + rnd();
   await addCard(a, titleA);
@@ -62,10 +58,7 @@ try {
   // ticketB is B's link once it has its relay address, as for A. The first link has none, and back on its
   // own board B answers with its current address, so an address-less ticketB only matched for the moment
   // the switch shows the stored link, before irohConnect returns (tk_8a2e8611).
-  await b.waitForFunction(() => parseInt(globalThis.riftpipe?.boardLink?.()?.slice(128, 130) ?? "0", 16) > 0, null, {
-    timeout: 40000,
-  });
-  const ticketB = await b.evaluate(() => globalThis.riftpipe.boardLink());
+  const ticketB = await waitForHostTicket(b);
   const titleB = "cardB-" + rnd();
   await addCard(b, titleB);
   await b.locator(".lock-btn").click();

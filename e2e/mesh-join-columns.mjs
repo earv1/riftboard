@@ -1,7 +1,7 @@
 // The host has real columns but is offline until two fresh joiners have synced
 // with each other. Their agreement must not make the fallback columns editable.
 import assert from "node:assert/strict";
-import { launchBrowser, openBoard } from "./boards.mjs";
+import { launchBrowser, openBoard, waitForHostTicket } from "./boards.mjs";
 
 const url = new URL(`http://127.0.0.1:${process.env.PORT || 8131}/`);
 url.searchParams.set("discovery", "both");
@@ -15,8 +15,7 @@ try {
   await host.goto(url.href);
   await openBoard(host);
   await host.evaluate((md) => globalThis.riftpipe.writeFile("board.md", md), boardMd);
-  await host.waitForFunction(() => parseInt(globalThis.riftpipe.boardLink()?.slice(128, 130) ?? "0", 16) > 0);
-  const ticket = await host.evaluate(() => globalThis.riftpipe.boardLink());
+  const ticket = await waitForHostTicket(host);
   await host.close(); // retain this owner's identity and OPFS, but no peer can fetch its board.md yet
 
   const joinUrl = `${url.href}#${ticket}`;
