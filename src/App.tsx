@@ -1020,7 +1020,8 @@ export function App() {
     authState().device !== "" &&
     !authState().locked &&
     !authState().canClaim &&
-    authState().creator !== "";
+    authState().creator !== "" &&
+    !authWait();
   const authSyncing = () => !authState().locked && authWait() && !offerClaim();
   /** What a waiting board waits for: with no peer, the board's host or another member that has its full auth log
    *  (riftpipe v0.1.7) to come online.
