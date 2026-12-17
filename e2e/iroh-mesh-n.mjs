@@ -8,7 +8,7 @@
 // On a timeout, sample OPFS and the DOM again: a card already materialized but still
 // not visible has a different failure path from a card that hasn't reached OPFS.
 import assert from "node:assert/strict";
-import { launchBrowser, openBoard } from "./boards.mjs";
+import { addColumn, launchBrowser, openBoard } from "./boards.mjs";
 import { pageNow, phaseSummary, tracePerf } from "./addTiming.mjs";
 
 const PORT = process.env.PORT || "8129";
@@ -143,6 +143,53 @@ async function diagnose(name, pg, missing, { ownAdd = false } = {}) {
   }
 }
 
+// TRACE_MESH_COLUMNS=1: each joiner records a timeline for columnDiag (riftpipe tk_326a6b88): file merges,
+// mesh status and catch-up events, and each change of the rendered columns, the Unknown column's cards and the
+// add inputs, in page ms. Off by default: the observer runs on every DOM change, which costs CPU under load.
+async function traceColumns(pg) {
+  if (process.env.TRACE_MESH_COLUMNS !== "1") return;
+  await pg.addInitScript(() => {
+    const log = (globalThis.__columnTimeline = []);
+    const t = () => Math.round(performance.now());
+    for (const ev of ["riftpipe:file-changed", "riftpipe:mesh-status", "riftpipe:mesh-caught-up"]) {
+      addEventListener(ev, (e) => {
+        if (ev === "riftpipe:file-changed" && /^(events|canvas)\//.test(e.detail)) return;
+        log.push([t(), ev.slice(9), e.detail]);
+      });
+    }
+    let last = "";
+    new MutationObserver(() => {
+      const cols = [...document.querySelectorAll(".column-title")].map((h) => h.textContent.trim());
+      const unknown = [...document.querySelectorAll(".unknown-column .card")].map((c) =>
+        `${c.querySelector(".title")?.textContent.trim()}: ${c.querySelector(".row-problem-reason")?.textContent.trim()}`
+      );
+      const now = JSON.stringify([cols, unknown, document.querySelectorAll(".add-card input").length]);
+      if (now !== last) { last = now; log.push([t(), "columns", now]); }
+    }).observe(document, { childList: true, subtree: true, characterData: true });
+  });
+}
+
+// The rendered columns, the Unknown column's cards with their reasons, and the add inputs' columns.
+const shownColumns = (pg) => pg.evaluate(() => ({
+  titles: [...document.querySelectorAll(".column-title")].map((h) => h.textContent.trim()),
+  unknown: [...document.querySelectorAll(".unknown-column .card")].map((c) =>
+    `${c.querySelector(".title")?.textContent.trim()}: ${c.querySelector(".row-problem-reason")?.textContent.trim()}`
+  ),
+  addInputs: [...document.querySelectorAll(".add-card input")].map((i) => i.closest("section.column")?.dataset.column ?? null),
+})).catch(() => null);
+
+// Where a joiner's add would land wasn't the synced first column: what the page shows, each card's row in OPFS
+// and the mesh, then the same 8 s later (a row still in flight has landed by then).
+async function columnDiag(name, pg) {
+  const at = Math.round(await pageNow(pg).catch(() => NaN));
+  const timeline = await pg.evaluate(() => globalThis.__columnTimeline ?? null).catch(() => null);
+  if (timeline) console.log(`DIAG ${name} add column at ${at} ms: timeline ${JSON.stringify(timeline)}`);
+  const mesh = await pg.evaluate(() => globalThis.riftpipe.meshStatus()).catch(() => null);
+  console.log(`DIAG ${name} add column at ${at} ms: ${JSON.stringify(await shownColumns(pg))} · OPFS ${JSON.stringify(await opfsCards(pg))} · mesh ${JSON.stringify(mesh)}`);
+  await pg.waitForTimeout(8000);
+  console.log(`DIAG ${name} add column 8 s later: ${JSON.stringify(await shownColumns(pg))} · OPFS ${JSON.stringify(await opfsCards(pg))}`);
+}
+
 async function expectAll(pages, titles) {
   let failed = 0;
   for (const [name, pg] of pages) {
@@ -193,6 +240,7 @@ try {
     const name = names[i];
     const pg = await (await newContext()).newPage();
     pg.on("pageerror", (e) => console.log(`${name} pageerror:`, e.message));
+    await traceColumns(pg);
     if (i === 1) {
       // Keep the real board.md in flight on B until we can inspect the UI. Deleting it on A
       // would instead simulate a legacy board, where catch-up can legitimately allow Todo.
@@ -216,7 +264,12 @@ try {
       await pg.evaluate(() => { globalThis.releaseBoardMd(); });
     }
     await openMeshBoard(name, pg);
-    assert.equal(await pg.locator(".column-title").first().textContent(), "Backlog", `${name} adds to the synced first column`);
+    // Where its add lands, not the first column's title: the Unknown column shows first, with no add input,
+    // while a card's row.toml is still in flight past its grace (a joiner's catch-up sends every card.md
+    // before any row, so under load the rows trail by seconds).
+    const added = await addColumn(pg);
+    if (added !== "Backlog") await columnDiag(name, pg);
+    assert.equal(added, "Backlog", `${name} adds to the synced first column`);
     pages.push([name, pg]);
     const t = `${name}-` + rnd();
     round1.push(t);

@@ -63,6 +63,12 @@ export async function waitForFile(page, path, ok, what, { timeout = 8000 } = {})
   }
 }
 
+/** The column an add from the board's first add input lands in: the `data-column` of the column holding the
+ *  first `.add-card input`, which is what a test types into. The Unknown column has no add input, so this skips
+ *  it when it shows (first) while a card's row is still in flight. */
+export const addColumn = (page) =>
+  page.locator(".add-card input").first().evaluate((input) => input.closest("section.column")?.dataset.column ?? null);
+
 /** Wait until `page` shows a board's columns. On a browser with no board yet (the first-board
  *  form, `.first-board`), submit it with its default name "My Board" first. A page opened on a
  *  board link joins that board and never shows the form. */
