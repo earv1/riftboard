@@ -33,3 +33,4 @@ hermetic-block
 invite-late-owner
 invite-activate
 claim-any-member
+delegate-claim
