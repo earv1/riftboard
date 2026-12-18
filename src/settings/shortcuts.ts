@@ -1,7 +1,7 @@
 // The board's keyboard shortcuts (tk_18d3ed2b): which key does what, the `?` help's list, and where the card
 // focus moves. Pure: App.tsx has the one keydown handler and the DOM. `/` (the board search) is App.tsx's
 // own handler, from the search card; it's listed here for the help only.
-import { isDoneColumn } from "./boardFormat.ts";
+import { isDoneColumn } from "../boardFormat.ts";
 
 export type Dir = "left" | "right" | "up" | "down";
 export type ShortcutAction = "new" | "help" | "move-left" | "move-right" | Dir;

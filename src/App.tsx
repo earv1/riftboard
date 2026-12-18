@@ -119,10 +119,25 @@ import {
 import { isChanged, lastChangeByOthers, loadSeen, markSeen, readSeen, reviewCount, saveSeen, seenKey, tabTitle, type SeenState } from "./seen.ts";
 import { authLogSeen, endAuthWait, isAuthWaiting, startAuthWait } from "./authWait.ts";
 import { isDoingColumn, lastActivity, notAfter } from "./worker.ts";
-import { findPos, isDir, isTypingTarget, neighbourColumn, newCardColumn, SHORTCUTS, SHORTCUTS_LAYOUT_NOTE, shortcutFor, stepFocus, type ShortcutAction } from "./shortcuts.ts";
+import {
+  findPos,
+  isDir,
+  isTypingTarget,
+  neighbourColumn,
+  newCardColumn,
+  saveDeviceName,
+  savedDeviceName,
+  setShowHelp,
+  shortcutFor,
+  ShortcutsHelp,
+  showHelp,
+  stepFocus,
+  theme,
+  setTheme,
+  type ShortcutAction,
+} from "./settings/index.tsx";
 import { ArchivePage } from "./ArchivePage.tsx";
 import { restoreMessage } from "./quarantine.ts";
-import { saveDeviceName, savedDeviceName } from "./deviceName.ts";
 import { isCanvasPath } from "./sketch/index.tsx";
 import { CardDetail, SubtaskProgressBar } from "./cardDetail/index.tsx";
 import { ActivityPanel } from "./history/index.tsx";
@@ -161,7 +176,7 @@ import { secretKV, secretSetPersisted } from "./fs.ts";
 import { measured } from "./perfTrace.ts";
 import { boardReload } from "./boardReload.ts";
 import { cleanBoardName } from "./boardName.ts";
-import { applyTheme, parseThemeChoice, THEME_KEY, THEMES, type ThemeChoice } from "./themes/index.ts";
+import { parseThemeChoice, THEMES } from "./themes/index.ts";
 
 /** A card, tagged with the board (`project` = its slug) it came from and a cross-board-unique
  *  key. `readonly`: another board's card, read from its local copy (only the live board is
@@ -280,8 +295,6 @@ export function App() {
   };
   /** The board search's text (`matchesBoardSearch`). */
   const boardQuery = () => viewFilter().query;
-  const [theme, setThemeSig] = createSignal<ThemeChoice>(parseThemeChoice(localStorage.getItem(THEME_KEY)));
-  const setTheme = (c: ThemeChoice) => { setThemeSig(c); localStorage.setItem(THEME_KEY, c); applyTheme(c, document.documentElement); };
   const [board, setBoard] = createStore<{
     title: string;
     columns: string[];
@@ -715,8 +728,6 @@ export function App() {
   const [draggedCol, setDraggedCol] = createSignal<string | null>(null);
   // The board-wide Activity panel, and this device's id (for "You" labels).
   const [showActivity, setShowActivity] = createSignal(false);
-  // The keyboard shortcuts' help (`?`, or the top bar's ? button).
-  const [showHelp, setShowHelp] = createSignal(false);
   const [myId, setMyId] = createSignal("");
   // Files a pre-board-scoping version left in the quarantine (.legacy-root/): listed in a small
   // "Recovered files" panel; restoring moves them into the board tree, where an old root board
@@ -2800,63 +2811,5 @@ function AddCard(props: { col: string; project: string | null; choices: () => Pr
       <button type="submit">+</button>
       <Show when={error()}><p class="form-error" role="alert">{error()}</p></Show>
     </form>
-  );
-}
-
-/** The keyboard shortcuts' help (`?`): a modal `<dialog>` like the card view. Esc, Close or a click on the
- *  backdrop closes it, and focus goes back to what had it (a focused card stays focused). */
-function ShortcutsHelp(props: { onClose: () => void }) {
-  let dlg!: HTMLDialogElement;
-  let closeBtn!: HTMLButtonElement;
-  let downOnBackdrop = false;
-  const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  onMount(() => {
-    dlg.showModal();
-    closeBtn.focus();
-  });
-  onCleanup(() => {
-    if (dlg.open) dlg.close();
-    if (opener?.isConnected) opener.focus();
-  });
-  return (
-    <dialog
-      ref={dlg}
-      class="shortcuts-dialog"
-      aria-label="Keyboard shortcuts"
-      onCancel={(e) => {
-        e.preventDefault();
-        props.onClose();
-      }}
-      onKeyDown={(e) => {
-        if (e.key !== "Escape" || e.defaultPrevented) return;
-        e.preventDefault();
-        // Keep App's window Esc handler from also closing the Activity panel under the help.
-        e.stopPropagation();
-        props.onClose();
-      }}
-      onPointerDown={(e) => {
-        downOnBackdrop = e.target === dlg;
-      }}
-      onClick={(e) => {
-        if (e.target === dlg && downOnBackdrop) props.onClose();
-        downOnBackdrop = false;
-      }}
-    >
-      <div class="shortcuts-body">
-        <h3>Keyboard shortcuts</h3>
-        <dl class="shortcuts-list">
-          <For each={SHORTCUTS}>
-            {(s) => (
-              <>
-                <dt><For each={s.keys}>{(k) => <kbd>{k}</kbd>}</For></dt>
-                <dd>{s.what}</dd>
-              </>
-            )}
-          </For>
-        </dl>
-        <p class="shortcuts-note">{SHORTCUTS_LAYOUT_NOTE}</p>
-        <button type="button" class="shortcuts-close" ref={closeBtn} onClick={() => props.onClose()}>Close</button>
-      </div>
-    </dialog>
   );
 }
