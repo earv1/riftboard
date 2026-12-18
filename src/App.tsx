@@ -60,6 +60,7 @@ import {
   cardShareLink,
   pastedLinkRoute,
   invites,
+  onAuthChange,
   onInviteChange,
   inviteEndedText,
   inviteTimeLeft,
@@ -69,6 +70,7 @@ import {
   inviteOpensText,
   inviteMakerText,
   inviteUnansweredText,
+  INVITE_UNANSWERED_HINT_MS,
   SHARE_INVITE_HINT,
   type BoardInvite,
   type InviteAskState,
@@ -537,12 +539,29 @@ export function App() {
   // Owner side: the open board's live invites, and the requests on them this device may answer.
   const [inviteRequests, setInviteRequests] = createSignal<InviteRequest[]>([]);
   const [liveInvites, setLiveInvites] = createSignal<BoardInvite[]>([]);
-  /** Now, for the invites' time left: moves with every refresh (the 2 s auth poll). */
+  /** Now, for the invites' time left and the unanswered-link hint. */
   const [inviteClock, setInviteClock] = createSignal(Date.now());
   /** Requester side: this page's request through an invite link (`inviteState()`). */
   const [askState, setAskState] = createSignal<InviteAskState>({ state: "idle" });
   /** When this page's current invite request started waiting (`inviteUnansweredText`). */
   const [askSince, setAskSince] = createSignal(0);
+  createEffect(() => {
+    if (!showShare() || liveInvites().length === 0) return;
+    setInviteClock(Date.now());
+    const timer = setInterval(() => setInviteClock(Date.now()), 30_000);
+    onCleanup(() => clearInterval(timer));
+  });
+  createEffect(() => {
+    const since = askSince();
+    if (askState().state !== "waiting" || since <= 0) return;
+    const left = since + INVITE_UNANSWERED_HINT_MS - Date.now();
+    if (left <= 0) {
+      setInviteClock(Date.now());
+      return;
+    }
+    const timer = setTimeout(() => setInviteClock(Date.now()), left);
+    onCleanup(() => clearTimeout(timer));
+  });
   /** The request this page made from route `route` (its address bar, invite fragment stripped, is `?b=<slug>`
    *  and maybe `card=`); `adopting` once its approval is being opened. Null when this page isn't asking. */
   const [inviteAsk, setInviteAsk] = createSignal<{ route: BoardRoute; slug: string | null; adopting: boolean } | null>(null);
@@ -1529,7 +1548,7 @@ export function App() {
     onMeshCaughtUp((topic) => {
       const lv = liveBoard();
       if (liveReady() && lv?.topic === topic && !columnsSynced()) void refresh();
-      refreshAuth(); // the auth state with it: a wait it ends must not show the last poll's
+      refreshAuth(); // the auth state with it: a wait it ends must reflect the current state
     });
 
     void (async () => {
@@ -1540,9 +1559,8 @@ export function App() {
       setBoardList(loadList(secretKV()));
       setMyId(auth.deviceId());
       refreshAuth();
-      // Poll the lib's auth state — it changes as the board is locked or as
-      // grants/genesis arrive from peers over the mesh.
-      setInterval(refreshAuth, 2000);
+      // Auth/membership state changed (lock, grant, revoke, access mode, or a peer update).
+      onAuthChange(refreshAuth);
       onRoute();
     })();
 

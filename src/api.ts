@@ -199,6 +199,10 @@ export const invites = {
 export function onInviteChange(cb: () => void): void {
   window.addEventListener("riftpipe:invite", () => cb());
 }
+/** The lib fires `riftpipe:auth` whenever auth state, board members, or pending requests change. */
+export function onAuthChange(cb: () => void): void {
+  window.addEventListener("riftpipe:auth", () => cb());
+}
 (globalThis as any).riftpipe = {
   connectedPeers: () => JSON.parse(connectedPeers()),
   routingMap: () => JSON.parse(routingMap()),
