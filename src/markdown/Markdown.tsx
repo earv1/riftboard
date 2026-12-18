@@ -1,12 +1,12 @@
 import { createEffect, createMemo, onCleanup } from "solid-js";
 import { render as mount } from "solid-js/web";
 import { CARD_ID_RE, createRenderer, type MarkdownPlugin, sourceCaret } from "./markdown.ts";
-import { readAttachment, watch } from "./api.ts";
-import { createAttachmentImages } from "./attachmentImages.ts";
+import { readAttachment, watch } from "../api.ts";
+import { createAttachmentImages } from "../attachmentImages.ts";
 import { attachmentImagePlugin, codePlugin, hydrateCodeBlock } from "./markdownPlugins.ts";
 import { sanitizeMarkdownHtml } from "./sanitize.ts";
-import { subtaskProgress } from "./subtasks.ts";
-import { SubtaskProgressBar } from "./SubtaskProgress.tsx";
+import { subtaskProgress } from "../subtasks.ts";
+import { SubtaskProgressBar } from "../SubtaskProgress.tsx";
 
 const CARD_PLUGINS: MarkdownPlugin[] = [attachmentImagePlugin, codePlugin];
 const render = createRenderer(CARD_PLUGINS);

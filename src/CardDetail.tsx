@@ -36,8 +36,8 @@ import {
   type Viewer,
 } from "./api.ts";
 import { EventRow } from "./ActivityPanel.tsx";
-import { hasSketch, isSketchOf, Sketch } from "./Sketch.tsx";
-import { caretFromClick, type CardLinks, Markdown } from "./Markdown.tsx";
+import { hasSketch, isSketchOf, Sketch } from "./sketch/index.tsx";
+import { caretFromClick, type CardLinks, Markdown } from "./markdown/index.tsx";
 import { setSubtaskDone, setSubtaskDoneMatching } from "./subtasks.ts";
 import { cardAccess } from "./archive.ts";
 import { descriptionWrites } from "./descriptionWrites.ts";

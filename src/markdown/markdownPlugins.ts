@@ -1,4 +1,4 @@
-import { attachmentImageName } from "./attachments.ts";
+import { attachmentImageName } from "../attachments.ts";
 import { escapeHtml, type MarkdownPlugin } from "./markdown.ts";
 import { sanitizeHighlightHtml } from "./sanitize.ts";
 

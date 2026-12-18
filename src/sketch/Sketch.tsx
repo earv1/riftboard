@@ -2,9 +2,9 @@
 // (`canvas.ts`), so peers append concurrently without ever racing on a shared file; every peer
 // folds all writers' logs in the same Lamport order and draws the result.
 import { createEffect, createSignal, onCleanup } from "solid-js";
-import { list, read, watch, write } from "./fs.ts";
-import { addAttachment, isoNow } from "./board.ts";
-import { cardKey } from "./projects.ts";
+import { list, read, watch, write } from "../fs.ts";
+import { addAttachment, isoNow } from "../board.ts";
+import { cardKey } from "../projects.ts";
 import {
   CANVAS_H,
   CANVAS_W,

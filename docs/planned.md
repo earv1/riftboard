@@ -235,7 +235,7 @@ Roughly priority order. Most of this is *wiring and UI*, not new sync code.
   (fractional index in `row.toml`); reorder touches only that one card. The
   cross-column drag already exists; this is the within-column case.
 - ~~**Markdown rendering** for descriptions and comments~~ *(done — a pure,
-  extensible markdown-it + DOMPurify pipeline (`src/markdown.ts`), fenced code
+  extensible markdown-it + DOMPurify pipeline (`src/markdown/markdown.ts`), fenced code
   highlighted by a lazy-loaded highlight.js, images from the card's own
   attachments; editing still happens over the raw file — see the principle,
   this is *render*, not a homegrown editor)*.
