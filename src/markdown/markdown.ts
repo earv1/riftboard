@@ -1,6 +1,6 @@
 import MarkdownIt from "markdown-it";
-import { LINE_BREAK, taskTokens } from "./subtasks.ts";
-import { isValidRepo } from "./boardFormat.ts";
+import { LINE_BREAK, taskTokens } from "../subtasks.ts";
+import { isValidRepo } from "../boardFormat.ts";
 
 export type ImageTarget =
   | { kind: "attachment"; name: string } // this card's attachments/<name>, shown from local bytes

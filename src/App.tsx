@@ -123,7 +123,7 @@ import { findPos, isDir, isTypingTarget, neighbourColumn, newCardColumn, SHORTCU
 import { ArchivePage } from "./ArchivePage.tsx";
 import { restoreMessage } from "./quarantine.ts";
 import { saveDeviceName, savedDeviceName } from "./deviceName.ts";
-import { isCanvasPath } from "./canvas.ts";
+import { isCanvasPath } from "./sketch/index.tsx";
 import { CardDetail } from "./CardDetail.tsx";
 import { ActivityPanel } from "./ActivityPanel.tsx";
 import { SubtaskProgressBar } from "./SubtaskProgress.tsx";
@@ -151,7 +151,7 @@ import { secretKV, secretSetPersisted } from "./fs.ts";
 import { measured } from "./perfTrace.ts";
 import { boardReload } from "./boardReload.ts";
 import { cleanBoardName } from "./boardName.ts";
-import { applyTheme, parseThemeChoice, THEME_KEY, THEMES, type ThemeChoice } from "./themes.ts";
+import { applyTheme, parseThemeChoice, THEME_KEY, THEMES, type ThemeChoice } from "./themes/index.ts";
 
 /** A card, tagged with the board (`project` = its slug) it came from and a cross-board-unique
  *  key. `readonly`: another board's card, read from its local copy (only the live board is

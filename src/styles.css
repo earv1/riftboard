@@ -1,4 +1,4 @@
-/* Theme tokens (--bg, --panel, --card, …) come from themeCss() (src/themes.ts), installed as
+/* Theme tokens (--bg, --panel, --card, …) come from themeCss() (src/themes/themes.ts), installed as
    <style id="theme-tokens"> in <head> by installThemes() before the app renders. */
 * {
   box-sizing: border-box;

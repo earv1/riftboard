@@ -1,7 +1,7 @@
 # UX: the card pop-up
 
 The UX loops of `maintainer/plans/plan-card-view.md` Phase D. Scope: the card pop-up (`dialog.card-modal`,
-`src/CardDetail.tsx`, `src/Markdown.tsx`, the card rules in `src/styles.css`) and what it renders,
+`src/CardDetail.tsx`, `src/markdown/Markdown.tsx`, the card rules in `src/styles.css`) and what it renders,
 nothing else on the board. One section per loop. Screenshots live outside the repo under
 `/tmp/riftpipe-ux/card-modal/<loop>/`; re-create them with `e2e/run-shot-card-modal.sh`
 (`OUT=<dir>`, optional `THEME=<id>` and `SCENES=card,board`).
@@ -200,7 +200,7 @@ the comments (F15).
 - Affects: phones, any card taller than the screen.
 
 #### F12 [S2] A wide code block is a scroll region with no keyboard stop of its own
-- Where: all viewports · `pre.md-code` from `codePlugin.renderFence` (`src/markdownPlugins.ts:9`),
+- Where: all viewports · `pre.md-code` from `codePlugin.renderFence` (`src/markdown/markdownPlugins.ts:9`),
   `pre[data-lang="ts"]` 728/956 px at 1440, 358/956 at 390
 - Heuristic / standard: WCAG 2.1.1 Keyboard
 - Problem: axe `scrollable-region-focusable` (serious) at every viewport. Chromium makes the
