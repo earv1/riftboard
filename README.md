@@ -1,7 +1,8 @@
 # riftboard
 
 A kanban board that syncs live, peer to peer and end-to-end encrypted, between browsers, terminals and
-coding agents. No server holds your board.
+coding agents. No server holds your board. riftboard itself is a thin UI layer on top of
+[riftpipe](https://github.com/earv1/riftpipe) — the sync, membership and event logic lives there.
 
 ## Why
 
