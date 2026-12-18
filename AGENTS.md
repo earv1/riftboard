@@ -1,5 +1,8 @@
 # AGENTS.md — durable working rules for AI agents in this repo
 
+- **riftboard is a thin layer on riftpipe**, meant to show off riftpipe's power (owner,
+  2026-12-18). Don't add sync, membership, invite/event or timing logic here — that belongs in
+  riftpipe (its `web/` crate or core); riftboard should call the API riftpipe exposes for it.
 - **Cards live on the `riftpipe` board.** riftboard has no board of its own; use the `riftboard` CLI
   against the `riftpipe` board (`riftboard <command> riftpipe <id> …`) for anything that needs a card.
 - **Never compile on the laptop.** Build and test through `deploy/hal-check.sh -- '<cmd>'`, which runs on
