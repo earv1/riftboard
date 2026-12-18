@@ -14,7 +14,7 @@ import { denoFs } from "./denoFs.ts";
 import { DEFAULT_WEB_URL, resolveConfig } from "./config.ts";
 import { VERSION } from "./version.ts";
 import { cardShareLink } from "../src/projects.ts";
-import { boardFingerprint } from "../src/boardList.ts";
+import { boardFingerprint } from "../src/boardList/boardList.ts";
 import { boardTopic } from "./boardTopic.ts";
 import { boardListPath, parseBoardList, riftpipeConfigDir } from "./boardList.ts";
 import { describeSync, readSyncInputs, type SyncReport, syncJson, syncLine, syncSummary } from "./syncState.ts";

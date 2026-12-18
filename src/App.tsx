@@ -129,23 +129,34 @@ import { ActivityPanel } from "./history/index.tsx";
 import { inviteRequester } from "./inviteRequest.ts";
 import {
   addEntry,
+  AddBoardOverlays,
+  addBoardReq,
   boardFingerprint,
   BOARD_LIST_KEY,
   byTopic,
   bySlug,
+  cancelAddBoard,
+  dismissAddBoard,
   emptyList,
   freeSlug,
   linkedBoard,
   loadList,
   migrateList,
+  NewBoardForm,
+  OpenBoardLink,
+  proposedLabel,
   proposedSlug,
   saveList,
+  setAddBoardReq,
   setLast,
+  setShowNewBoard,
+  showNewBoard,
   slugifyBoardName,
   sortedEntries,
   updateEntry,
+  type AddBoardResult,
   type BoardList,
-} from "./boardList.ts";
+} from "./boardList/index.tsx";
 import { secretKV, secretSetPersisted } from "./fs.ts";
 import { measured } from "./perfTrace.ts";
 import { boardReload } from "./boardReload.ts";
@@ -160,18 +171,6 @@ type ProjCard = Card & { project: string; key: string; readonly: boolean };
 /** The ws transport's live board: a signaling room, not on the board list. */
 const WS_BOARD = "board";
 
-/** A request to the Add-board dialog: a link and a label to start from; `resolve` (startup: a
- *  route-bound invite) gets the added slug, or null when the dialog is abandoned. `approved`: the link is
- *  the board's ticket an owner's approval sent (the board's secret, which this device's user never had), so
- *  the dialog never shows it. */
-type AddBoardRequest = {
-  link: string;
-  slug: string;
-  error?: string;
-  resolve?: (slug: string | null) => void;
-  isCurrent?: () => boolean;
-  approved?: boolean;
-};
 
 /** A route: its identity (`boardRouteKey`) and whether it is still being opened. `invite`: an invite fragment
  *  (`inv1.…`) pasted into a paste box, which this route opens without it ever being in the URL. */
@@ -1133,15 +1132,6 @@ export function App() {
   };
 
   // ── Add board (a link from someone else) ──
-  const [addBoardReq, setAddBoardReq] = createSignal<AddBoardRequest | null>(null);
-  const [savingBoardRequest, setSavingBoardRequest] = createSignal<AddBoardRequest | null>(null);
-  const dismissAddBoard = (req: AddBoardRequest, slug: string | null = null): boolean => {
-    if (addBoardReq() !== req) return false;
-    setAddBoardReq(null);
-    req.resolve?.(slug);
-    return true;
-  };
-  const cancelAddBoard = (req: AddBoardRequest) => savingBoardRequest() !== req && dismissAddBoard(req);
   /** The Add-board dialog, prefilled; resolves to the slug added, or null when dismissed without opening it.
    *  `approved`: `link` came with an owner's approval (`AddBoardRequest.approved`). */
   const askAddBoard = (route: BoardRoute, link: string, slug: string, error: string | undefined, approved: boolean) =>
@@ -1170,18 +1160,8 @@ export function App() {
     }
     return null;
   };
-  /** The label a link proposes on this list (its `?b=`, else `board-<topic>`), made free. */
-  const proposedLabel = async (link: string): Promise<string> => {
-    const ticket = link.slice(link.lastIndexOf("#") + 1).trim();
-    const topic = ticket ? await linkTopic(ticket) : null;
-    if (topic === null) return "";
-    let search = "";
-    try { search = new URL(link).search; } catch { /* a bare ticket */ }
-    return freeSlug(loadList(secretKV()), proposedSlug(search, topic));
-  };
 
   // ── New board (this browser hosts it) ──
-  const [showNewBoard, setShowNewBoard] = createSignal(false);
   /** Start a fresh board named `raw` and make it live. Returns the error to show, or null. */
   const createNewBoard = (raw: string): Promise<string | null> => inBoardOrder(async () => {
     let name: string;
@@ -2191,51 +2171,7 @@ export function App() {
       <Show when={showHelp()}>
         <ShortcutsHelp onClose={() => setShowHelp(false)} />
       </Show>
-      <Show when={showNewBoard()}>
-        <>
-          <div class="new-board-backdrop" onClick={() => setShowNewBoard(false)} />
-          <div class="new-board-dialog" role="dialog" aria-label="New board">
-            <h3>New board</h3>
-            <p class="auth-hint">A fresh, empty board this browser hosts, with its own invite link. Your other boards stay on the list.</p>
-            <NewBoardForm submit={createNewBoard} onDone={() => setShowNewBoard(false)} />
-            <button type="button" class="new-board-cancel" onClick={() => setShowNewBoard(false)}>Cancel</button>
-          </div>
-        </>
-      </Show>
-      <Show when={addBoardReq()} keyed>
-        {(req) => {
-          const isCurrent = () => addBoardReq() === req && req.isCurrent?.() !== false;
-          return (
-            <AddBoardDialog
-              request={req}
-              isCurrent={isCurrent}
-              saving={savingBoardRequest() === req}
-              add={async (link, slug) => {
-                setSavingBoardRequest(req);
-                try {
-                  return await addBoardFromLink(link, slug, isCurrent);
-                } finally {
-                  if (savingBoardRequest() === req) setSavingBoardRequest(null);
-                }
-              }}
-              propose={proposedLabel}
-              openInvite={(link) => {
-                if (!openInviteLink(link)) return false;
-                cancelAddBoard(req);
-                return true;
-              }}
-              onAdded={(slug) => {
-                if (dismissAddBoard(req, slug) && !req.resolve) void switchBoard(slug);
-              }}
-              onSwitch={(slug) => {
-                const current = isCurrent();
-                if (cancelAddBoard(req) && current) void switchBoard(slug);
-              }}
-              onCancel={() => cancelAddBoard(req)}
-            />
-          );
-        }}
-      </Show>
+      <AddBoardOverlays createNewBoard={createNewBoard} addBoardFromLink={addBoardFromLink} openInviteLink={openInviteLink} switchBoard={switchBoard} />
       {/* Only once the live board is up: while another board connects, the requests are still the last board's. */}
       <Show when={liveReady() && inviteRequests().length > 0}>
         <div class="invite-requests" role="region" aria-label="Invite requests">
@@ -2867,30 +2803,6 @@ function AddCard(props: { col: string; project: string | null; choices: () => Pr
   );
 }
 
-/** Name a new board and start it (`submit` returns an error to show, or null when done). */
-function NewBoardForm(props: { submit: (name: string) => Promise<string | null>; onDone?: () => void }) {
-  const [error, setError] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
-  const submit = async (e: SubmitEvent) => {
-    e.preventDefault();
-    if (busy()) return;
-    const input = (e.currentTarget as HTMLFormElement).elements.namedItem("board-name") as HTMLInputElement;
-    setBusy(true);
-    setError("");
-    const err = await props.submit(input.value.trim() || "My Board");
-    setBusy(false);
-    if (err) setError(err);
-    else props.onDone?.();
-  };
-  return (
-    <form class="new-board-form" onSubmit={submit}>
-      <input name="board-name" type="text" value="My Board" maxlength="80" aria-label="Board name" />
-      <button type="submit" disabled={busy()}>Create board</button>
-      <Show when={error()}><p class="form-error">{error()}</p></Show>
-    </form>
-  );
-}
-
 /** The keyboard shortcuts' help (`?`): a modal `<dialog>` like the card view. Esc, Close or a click on the
  *  backdrop closes it, and focus goes back to what had it (a focused card stays focused). */
 function ShortcutsHelp(props: { onClose: () => void }) {
@@ -2946,179 +2858,5 @@ function ShortcutsHelp(props: { onClose: () => void }) {
         <button type="button" class="shortcuts-close" ref={closeBtn} onClick={() => props.onClose()}>Close</button>
       </div>
     </dialog>
-  );
-}
-
-type AddBoardResult = { error: string; known?: string } | null;
-
-/** The Add-board dialog: a link and this device's label for it (proposed from the link). */
-function AddBoardDialog(props: {
-  request: AddBoardRequest;
-  isCurrent: () => boolean;
-  saving: boolean;
-  add: (link: string, slug: string) => Promise<AddBoardResult>;
-  propose: (link: string) => Promise<string>;
-  /** Open `link` when it's an expiring invite (a route of its own, not a list entry); false when it isn't one. */
-  openInvite: (link: string) => boolean;
-  onAdded: (slug: string) => void;
-  onSwitch: (slug: string) => void;
-  onCancel: () => void;
-}) {
-  const routeBound = props.request.resolve !== undefined;
-  const [link, setLink] = createSignal(props.request.link);
-  const [slug, setSlug] = createSignal(props.request.slug);
-  const [error, setError] = createSignal(props.request.error ?? "");
-  const [known, setKnown] = createSignal<string | null>(null);
-  const [saveStalled, setSaveStalled] = createSignal(false);
-  const [inviteCopyMessage, setInviteCopyMessage] = createSignal("");
-  createEffect(() => {
-    setSaveStalled(false);
-    setInviteCopyMessage("");
-    if (!props.saving) return;
-    const timer = setTimeout(() => setSaveStalled(true), 10_000);
-    onCleanup(() => clearTimeout(timer));
-  });
-  const copyInvite = async () => {
-    try {
-      await navigator.clipboard.writeText(link());
-      setInviteCopyMessage("Invite copied.");
-    } catch {
-      setInviteCopyMessage("Couldn't copy the invite.");
-    }
-  };
-  const reload = () => {
-    // A route-bound link is still in the URL or the list, except an approval's: a reload drops it.
-    const ok = props.request.approved
-      ? window.confirm("Reloading will drop the owner's approval: you'd have to ask through the invite link again. Reload anyway?")
-      : routeBound || window.confirm("Reloading will discard the invite you pasted. Copy it first if you want to keep it. Reload anyway?");
-    if (ok) location.reload();
-  };
-  let labelEdited = false;
-  const onLink = async (v: string) => {
-    if (routeBound) return;
-    setLink(v);
-    setError("");
-    setKnown(null);
-    if (labelEdited) return;
-    const proposed = await props.propose(v);
-    if (props.isCurrent() && !props.saving && link() === v && !labelEdited) setSlug(proposed);
-  };
-  const submit = async (e: SubmitEvent) => {
-    e.preventDefault();
-    if (props.saving || !props.isCurrent()) return;
-    if (!routeBound && props.openInvite(link())) return;
-    const label = slug().trim();
-    const err = await props.add(link(), label);
-    if (!props.isCurrent()) return;
-    if (err) {
-      setError(err.error);
-      setKnown(err.known ?? null);
-      return;
-    }
-    props.onAdded(label);
-  };
-  return (
-    <>
-      <div class="add-board-backdrop" onClick={() => props.onCancel()} />
-      <form class="add-board-dialog" role="dialog" aria-label="Add a board" onSubmit={submit}>
-        <h3>Add a board</h3>
-        {/* An approval's link is the board's secret: it's never shown, only the label to give the board here. */}
-        <Show
-          when={!props.request.approved}
-          fallback={<p class="auth-hint add-board-approved">The owner approved you. Choose a label for this board on this device.</p>}
-        >
-          <label>
-            Link
-            <input
-              name="board-link"
-              type="text"
-              placeholder="https://…#… or a ticket"
-              value={link()}
-              readOnly={routeBound || props.saving}
-              disabled={routeBound && props.saving}
-              onInput={(e) => void onLink(e.currentTarget.value)}
-            />
-          </label>
-        </Show>
-        <label>
-          Label on this device
-          <input
-            name="board-slug"
-            type="text"
-            maxlength="40"
-            value={slug()}
-            disabled={props.saving}
-            onInput={(e) => {
-              labelEdited = true;
-              setSlug(e.currentTarget.value);
-              setError("");
-            }}
-          />
-        </label>
-        <Show when={error()}>
-          <p class="form-error">
-            {error()}{" "}
-            <Show when={known()}>
-              {(k) => <button type="button" class="switch-to-board" disabled={props.saving} onClick={() => props.onSwitch(k())}>Open it</button>}
-            </Show>
-          </p>
-        </Show>
-        <div class="dialog-actions">
-          <button type="submit" disabled={props.saving}>Add board</button>
-          <button type="button" class="add-board-cancel" disabled={props.saving} onClick={() => props.onCancel()}>Cancel</button>
-        </div>
-        <Show when={saveStalled()}>
-          <p role="status">Saving…</p>
-          <Show when={!routeBound}>
-            <button type="button" onClick={() => void copyInvite()}>Copy invite</button>
-          </Show>
-          <button type="button" onClick={reload}>Reload</button>
-          <Show when={inviteCopyMessage()}>{(message) => <p role="status">{message()}</p>}</Show>
-        </Show>
-      </form>
-    </>
-  );
-}
-
-/** A box that opens a pasted board link (the first-board page's "Open a board link", a missing-board
- *  notice's "Paste the invite link"): adds the board under its proposed label. `label`: its placeholder and name. */
-function OpenBoardLink(props: {
-  label: string;
-  add: (link: string, slug: string) => Promise<AddBoardResult>;
-  propose: (link: string) => Promise<string>;
-  /** Open `link` when it's an expiring invite (a route of its own, not a list entry); false when it isn't one. */
-  openInvite: (link: string) => boolean;
-  onAdded: (slug: string) => void;
-}) {
-  const [link, setLink] = createSignal("");
-  const [error, setError] = createSignal("");
-  const open = async () => {
-    setError("");
-    if (props.openInvite(link())) return;
-    const slug = await props.propose(link());
-    const err = await props.add(link(), slug);
-    if (err?.known) props.onAdded(err.known);
-    else if (err) setError(err.error);
-    else props.onAdded(slug);
-  };
-  return (
-    <div class="open-board-link">
-      <input
-        name="board-link"
-        type="text"
-        placeholder={`${props.label}…`}
-        aria-label={props.label}
-        value={link()}
-        onInput={(e) => setLink(e.currentTarget.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            void open();
-          }
-        }}
-      />
-      <button type="button" class="open-board-link-btn" onClick={() => void open()}>Open</button>
-      <Show when={error()}><p class="form-error">{error()}</p></Show>
-    </div>
   );
 }
