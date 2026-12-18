@@ -208,7 +208,7 @@ waits 5 s off the board first (`src/rowGrace.ts`): a peer's new card can sync it
 and should land in its column, not flash in Unknown. It shows at once on a board's first paint with no peer
 connected (no sync can bring its row); every other problem shows at once. Nothing rewrites its
 row by itself (a peer may still be mid-sync): a drag to a column, "Restore to <column>" (the column the
-Activity log last gave it, `src/history.ts` `lastKnownRow`, with the assignee the log knows when the row has
+Activity log last gave it, `src/history/history.ts` `lastKnownRow`, with the assignee the log knows when the row has
 none), or `riftboard edit --column` / `riftboard move` writes a whole row (`column`, `position`, `done`;
 other fields kept). `riftboard list` shows these cards as `[Unknown · <why>]`, first, and
 `--column Unknown` selects them; `--json` gives `column: "Unknown"` and `problem`.

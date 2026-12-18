@@ -5,8 +5,8 @@ import { readAttachment, watch } from "../api.ts";
 import { createAttachmentImages } from "../attachmentImages.ts";
 import { attachmentImagePlugin, codePlugin, hydrateCodeBlock } from "./markdownPlugins.ts";
 import { sanitizeMarkdownHtml } from "./sanitize.ts";
-import { subtaskProgress } from "../subtasks.ts";
-import { SubtaskProgressBar } from "../SubtaskProgress.tsx";
+import { subtaskProgress } from "../cardDetail/subtasks.ts";
+import { SubtaskProgressBar } from "../cardDetail/SubtaskProgress.tsx";
 
 const CARD_PLUGINS: MarkdownPlugin[] = [attachmentImagePlugin, codePlugin];
 const render = createRenderer(CARD_PLUGINS);

@@ -2,7 +2,7 @@
 // have, hidden columns, and (All view) hidden boards. Pure (no DOM): App.tsx keeps one in a signal and in
 // the address bar next to `b` and `card`, so a bookmark or a link opens the same view. Nothing here is
 // written to the board or synced.
-import { isValidBoardSlug } from "./boardList.ts";
+import { isValidBoardSlug } from "./boardList/boardList.ts";
 import { isValidTag, normalizeTag } from "./tags.ts";
 
 export interface ViewFilter {

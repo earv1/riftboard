@@ -135,7 +135,7 @@ and a plain `$EDITOR` are interchangeable — open whichever; they converge.
 Coding agents don't drive the browser; they read and write local board
 directories directly through [`riftboard`](riftboard-cli.md), a Deno CLI that
 reuses the same board code (`boardCore.ts`, `tags.ts`, `boardName.ts`,
-`eventLog.ts`) the browser uses, so a CLI edit and a browser edit are the same
+`history/eventLog.ts`) the browser uses, so a CLI edit and a browser edit are the same
 operation — a `card.md` write, a `row.toml` patch, a logged event. It only edits
 local files; `riftpipe boards run` (or `riftpipe connect`) is what pushes those
 edits to everyone else. The generic `riftpipe` binary stays kanban-free either

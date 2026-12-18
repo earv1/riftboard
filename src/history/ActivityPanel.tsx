@@ -18,7 +18,7 @@ import {
   type HistoryEvent,
   type View,
   type Viewer,
-} from "./api.ts";
+} from "../api.ts";
 
 /** The panel shows at most this many of the newest entries. */
 export const ACTIVITY_LIMIT = 200;

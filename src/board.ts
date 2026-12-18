@@ -1,11 +1,11 @@
 // The kanban domain model, wired to the browser: boardCore.ts's ops over the synced OPFS tree
-// (fs.ts) and the lib's event log (events.ts). Pure format helpers live in boardFormat.ts;
+// (fs.ts) and the lib's event log (history/events.ts). Pure format helpers live in boardFormat.ts;
 // the riftboard CLI runs the same boardCore over a local dir.
 //
 // One board is live (its link is in `location.hash`; the wasm's active tree holds its files at
 // the root); every other board on this browser's list is read from its local copy, read-only.
 import { read, readBytes, write, writeBytes, list, remove, isDeleted, isFile, boardId, readIn, readBytesIn, listIn, isFileIn } from "./fs.ts";
-import { logEvent, setLiveScope } from "./events.ts";
+import { logEvent, setLiveScope } from "./history/events.ts";
 import { createBoard, type BoardFs } from "./boardCore.ts";
 export { boardColumnsReady, cardsToReread, type LoadedBoard, type LoadedColumns } from "./boardCore.ts";
 import { readOnlyFs, ReadOnlyBoardError, type ReadSide } from "./readOnlyFs.ts";

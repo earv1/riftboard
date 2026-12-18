@@ -22,7 +22,7 @@
 // injected file API) and board.ts (the browser wiring) both build on this.
 import { tagsFromRow } from "./tags.ts";
 import { ASSIGNEE_FIELD } from "./assignee.ts";
-import { subtaskProgress, type SubtaskProgress } from "./subtasks.ts";
+import { subtaskProgress, type SubtaskProgress } from "./cardDetail/subtasks.ts";
 
 export interface Card {
   id: string;

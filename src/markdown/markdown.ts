@@ -1,5 +1,5 @@
 import MarkdownIt from "markdown-it";
-import { LINE_BREAK, taskTokens } from "../subtasks.ts";
+import { LINE_BREAK, taskTokens } from "../cardDetail/subtasks.ts";
 import { isValidRepo } from "../boardFormat.ts";
 
 export type ImageTarget =
