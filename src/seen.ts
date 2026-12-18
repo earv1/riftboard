@@ -1,7 +1,7 @@
 // What this device has seen of a board (tk_893de78b): the tab title's Review count and the
 // "changed since you looked" dot on a card. Pure (no DOM): App.tsx passes in localStorage. Nothing here
 // is synced or written to the board: "seen" is per device, per board, in this browser's storage only.
-import { lastChangeByCard, type HistoryEvent } from "./history.ts";
+import { lastChangeByCard, type HistoryEvent } from "./history/history.ts";
 
 /** The localStorage key prefix; a board's key is `riftboard:seen:<board topic>` (`seenKey`). */
 const SEEN_KEY_PREFIX = "riftboard:seen:";

@@ -1,4 +1,4 @@
-import { eventLine, eventsDir, logPath, nextSegmentSeq, planAppend, segmentPath } from "../src/eventLog.ts";
+import { eventLine, eventsDir, logPath, nextSegmentSeq, planAppend, segmentPath } from "../src/history/eventLog.ts";
 import type { DiskFs } from "./denoFs.ts";
 
 const hex = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");

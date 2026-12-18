@@ -49,7 +49,7 @@ import {
 } from "../wasm/pkg/kanban_wasm.js";
 import type { BoardInvite, InviteAskState, InviteRequest, InviteTarget } from "./invite.ts";
 import { isDeleted, list, listQuarantine, read, ready, remove, restoreQuarantine, walAppend, walEntries, watch, write } from "./fs.ts";
-import { logEvent, readEvents } from "./events.ts";
+import { logEvent, readEvents } from "./history/events.ts";
 import { parseSiteConfig, type SiteConfig } from "./siteConfig.ts";
 
 // Domain model + types (Board, Card, Comment, CardDetail, getBoard, addCard,
@@ -64,7 +64,7 @@ export * from "./invite.ts";
 export { watch, read as readFile, write as writeFile, list as listDir, remove as deleteFile, listQuarantine, restoreQuarantine, boardId, readBytes, writeBytes, isFile, linkTopic, ready } from "./fs.ts";
 export * from "./attachments.ts";
 // The synced, cross-peer event log (history + debugging).
-export { logEvent, readEvents, onEvent, type RiftEvent } from "./events.ts";
+export { logEvent, readEvents, onEvent, type RiftEvent } from "./history/events.ts";
 // Live peer-to-peer connection status, for a status pill or similar UI.
 export type MeshStatus = {
   state: "idle" | "waiting" | "connected" | "reconnecting" | "offline";
@@ -94,8 +94,8 @@ export function onMeshCatchUpHold(cb: (topic: string, held: boolean) => void): v
 }
 // The shared, live history store (Activity panel + per-card History) and the
 // pure history helpers (labels, relative time, describe, filters) it's built on.
-export { events as historyEvents, now as historyNow, startHistory } from "./historyStore.ts";
-export * from "./history.ts";
+export { events as historyEvents, now as historyNow, startHistory } from "./history/historyStore.ts";
+export * from "./history/history.ts";
 import { sanitizeMarkdownHtml } from "./markdown/index.tsx";
 
 // The auth surface, backed entirely by the lib (wasm). Also on window.riftpipe

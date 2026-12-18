@@ -7,7 +7,7 @@ import { cleanTags, normalizeTag, UNGROOMED } from "../src/tags.ts";
 import { cleanAssignee, EVERYONE } from "../src/assignee.ts";
 import { appendSection, type Card, rowProblemText } from "../src/boardFormat.ts";
 import { appendImageLink, isInlineImageName } from "../src/attachments.ts";
-import { addSubtask, findSubtask, parseSubtasks, setSubtaskDone } from "../src/subtasks.ts";
+import { addSubtask, findSubtask, parseSubtasks, setSubtaskDone } from "../src/cardDetail/subtasks.ts";
 import { type CardRow, cardJson, filterCards, formatCardLine, type Filter, sortCards, type SortBy } from "./query.ts";
 import { cliEventLogger, deviceIdFor, installId, withFileLock } from "./cliEvents.ts";
 import { denoFs } from "./denoFs.ts";

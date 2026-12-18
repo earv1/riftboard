@@ -34,13 +34,13 @@ import {
   rowProblemText,
   type CardDetail as CardDetailT,
   type Viewer,
-} from "./api.ts";
-import { EventRow } from "./ActivityPanel.tsx";
-import { hasSketch, isSketchOf, Sketch } from "./sketch/index.tsx";
-import { caretFromClick, type CardLinks, Markdown } from "./markdown/index.tsx";
+} from "../api.ts";
+import { EventRow } from "../history/index.tsx";
+import { hasSketch, isSketchOf, Sketch } from "../sketch/index.tsx";
+import { caretFromClick, type CardLinks, Markdown } from "../markdown/index.tsx";
 import { setSubtaskDone, setSubtaskDoneMatching } from "./subtasks.ts";
-import { cardAccess } from "./archive.ts";
-import { descriptionWrites } from "./descriptionWrites.ts";
+import { cardAccess } from "../archive.ts";
+import { descriptionWrites } from "../descriptionWrites.ts";
 
 /** One attachment: an image preview (for image types), a download link and (for a writer) a delete
  *  button. The bytes are re-read when THIS file changes (a peer's merged edit shows up live) — not

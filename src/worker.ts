@@ -2,7 +2,7 @@
 // write: the card's "started: …" comment names the worker, and that author's comments and history
 // events (the CLI's carry `author`) say when they last wrote to it. Pure: boardCore reads the files.
 import { type CardWorker, parseCommentName, sanitizeAuthor } from "./boardFormat.ts";
-import { isCardEvent, isoFromFileStamp, type HistoryEvent } from "./history.ts";
+import { isCardEvent, isoFromFileStamp, type HistoryEvent } from "./history/history.ts";
 
 /** Whether `column` is a Doing column: named "Doing", any case. */
 export const isDoingColumn = (column: string): boolean => column.trim().toLowerCase() === "doing";

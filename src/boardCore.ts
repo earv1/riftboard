@@ -35,7 +35,7 @@ import { createEditSettler, EDIT_SETTLE_MS } from "./editSettle.ts";
 import { retitleBoardMd } from "./projects.ts";
 import { ARCHIVE_DIR, ARCHIVED_AT, sortArchived, type ArchivedCard, type ArchivedCardDetail } from "./archive.ts";
 import { cleanTags, tagChanges, tagRowFields, tagsFromRow } from "./tags.ts";
-import { subtaskProgress } from "./subtasks.ts";
+import { subtaskProgress } from "./cardDetail/subtasks.ts";
 import { BOARD_NAME_FILE, boardNameToml, cleanBoardName, parseBoardName } from "./boardName.ts";
 import { ASSIGNEE_FIELD, cleanAssignee } from "./assignee.ts";
 import { measured } from "./perfTrace.ts";

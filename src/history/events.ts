@@ -3,8 +3,8 @@
 // into one history) and auto-records what it knows (remote merges, auth
 // transitions). Apps add their own semantic events via `logEvent`. This feeds
 // the Activity panel and per-card History (`historyStore.ts`), plus debugging.
-import { logEvent as wasmLogEvent, readEvents as wasmReadEvents } from "../wasm/pkg/kanban_wasm.js";
-import { ready, watchSiblings } from "./fs.ts";
+import { logEvent as wasmLogEvent, readEvents as wasmReadEvents } from "../../wasm/pkg/kanban_wasm.js";
+import { ready, watchSiblings } from "../fs.ts";
 import { affectsEventLog, isEventLogPath } from "./history.ts";
 
 export type RiftEvent = {

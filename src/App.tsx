@@ -124,9 +124,8 @@ import { ArchivePage } from "./ArchivePage.tsx";
 import { restoreMessage } from "./quarantine.ts";
 import { saveDeviceName, savedDeviceName } from "./deviceName.ts";
 import { isCanvasPath } from "./sketch/index.tsx";
-import { CardDetail } from "./CardDetail.tsx";
-import { ActivityPanel } from "./ActivityPanel.tsx";
-import { SubtaskProgressBar } from "./SubtaskProgress.tsx";
+import { CardDetail, SubtaskProgressBar } from "./cardDetail/index.tsx";
+import { ActivityPanel } from "./history/index.tsx";
 import { inviteRequester } from "./inviteRequest.ts";
 import {
   addEntry,

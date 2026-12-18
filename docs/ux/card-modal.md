@@ -1,7 +1,7 @@
 # UX: the card pop-up
 
 The UX loops of `maintainer/plans/plan-card-view.md` Phase D. Scope: the card pop-up (`dialog.card-modal`,
-`src/CardDetail.tsx`, `src/markdown/Markdown.tsx`, the card rules in `src/styles.css`) and what it renders,
+`src/cardDetail/CardDetail.tsx`, `src/markdown/Markdown.tsx`, the card rules in `src/styles.css`) and what it renders,
 nothing else on the board. One section per loop. Screenshots live outside the repo under
 `/tmp/riftpipe-ux/card-modal/<loop>/`; re-create them with `e2e/run-shot-card-modal.sh`
 (`OUT=<dir>`, optional `THEME=<id>` and `SCENES=card,board`).
@@ -56,7 +56,7 @@ the comments (F15).
 ### Findings
 
 #### F1 [S4] A late description save lands in the next card that opens
-- Where: all viewports · `src/CardDetail.tsx:173` (`await patchCard(props.project, props.id, patch)`
+- Where: all viewports · `src/cardDetail/CardDetail.tsx:173` (`await patchCard(props.project, props.id, patch)`
   in `liveSaver`) with `src/App.tsx:1166` (`<Show when={open()}>` passing `open()!.project` and
   `open()!.id` as live getters)
 - Heuristic / standard: H5 Error prevention · data integrity
@@ -76,7 +76,7 @@ the comments (F15).
 - Affects: every card that is edited.
 
 #### F2 [S3] The title and the file picker have no accessible name; two fields are named only by placeholder
-- Where: all viewports · `.detail-title` (`CardDetail.tsx:291`), `.attach-input` (`:472`),
+- Where: all viewports · `.detail-title` (`cardDetail/CardDetail.tsx:291`), `.attach-input` (`:472`),
   `.tag-input` (`:434`, placeholder "add tag…"), the add-comment textarea (`:407`, "Add a comment…")
 - Heuristic / standard: H6 · WCAG 4.1.2, 1.3.1, 3.3.2
 - Problem: axe `label` (critical) on `.detail-title` and `.attach-input` at every viewport; a screen
@@ -89,7 +89,7 @@ the comments (F15).
 - Affects: all cards.
 
 #### F3 [S3] An empty sketch canvas sits between the description and the comments on every card
-- Where: all viewports · `<Sketch>` at `CardDetail.tsx:368`; `.sketch-canvas` (`styles.css:505`,
+- Where: all viewports · `<Sketch>` at `cardDetail/CardDetail.tsx:368`; `.sketch-canvas` (`styles.css:505`,
   `width: 100%; aspect-ratio: 16 / 10`)
 - Heuristic / standard: H8 Aesthetic and minimalist design · checklist Information load
   (progressive disclosure)
@@ -106,7 +106,7 @@ the comments (F15).
 
 #### F4 [S3] Edit turns a long description into a 160 px box that opens at its end
 - Where: all viewports · `.detail-description` (`styles.css:465`, `min-height: 160px`);
-  `startEdit` (`CardDetail.tsx:187`)
+  `startEdit` (`cardDetail/CardDetail.tsx:187`)
 - Heuristic / standard: H3 User control, H6 Recognition rather than recall · checklist "Rows are
   sized to their content"
 - Problem: the rendered description is 1,079 px tall at 1440 (1,289 at 390); Edit replaces it with a 160 px
@@ -120,7 +120,7 @@ the comments (F15).
 
 #### F5 [S3] On a phone the card title is cut to its first 34 characters
 - Where: mobile 390 (wider viewports cut longer titles the same way) · `.detail-title` is a one-line `<input>`
-  (`CardDetail.tsx:291`, `styles.css:403`)
+  (`cardDetail/CardDetail.tsx:291`, `styles.css:403`)
 - Heuristic / standard: content truth · H1 / H8
 - Problem: the 65-char fixture title shows as "Card pop-up review fixture: a long" with no ellipsis
   (613 px of text in a 316 px field, `summary.md` layout); the rest is reachable only by focusing
@@ -158,7 +158,7 @@ the comments (F15).
 
 #### F8 [S2] A markdown h1 is as big as the card title
 - Where: all viewports · `.markdown h1` 1.25rem / 600 (`styles.css:1002`) = `.detail-title` 1.25rem /
-  600 (`styles.css:403`); section labels are `h3` (`CardDetail.tsx` "Description", "Comments", …)
+  600 (`styles.css:403`); section labels are `h3` (`cardDetail/CardDetail.tsx` "Description", "Comments", …)
 - Heuristic / standard: H8 (hierarchy) · WCAG 1.3.1 (heading order, best practice)
 - Problem: "What this card covers" (20 px) reads as a second card title right under the real one.
   The description's `h1`/`h2` also sit under an `h3` section label.
@@ -168,7 +168,7 @@ the comments (F15).
 - Affects: any description with headings.
 
 #### F9 [S2] Two different "Done" controls, 42 px apart
-- Where: all viewports, Edit mode · the "Done" checkbox (`CardDetail.tsx:304`, marks the card done)
+- Where: all viewports, Edit mode · the "Done" checkbox (`cardDetail/CardDetail.tsx:304`, marks the card done)
   and the "Done" button that leaves Edit (`.detail-edit-done`, `:329`)
 - Heuristic / standard: H4 Consistency and standards · checklist "an action keeps its name"
 - Problem: in Edit mode the header's "Done" (card state) and the description's "Done" (stop editing)
@@ -178,7 +178,7 @@ the comments (F15).
 - Affects: writers, in Edit mode.
 
 #### F10 [S2] "Delete card" is the loudest control in the header
-- Where: all viewports · `.card-delete` (`CardDetail.tsx:315`; `styles.css:446`, `#c9372c` border
+- Where: all viewports · `.card-delete` (`cardDetail/CardDetail.tsx:315`; `styles.css:446`, `#c9372c` border
   and text) at the header's top right, 55 px under the close button
 - Heuristic / standard: H5 Error prevention · von Restorff, Fitts (destructive next to frequent)
 - Problem: the only coloured control in the header is the destructive one, next to ×; it draws the
@@ -212,7 +212,7 @@ the comments (F15).
 - Affects: descriptions and comments with long code lines.
 
 #### F13 [S2] The same person is "anon" in Comments and "You" in History
-- Where: all viewports · `.comment-author` renders the stored author (`CardDetail.tsx:379`; the web
+- Where: all viewports · `.comment-author` renders the stored author (`cardDetail/CardDetail.tsx:379`; the web
   UI never passes one, so `boardCore.ts:314` stores "anon"); History uses `eventWho` → "You"
 - Heuristic / standard: H4 Consistency and standards
 - Problem: 4 comments by "anon" next to 4 History rows "You commented" from the same device.
@@ -238,7 +238,7 @@ the comments (F15).
 - Affects: all cards.
 
 #### F15 [S1] History repeats every comment
-- Where: all viewports · `.card-history` (`CardDetail.tsx`, History section)
+- Where: all viewports · `.card-history` (`cardDetail/CardDetail.tsx`, History section)
 - Heuristic / standard: H8 · checklist Information load
 - Problem: 4 of 5 History rows are "You commented", duplicating the Comments list right beside it.
 - Evidence: `baseline/desktop-open.png`, `tablet-tile-3.png`.
@@ -317,25 +317,25 @@ violation. Before = `baseline/` (copied to `/tmp/riftpipe-ux/card-modal/loop-1/b
   that changes only when another card, or none, is open) and `App.tsx:1172`
   `<Show when={openCard()} keyed>{(c) => <CardDetail project={c.project} id={c.id} …/>}`. A closed or
   replaced `CardDetail` keeps saving to its own card and never reads `null`. The now-dead
-  "leave Edit when the id changes" effect is gone (`CardDetail.tsx`). Regression e2e:
+  "leave Edit when the id changes" effect is gone (`cardDetail/CardDetail.tsx`). Regression e2e:
   `e2e/card-modal.mjs:136` step 7 (a 3,300-char description, Edit → Done → Esc → open another card
   at once: its `card.md` is unchanged, it shows no description, no page error).
-- **F2 [S3]** → `aria-label="Card title"` (`CardDetail.tsx:309`), a visible
+- **F2 [S3]** → `aria-label="Card title"` (`cardDetail/CardDetail.tsx:309`), a visible
   `<label class="attach-label" for="card-attach-input">Attach files</label>` (`:511`, in
   `.attach-field`, `styles.css:564`), `aria-label="Add a comment"` (`:444`), `aria-label="Add a tag"`
   (`:474`).
 - **F3 [S3]** → Sketch is a disclosure: a `.sketch-toggle` button ("Show"/"Hide",
-  `aria-expanded`, `CardDetail.tsx:393`) mounts the toolbar and canvas. It starts shown when the card
+  `aria-expanded`, `cardDetail/CardDetail.tsx:393`) mounts the toolbar and canvas. It starts shown when the card
   has a stroke log from any writer and opens when one arrives (`hasSketch`/`isSketchOf`,
-  `Sketch.tsx:128`, `:134`; `CardDetail.tsx:206`). **E2e changed:** `sketch-two-browser.mjs:102`
+  `Sketch.tsx:128`, `:134`; `cardDetail/CardDetail.tsx:206`). **E2e changed:** `sketch-two-browser.mjs:102`
   `openCard` clicks the toggle when it is collapsed.
 - **F4 [S3]** → `.detail-description` has `field-sizing: content; max-height: 70dvh`
   (`styles.css:479`), and `startEdit` focuses without scrolling and puts the caret and scroll at the
-  top (`CardDetail.tsx:194`).
+  top (`cardDetail/CardDetail.tsx:194`).
 - **F5 [S3]** → the title is a one-row `<textarea class="detail-title" rows=1>` with
   `field-sizing: content; resize: none; overflow: hidden` (`styles.css:415`; without field-sizing it
   stays one line, `:420`). Enter blurs it (ends the edit) and a pasted newline becomes a space
-  (`CardDetail.tsx:306`). The e2e read `.value`/`inputValue()`, which a textarea keeps.
+  (`cardDetail/CardDetail.tsx:306`). The e2e read `.value`/`inputValue()`, which a textarea keeps.
 - **F12 [S2]** → `codePlugin.hydrate` makes every code block `tabindex=0`, `role="region"`,
   `aria-label="Code, <lang>"` (`markdownPlugins.ts:15`), with a focus ring
   `pre.md-code:focus-visible` (`styles.css:1064`). Unit test: `markdownPlugins.test.ts`
@@ -373,7 +373,7 @@ Shots compared side by side:
 
 ### New findings
 - **N1 [S2] A viewer is offered "Attach files".** All viewports, view-only (Viewer) card ·
-  `CardDetail.tsx:511` (`.attach-field` is not inside `<Show when={!ro()}>`, unlike Edit, Insert,
+  `cardDetail/CardDetail.tsx:511` (`.attach-field` is not inside `<Show when={!ro()}>`, unlike Edit, Insert,
   Delete and the comment form) · H5 Error prevention. A file picked there can't sync. Fix: render
   `.attach-field` only when `!ro()`. (Found in the code; the harness shoots the writer role only.)
 - **N2 [S1] Code blocks that don't scroll are Tab stops too.** Desktop, `kbd-07.png` (the `rust`
@@ -406,17 +406,17 @@ The S2s of reading and layout (F6–F11) and N1. Before = `loop-1/after` (copied
   `ch` of the UI font is wide) and changed nothing, so it was replaced.
 - **F8 [S2]** → description headings scale under the 1.25rem title: `h1 1.125rem`, `h2 1rem`,
   `h3 .9375rem`, `h4–h6 .875rem` (`styles.css:1078`).
-- **F9 [S2]** → the Edit-mode button reads "Done editing" (`CardDetail.tsx:349`, class unchanged).
+- **F9 [S2]** → the Edit-mode button reads "Done editing" (`cardDetail/CardDetail.tsx:349`, class unchanged).
 - **F10 [S2]** → "Delete card" moved from the header to the end of `.card-side` (after History,
-  `CardDetail.tsx:558`), a quiet outlined button in `--muted` that turns `--danger` (new `:root`
+  `cardDetail/CardDetail.tsx:558`), a quiet outlined button in `--muted` that turns `--danger` (new `:root`
   token `#b3261e`, 6.54:1 on #fff) on hover and focus (`styles.css:487`). The `confirm()` stays.
-- **F11 [S2]** → × moved out of the header into `.card-modal-bar` (`CardDetail.tsx:285`). Above
+- **F11 [S2]** → × moved out of the header into `.card-modal-bar` (`cardDetail/CardDetail.tsx:285`). Above
   640 px the bar is `display: contents` and × sits in the dialog's corner as before
   (`styles.css:405`); at ≤ 640 px the bar is sticky at the top with the card background and a
   bottom rule, × 40×40 (`styles.css:381`). A first try with a `position: fixed` round × covered the
   comments' Delete buttons while scrolling (`loop-2` first run, `mobile-tile-2.png`), so the bar
   replaced it.
-- **N1 [S2]** → `.attach-field` renders only for writers (`CardDetail.tsx:508`). **E2e changed:**
+- **N1 [S2]** → `.attach-field` renders only for writers (`cardDetail/CardDetail.tsx:508`). **E2e changed:**
   `card-images.mjs` step 7 now also checks the viewer has no `.attach-input`.
 - Also fixed on the way: × had no accessible name beyond "×"; it now has `aria-label="Close card"`
   and `title="Close (Esc)"`. And **F16 [S1]**: × is now the first focusable element while the card
@@ -474,8 +474,8 @@ since F14 restyles it and no earlier shot showed it.
   comment's `comment.add` event, falling back to the stored author when no event is known (an old
   comment, a log not yet synced): new pure `commentWho(evs, commentId, viewer)` in `history.ts`
   (unit test `commentWho — the comment.add event's author label, else null`), used at
-  `CardDetail.tsx:418`. The card's board-scoped event list is now one `scopedEvents()` shared by
-  Comments and History (`CardDetail.tsx:114`). `desktop-tile-1.png`: the four comments read "You",
+  `cardDetail/CardDetail.tsx:418`. The card's board-scoped event list is now one `scopedEvents()` shared by
+  Comments and History (`cardDetail/CardDetail.tsx:114`). `desktop-tile-1.png`: the four comments read "You",
   as History does.
 - **F14 [S2]** → one secondary-button rule (`styles.css:488`): Edit, Done editing, Show/Hide,
   the Sketch toolbar, comment and attachment Delete, Insert, Delete card and the native "Choose
