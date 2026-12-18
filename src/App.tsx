@@ -126,7 +126,7 @@ import { saveDeviceName, savedDeviceName } from "./deviceName.ts";
 import { isCanvasPath } from "./sketch/index.tsx";
 import { CardDetail, SubtaskProgressBar } from "./cardDetail/index.tsx";
 import { ActivityPanel } from "./history/index.tsx";
-import { inviteRequester } from "./inviteRequest.ts";
+import { inviteRequester } from "./invites/index.tsx";
 import {
   addEntry,
   AddBoardOverlays,

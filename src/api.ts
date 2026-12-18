@@ -47,7 +47,7 @@ import {
   boardIdOf,
   acceptClaimDelegation,
 } from "../wasm/pkg/kanban_wasm.js";
-import type { BoardInvite, InviteAskState, InviteRequest, InviteTarget } from "./invite.ts";
+import type { BoardInvite, InviteAskState, InviteRequest, InviteTarget } from "./invites/invite.ts";
 import { isDeleted, list, listQuarantine, read, ready, remove, restoreQuarantine, walAppend, walEntries, watch, write } from "./fs.ts";
 import { logEvent, readEvents } from "./history/events.ts";
 import { parseSiteConfig, type SiteConfig } from "./siteConfig.ts";
@@ -58,7 +58,7 @@ export * from "./board.ts";
 export * from "./projects.ts";
 export * from "./tags.ts";
 export * from "./assignee.ts";
-export * from "./invite.ts";
+export * from "./invites/invite.ts";
 // The file-tree change subscription: fires on local writes, remote merges, and
 // sibling-tab edits. The app calls `watch(() => refresh())` once.
 export { watch, read as readFile, write as writeFile, list as listDir, remove as deleteFile, listQuarantine, restoreQuarantine, boardId, readBytes, writeBytes, isFile, linkTopic, ready } from "./fs.ts";
