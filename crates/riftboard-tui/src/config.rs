@@ -29,6 +29,7 @@ pub struct CliArgs {
     pub views: Option<PathBuf>,
     pub board: Option<String>,
     pub view: Option<String>,
+    pub log_file: Option<String>,
     pub show_help: bool,
     pub show_version: bool,
 }
@@ -81,6 +82,12 @@ impl CliArgs {
                         .ok_or_else(|| "missing value for --view".to_string())?;
                     out.view = Some(val);
                 }
+                "--log-file" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| "missing value for --log-file".to_string())?;
+                    out.log_file = Some(val);
+                }
                 other => {
                     if let Some(val) = other.strip_prefix("--dir=") {
                         out.dir = Some(val.to_string());
@@ -92,6 +99,8 @@ impl CliArgs {
                         out.board = Some(val.to_string());
                     } else if let Some(val) = other.strip_prefix("--view=") {
                         out.view = Some(val.to_string());
+                    } else if let Some(val) = other.strip_prefix("--log-file=") {
+                        out.log_file = Some(val.to_string());
                     } else {
                         return Err(format!("unknown argument: {other}"));
                     }
@@ -125,6 +134,7 @@ pub fn usage_text() -> String {
          \x20   --views <path>     Path to tui.toml saved-views config\n\
          \x20   --board <slug>     Initial active board (TUI) or board filter (decisions)\n\
          \x20   --view <id>        Initial saved view id (overrides default_view)\n\
+         \x20   --log-file <path>  Diagnostic log file path (or 'off'; env: RIFTBOARD_TUI_LOG)\n\
          \x20   --json             Emit structured JSON (with `decisions` subcommand)\n\
          \x20   -V, --version      Print version and exit\n\
          \x20   -h, --help         Print help and exit\n",
@@ -462,5 +472,17 @@ web_url = "https://board.example.test/"
         assert_eq!(resolve_effective_author(None, Some("bob")), "bob");
         assert_eq!(resolve_effective_author(None, Some("  ")), "owner");
         assert_eq!(resolve_effective_author(None, None), "owner");
+    }
+
+    #[test]
+    fn cli_args_parse_log_file_flag_and_equals_form() {
+        let parsed = CliArgs::parse(["--log-file", "/tmp/custom.log"]).unwrap();
+        assert_eq!(parsed.log_file.as_deref(), Some("/tmp/custom.log"));
+
+        let parsed_eq = CliArgs::parse(["--log-file=off"]).unwrap();
+        assert_eq!(parsed_eq.log_file.as_deref(), Some("off"));
+
+        assert!(CliArgs::parse(["--log-file"]).is_err());
+        assert!(usage_text().contains("--log-file <path>"));
     }
 }

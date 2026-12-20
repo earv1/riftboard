@@ -1,5 +1,6 @@
 import { eventLine, eventsDir, logPath, nextSegmentSeq, planAppend, segmentPath } from "../src/history/eventLog.ts";
 import type { DiskFs } from "./denoFs.ts";
+import { VERSION } from "./version.ts";
 
 const hex = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
 
@@ -86,7 +87,7 @@ export function cliEventLogger(
   now = () => new Date().toISOString(),
 ) {
   return async (kind: string, data: Record<string, unknown>, project: string): Promise<void> => {
-    const line = eventLine(now(), device, kind, { ...data, author });
+    const line = eventLine(now(), device, kind, { ...data, author, client: "cli", clientVersion: VERSION });
     const path = logPath(project, device);
     await lock(`${eventsDir(project)}/.${device}.lock`, async () => {
       const planned = planAppend((await fs.read(path)) ?? "", line);

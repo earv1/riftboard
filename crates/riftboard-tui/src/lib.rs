@@ -4,5 +4,6 @@ pub mod actions;
 pub mod app;
 pub mod config;
 pub mod decisions_cmd;
+pub mod diag_log;
 pub mod store;
 pub mod ui;

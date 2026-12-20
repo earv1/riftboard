@@ -51,6 +51,14 @@ export function eventWho(e: HistoryEvent, v: Viewer): string {
   return a ? `${a.slice(0, 40)} (via ${label})` : label;
 }
 
+/** Client provenance label for an event (e.g. `"tui 0.2.0"`, `"cli 0.2.0"`, `"web 0.2.0"`, or just
+ *  `client` if version is absent). Returns `null` when `client` is missing or not a non-empty string. */
+export function eventClient(e: HistoryEvent): string | null {
+  const client = typeof e.client === "string" ? e.client.trim().slice(0, 32) : "";
+  if (!client) return null;
+  const version = typeof e.clientVersion === "string" ? e.clientVersion.trim().slice(0, 32) : "";
+  return version ? `${client} ${version}` : client;
+}
 /** Who wrote comment `commentId`, labelled as History labels it (`eventWho` of the
  *  `comment.add` event naming it), or null when no such event is known. */
 export function commentWho(evs: HistoryEvent[], commentId: string, v: Viewer): string | null {

@@ -6,6 +6,7 @@
 import { logEvent as wasmLogEvent, readEvents as wasmReadEvents } from "../../wasm/pkg/kanban_wasm.js";
 import { ready, watchSiblings } from "../fs.ts";
 import { affectsEventLog, isEventLogPath } from "./history.ts";
+import { VERSION } from "../../cli/version.ts";
 
 export type RiftEvent = {
   ts: string;
@@ -18,7 +19,7 @@ export type RiftEvent = {
  *  its tree root) when `project` is omitted. */
 export async function logEvent(kind: string, data: Record<string, unknown> = {}, project?: string): Promise<void> {
   await ready();
-  await wasmLogEvent(kind, JSON.stringify(data), project);
+  await wasmLogEvent(kind, JSON.stringify({ client: "web", clientVersion: VERSION, ...data }), project);
 }
 
 /** The live board's slug (`board.ts`'s `setBoards` registers it); "" before one is open. */

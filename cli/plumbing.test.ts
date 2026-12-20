@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { denoFs } from "./denoFs.ts";
 import { cliEventLogger, deviceIdFor, installId, withFileLock } from "./cliEvents.ts";
 import { resolveConfig } from "./config.ts";
+import { VERSION } from "./version.ts";
 
 async function withTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
   const dir = await Deno.makeTempDir();
@@ -44,6 +45,8 @@ Deno.test("cliEventLogger — appends with author, per-project dir, rotates at 1
     assert.equal(lines.length, 2);
     for (const l of lines) {
       assert.equal(l.author, "agent-1");
+      assert.equal(l.client, "cli");
+      assert.equal(l.clientVersion, VERSION);
       assert.equal("project" in l, false);
     }
     assert.deepEqual(lines.map((l) => l.kind), ["card.create", "card.move"]);
