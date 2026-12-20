@@ -5,6 +5,15 @@ All notable changes to riftboard are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-20
+
+### Added
+- Client provenance (`client`: `"web"`, `"cli"`, or `"tui"`, plus `clientVersion`) on every synced event log entry across the web app, Deno CLI, and `riftboard-tui`, surfaced via `eventClient()` and the Activity panel tooltip (`riftpipe/tk_770d1af5`).
+- Rotating local diagnostic log (`tui.log`, 1 MiB cap with `.1` backup, configurable via `--log-file` / `RIFTBOARD_TUI_LOG` / `XDG_STATE_HOME`) and terminal-safe panic hook in `riftboard-tui` (`riftpipe/tk_770d1af5`).
+
+### Changed
+- Upgraded `riftpipe` dependency from `v0.1.19` to `v0.1.21` (protocol v10 `Hello`-first diffing, 3-lane `OutQueue` pacing, `StateDigest`/`ResyncRequest` out-of-sync recovery, WAL in-place tail appends + incremental `prefix_hash` cache, `ScopedHello`, and `TreePeer` stat-skip).
+
 ## [0.2.0] - 2026-12-20
 
 ### Fixed
