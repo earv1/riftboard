@@ -14,7 +14,7 @@ Two options were compared:
 
 | Criterion | Option A: Rust (`ratatui`) on `riftpipe` crates | Option B: Deno TUI on `cli/` + `src/` + `riftpipe boards run` |
 |---|---|---|
-| **Code sharing with web & CLI** | **None.** riftboard moved its domain model out of Rust into TS (`src/boardFormat.ts`, `src/boardCore.ts`, `src/subtasks.ts`, `src/tags.ts`, `src/worker.ts`, `src/seen.ts`, `src/archive.ts`, `vendor/riftpipe/rows.ts`). Rust must reimplement and track every format/merge rule twice. | **~100%.** Imports `src/boardCore.ts`, `src/boardReload.ts`, `src/subtasks.ts`, `src/seen.ts`, `cli/denoFs.ts`, `cli/cliEvents.ts`, `cli/boardList.ts`, `cli/query.ts`, `cli/syncState.ts` directly. One `src/decisions.ts` parser serves TUI, CLI, and web. |
+| **Code sharing with web & CLI** | **None.** riftboard moved its domain model out of Rust into TS (`src/boardFormat.ts`, `src/boardCore.ts`, `src/cardDetail/subtasks.ts`, `src/tags.ts`, `src/worker.ts`, `src/seen.ts`, `src/archive.ts`, `vendor/riftpipe/rows.ts`). Rust must reimplement and track every format/merge rule twice. | **~100%.** Imports `src/boardCore.ts`, `src/boardReload.ts`, `src/cardDetail/subtasks.ts`, `src/seen.ts`, `cli/denoFs.ts`, `cli/cliEvents.ts`, `cli/boardList.ts`, `cli/query.ts`, `cli/syncState.ts` directly. One `src/decisions.ts` parser serves TUI, CLI, and web. |
 | **Live-sync latency** | Cannot embed a second riftpipe peer on `~/boards/<slug>`: `riftpipe boards run` holds `~/.config/riftpipe/boards-run.lock` and per-board `.riftpipe-peer.lock` (`riftpipe/src/sync/control.rs`). Running a rival peer collides on the lock; replacing `boards run` kills sync whenever the Rex pane closes. So Rust still watches disk via `notify` (~20–80 ms). | Same filesystem path: `riftpipe boards run` syncs peers to disk atomically; `Deno.watchFs` (FSEvents/inotify) triggers `boardReload.changed(path)` to reread only the changed card (~20–80 ms). Also picks up local agent `riftboard` and `$EDITOR` writes immediately. |
 | **Device identity** | Shares riftpipe's sync identity only if it delegates sync to `riftpipe boards run` (otherwise needs separate device approval on restricted boards). Must reimplement `cli/cliEvents.ts` (`install-id` + sha256 log naming + `.<device>.lock` + 16 KiB segment rotation). | Shares **both** identities automatically: `riftpipe boards run` owns the Ed25519 signing/sealing key + OS keychain + `boards.toml` approvals; `cli/cliEvents.ts` gives the exact `install-id` event-log device id so `src/seen.ts` ignores this device's own edits. |
 | **Binary distribution & CI** | Second release binary (~10–35 MB), new native Cargo workspace in riftboard, 4-target cross-compilation in `.github/workflows/release.yml` (currently only builds `wasm32` Rust), plus coupling to unpublished `riftpipe` crate internals. | Ships inside the existing `riftboard` binary (`riftboard tui`) via the existing `deno bundle` + `deno compile --no-config` 4-target release pipeline (~0 MB incremental size, zero new CI jobs, tested by `deploy/ci/gate.sh`). |
@@ -217,7 +217,7 @@ In **List / Board views** (60–80 cols):
 
 ### Keyboard map
 
-Aligns with web `src/shortcuts.ts` (`n`, `/`, `[`, `]`, `Enter`, `Esc`, `?`) plus vim motion:
+Aligns with web `src/settings/shortcuts.ts` (`n`, `/`, `[`, `]`, `Enter`, `Esc`, `?`) plus vim motion:
 
 | Context | Key | Action |
 |---|---|---|
