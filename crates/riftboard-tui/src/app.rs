@@ -22,6 +22,7 @@ pub enum Screen {
         board: String,
         card_id: String,
         scroll: u16,
+        focused_subtask: Option<usize>,
     },
 }
 
@@ -30,10 +31,17 @@ pub enum Screen {
 pub enum Overlay {
     None,
     Help,
-    BoardPicker { selected: usize },
+    BoardPicker {
+        selected: usize,
+    },
+    ColumnPicker {
+        board: String,
+        card_id: String,
+        selected: usize,
+    },
 }
 
-/// Input handling mode for the main list screen.
+/// Input handling mode for inline prompts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputMode {
     Normal,
@@ -42,6 +50,21 @@ pub enum InputMode {
         board: String,
         card_id: String,
         slug: Option<String>,
+        buffer: String,
+    },
+    Comment {
+        board: String,
+        card_id: String,
+        buffer: String,
+    },
+    EditTags {
+        board: String,
+        card_id: String,
+        buffer: String,
+    },
+    NewCard {
+        board: String,
+        column: String,
         buffer: String,
     },
 }
@@ -93,6 +116,53 @@ pub enum AppEffect {
         answer: DecisionAnswerInput,
     },
     UndoDecision(PostedDecision),
+    AddComment {
+        board: String,
+        card_id: String,
+        text: String,
+    },
+    ToggleSubtask {
+        board: String,
+        card_id: String,
+        subtask_index: usize,
+    },
+    MoveCard {
+        board: String,
+        card_id: String,
+        column: String,
+    },
+    MoveCardStep {
+        board: String,
+        card_id: String,
+        delta: isize,
+    },
+    ToggleDone {
+        board: String,
+        card_id: String,
+    },
+    SetTags {
+        board: String,
+        card_id: String,
+        raw_tags: String,
+    },
+    CreateCard {
+        board: String,
+        column: String,
+        title: String,
+    },
+    CopyCardLink {
+        board: String,
+        card_id: String,
+    },
+    OpenCardLink {
+        board: String,
+        card_id: String,
+    },
+    EditCard {
+        board: String,
+        card_id: String,
+    },
+    EditTuiConfig,
 }
 
 /// Pure TUI state.
@@ -228,15 +298,26 @@ impl App {
             self.active_column = cols.len() - 1;
         }
 
-        // If detail card disappeared, return to list.
+        // If detail card disappeared, return to list; otherwise keep focused_subtask in bounds.
         if let Screen::Detail {
             ref board,
             ref card_id,
+            ref mut focused_subtask,
             ..
         } = self.screen
         {
-            if store.get_card(board, card_id).is_none() {
-                self.screen = Screen::List;
+            match store.get_card(board, card_id) {
+                None => {
+                    self.screen = Screen::List;
+                }
+                Some(stored) => {
+                    let total = stored.card.subtasks.total;
+                    if total == 0 {
+                        *focused_subtask = None;
+                    } else {
+                        *focused_subtask = Some(focused_subtask.unwrap_or(0).min(total - 1));
+                    }
+                }
             }
         }
 
@@ -359,6 +440,18 @@ impl App {
         }
     }
 
+    /// Select `(board, card_id)` in `self.rows` if visible. Returns `true` if found.
+    pub fn select_card(&mut self, board_slug: &str, card_id: &str) -> bool {
+        if let Some(idx) = self.rows.iter().position(|r| {
+            matches!(r, ListRow::Card { board, card_id: id, .. } if board == board_slug && id == card_id)
+        }) {
+            self.selected_row = idx;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Handle one keyboard event and return any side effect for the caller to execute.
     pub fn handle_key(&mut self, key: KeyEvent, store: &BoardStore) -> AppEffect {
         self.handle_key_at(key, store, Instant::now())
@@ -372,7 +465,7 @@ impl App {
         }
 
         // Overlays capture keys first.
-        match self.overlay {
+        match self.overlay.clone() {
             Overlay::Help => {
                 match key.code {
                     KeyCode::Esc | KeyCode::Char('?') | KeyCode::Enter | KeyCode::Char('q') => {
@@ -385,27 +478,34 @@ impl App {
             Overlay::BoardPicker { selected } => {
                 return self.handle_board_picker_key(key, selected, store);
             }
+            Overlay::ColumnPicker {
+                board,
+                card_id,
+                selected,
+            } => {
+                return self.handle_column_picker_key(key, board, card_id, selected, store);
+            }
             Overlay::None => {}
         }
 
-        // Detail screen keys.
-        if matches!(self.screen, Screen::Detail { .. }) {
-            return self.handle_detail_key(key, store);
-        }
-
-        // Search input mode.
-        if matches!(self.input_mode, InputMode::Search) {
-            return self.handle_search_key(key, store);
-        }
-
-        // Inline free-text decision answer mode (`a` in Decisions view).
-        if matches!(self.input_mode, InputMode::DecisionAnswer { .. }) {
-            return self.handle_decision_answer_key(key);
+        // Inline input prompts capture keys before screen-level navigation (so `c`/`t` work in Detail too).
+        match self.input_mode {
+            InputMode::Search => return self.handle_search_key(key, store),
+            InputMode::DecisionAnswer { .. } => return self.handle_decision_answer_key(key),
+            InputMode::Comment { .. } => return self.handle_comment_key(key),
+            InputMode::EditTags { .. } => return self.handle_edit_tags_key(key),
+            InputMode::NewCard { .. } => return self.handle_new_card_key(key),
+            InputMode::Normal => {}
         }
 
         // Explicit `[y/N]` confirmation gate when `confirm_decision = true`.
         if self.pending_confirm.is_some() {
             return self.handle_decision_confirm_key(key);
+        }
+
+        // Detail screen keys.
+        if matches!(self.screen, Screen::Detail { .. }) {
+            return self.handle_detail_key(key, store);
         }
 
         // Normal list screen keys.
@@ -462,8 +562,159 @@ impl App {
         AppEffect::None
     }
 
-    fn handle_detail_key(&mut self, key: KeyEvent, _store: &BoardStore) -> AppEffect {
-        let Screen::Detail { ref mut scroll, .. } = self.screen else {
+    fn handle_column_picker_key(
+        &mut self,
+        key: KeyEvent,
+        board: String,
+        card_id: String,
+        selected: usize,
+        store: &BoardStore,
+    ) -> AppEffect {
+        let cols: Vec<String> = store
+            .boards
+            .get(&board)
+            .map(|b| b.columns.clone())
+            .unwrap_or_default();
+        if cols.is_empty() {
+            self.overlay = Overlay::None;
+            return AppEffect::None;
+        }
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('m') => {
+                self.overlay = Overlay::None;
+            }
+            KeyCode::Char('q') => return AppEffect::Quit,
+            KeyCode::Char('j') | KeyCode::Down => {
+                let next = (selected + 1).min(cols.len() - 1);
+                self.overlay = Overlay::ColumnPicker {
+                    board,
+                    card_id,
+                    selected: next,
+                };
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                let next = selected.saturating_sub(1);
+                self.overlay = Overlay::ColumnPicker {
+                    board,
+                    card_id,
+                    selected: next,
+                };
+            }
+            KeyCode::Enter => {
+                self.overlay = Overlay::None;
+                if let Some(column) = cols.get(selected).cloned() {
+                    return AppEffect::MoveCard {
+                        board,
+                        card_id,
+                        column,
+                    };
+                }
+            }
+            KeyCode::Char(c @ '1'..='9') => {
+                let idx = (c as usize) - ('1' as usize);
+                if let Some(column) = cols.get(idx).cloned() {
+                    self.overlay = Overlay::None;
+                    return AppEffect::MoveCard {
+                        board,
+                        card_id,
+                        column,
+                    };
+                }
+            }
+            _ => {}
+        }
+        AppEffect::None
+    }
+
+    /// Handle card-scoped quick actions shared between List and Detail screens.
+    /// Returns `Some(effect)` if the key was consumed, `None` otherwise.
+    fn handle_card_action_key(
+        &mut self,
+        key: KeyEvent,
+        board: String,
+        card_id: String,
+        store: &BoardStore,
+    ) -> Option<AppEffect> {
+        match key.code {
+            KeyCode::Char('c') => {
+                self.status_message = None;
+                self.input_mode = InputMode::Comment {
+                    board,
+                    card_id,
+                    buffer: String::new(),
+                };
+                Some(AppEffect::None)
+            }
+            KeyCode::Char('[') => Some(AppEffect::MoveCardStep {
+                board,
+                card_id,
+                delta: -1,
+            }),
+            KeyCode::Char(']') => Some(AppEffect::MoveCardStep {
+                board,
+                card_id,
+                delta: 1,
+            }),
+            KeyCode::Char('m') => {
+                if let Some(b) = store.boards.get(&board) {
+                    if !b.columns.is_empty() {
+                        let current = store
+                            .get_card(&board, &card_id)
+                            .and_then(|s| b.columns.iter().position(|c| c == &s.card.column))
+                            .unwrap_or(0);
+                        self.overlay = Overlay::ColumnPicker {
+                            board,
+                            card_id,
+                            selected: current,
+                        };
+                    }
+                }
+                Some(AppEffect::None)
+            }
+            KeyCode::Char('x') => Some(AppEffect::ToggleDone { board, card_id }),
+            KeyCode::Char('t') => {
+                let prefill = store
+                    .get_card(&board, &card_id)
+                    .map(|s| s.card.tags.join(" "))
+                    .unwrap_or_default();
+                self.status_message = None;
+                self.input_mode = InputMode::EditTags {
+                    board,
+                    card_id,
+                    buffer: prefill,
+                };
+                Some(AppEffect::None)
+            }
+            KeyCode::Char('o') => Some(AppEffect::CopyCardLink { board, card_id }),
+            KeyCode::Char('O') => Some(AppEffect::OpenCardLink { board, card_id }),
+            KeyCode::Char('e') => Some(AppEffect::EditCard { board, card_id }),
+            _ => None,
+        }
+    }
+
+    fn handle_detail_key(&mut self, key: KeyEvent, store: &BoardStore) -> AppEffect {
+        let (board, card_id) = match &self.screen {
+            Screen::Detail { board, card_id, .. } => (board.clone(), card_id.clone()),
+            Screen::List => return AppEffect::None,
+        };
+
+        // Shared card quick actions (`c`, `[`, `]`, `m`, `x`, `t`, `o`, `O`, `e`).
+        if let Some(effect) = self.handle_card_action_key(key, board.clone(), card_id.clone(), store)
+        {
+            return effect;
+        }
+
+        let subtask_total = store
+            .get_card(&board, &card_id)
+            .map(|s| s.card.subtasks.total)
+            .unwrap_or(0);
+
+        let Screen::Detail {
+            ref mut scroll,
+            ref mut focused_subtask,
+            ..
+        } = self.screen
+        else {
             return AppEffect::None;
         };
         match key.code {
@@ -477,6 +728,37 @@ impl App {
             KeyCode::Char('r') => {
                 self.status_message = Some("Reloading…".to_string());
                 return AppEffect::ForceRescan;
+            }
+            KeyCode::Tab => {
+                if subtask_total > 0 {
+                    let next = match *focused_subtask {
+                        Some(idx) => (idx + 1) % subtask_total,
+                        None => 0,
+                    };
+                    *focused_subtask = Some(next);
+                }
+            }
+            KeyCode::BackTab => {
+                if subtask_total > 0 {
+                    let next = match *focused_subtask {
+                        Some(idx) => (idx + subtask_total - 1) % subtask_total,
+                        None => subtask_total - 1,
+                    };
+                    *focused_subtask = Some(next);
+                }
+            }
+            KeyCode::Char(' ') => {
+                if subtask_total == 0 {
+                    self.status_message = Some("No subtasks on this card".to_string());
+                } else {
+                    let idx = focused_subtask.unwrap_or(0).min(subtask_total - 1);
+                    *focused_subtask = Some(idx);
+                    return AppEffect::ToggleSubtask {
+                        board,
+                        card_id,
+                        subtask_index: idx,
+                    };
+                }
             }
             KeyCode::Char('j') | KeyCode::Down => {
                 *scroll = scroll.saturating_add(1);
@@ -501,6 +783,124 @@ impl App {
             }
             KeyCode::Char('G') | KeyCode::End => {
                 *scroll = u16::MAX;
+            }
+            _ => {}
+        }
+        AppEffect::None
+    }
+
+    fn handle_comment_key(&mut self, key: KeyEvent) -> AppEffect {
+        match key.code {
+            KeyCode::Esc => {
+                self.input_mode = InputMode::Normal;
+                self.status_message = Some("Cancelled".to_string());
+            }
+            KeyCode::Enter => {
+                let InputMode::Comment {
+                    board,
+                    card_id,
+                    buffer,
+                } = std::mem::replace(&mut self.input_mode, InputMode::Normal)
+                else {
+                    return AppEffect::None;
+                };
+                let trimmed = buffer.trim().to_string();
+                if trimmed.is_empty() {
+                    self.status_message = Some("Empty comment cancelled".to_string());
+                    return AppEffect::None;
+                }
+                return AppEffect::AddComment {
+                    board,
+                    card_id,
+                    text: trimmed,
+                };
+            }
+            KeyCode::Backspace => {
+                if let InputMode::Comment { ref mut buffer, .. } = self.input_mode {
+                    buffer.pop();
+                }
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                if let InputMode::Comment { ref mut buffer, .. } = self.input_mode {
+                    buffer.push(c);
+                }
+            }
+            _ => {}
+        }
+        AppEffect::None
+    }
+
+    fn handle_edit_tags_key(&mut self, key: KeyEvent) -> AppEffect {
+        match key.code {
+            KeyCode::Esc => {
+                self.input_mode = InputMode::Normal;
+                self.status_message = Some("Cancelled".to_string());
+            }
+            KeyCode::Enter => {
+                let InputMode::EditTags {
+                    board,
+                    card_id,
+                    buffer,
+                } = std::mem::replace(&mut self.input_mode, InputMode::Normal)
+                else {
+                    return AppEffect::None;
+                };
+                return AppEffect::SetTags {
+                    board,
+                    card_id,
+                    raw_tags: buffer,
+                };
+            }
+            KeyCode::Backspace => {
+                if let InputMode::EditTags { ref mut buffer, .. } = self.input_mode {
+                    buffer.pop();
+                }
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                if let InputMode::EditTags { ref mut buffer, .. } = self.input_mode {
+                    buffer.push(c);
+                }
+            }
+            _ => {}
+        }
+        AppEffect::None
+    }
+
+    fn handle_new_card_key(&mut self, key: KeyEvent) -> AppEffect {
+        match key.code {
+            KeyCode::Esc => {
+                self.input_mode = InputMode::Normal;
+                self.status_message = Some("Cancelled".to_string());
+            }
+            KeyCode::Enter => {
+                let InputMode::NewCard {
+                    board,
+                    column,
+                    buffer,
+                } = std::mem::replace(&mut self.input_mode, InputMode::Normal)
+                else {
+                    return AppEffect::None;
+                };
+                let trimmed = buffer.trim().to_string();
+                if trimmed.is_empty() {
+                    self.status_message = Some("Empty title cancelled".to_string());
+                    return AppEffect::None;
+                }
+                return AppEffect::CreateCard {
+                    board,
+                    column,
+                    title: trimmed,
+                };
+            }
+            KeyCode::Backspace => {
+                if let InputMode::NewCard { ref mut buffer, .. } = self.input_mode {
+                    buffer.pop();
+                }
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                if let InputMode::NewCard { ref mut buffer, .. } = self.input_mode {
+                    buffer.push(c);
+                }
             }
             _ => {}
         }
@@ -829,20 +1229,77 @@ impl App {
                         self.rebuild(store);
                     }
                     Some(ListRow::Card { board, card_id, .. }) => {
+                        let focused_subtask = store
+                            .get_card(&board, &card_id)
+                            .and_then(|s| (s.card.subtasks.total > 0).then_some(0));
                         self.screen = Screen::Detail {
                             board: board.clone(),
                             card_id: card_id.clone(),
                             scroll: 0,
+                            focused_subtask,
                         };
                         return AppEffect::MarkSeen { board, card_id };
                     }
                     None => {}
                 }
             }
-            _ => {}
+            KeyCode::Char('n') => {
+                if let Some((board, column)) = self.new_card_target(store) {
+                    self.status_message = None;
+                    self.input_mode = InputMode::NewCard {
+                        board,
+                        column,
+                        buffer: String::new(),
+                    };
+                } else {
+                    self.status_message =
+                        Some("No board available to create a card".to_string());
+                }
+            }
+            KeyCode::Char('E') => {
+                return AppEffect::EditTuiConfig;
+            }
+            _ => {
+                if let Some((board, card_id)) = self
+                    .selected_card()
+                    .map(|(b, c)| (b.to_string(), c.to_string()))
+                {
+                    if let Some(effect) =
+                        self.handle_card_action_key(key, board, card_id, store)
+                    {
+                        return effect;
+                    }
+                }
+            }
         }
 
         AppEffect::None
+    }
+
+    /// Resolve the default `(board_slug, column)` target for creating a new card (`n`).
+    fn new_card_target(&self, store: &BoardStore) -> Option<(String, String)> {
+        let is_board_view = self.current_view(store).map(|v| v.kind) == Some(ViewKind::Board);
+        if is_board_view {
+            if let Some(slug) = self.active_board.as_deref() {
+                if let Some(board) = store.boards.get(slug) {
+                    let cols = self.active_board_columns(store);
+                    let col = cols
+                        .get(self.active_column)
+                        .filter(|c| c.as_str() != UNKNOWN_COLUMN)
+                        .cloned()
+                        .or_else(|| board.columns.first().cloned())?;
+                    return Some((slug.to_string(), col));
+                }
+            }
+        }
+        let slug = self
+            .selected_card()
+            .map(|(b, _)| b.to_string())
+            .or_else(|| self.active_board.clone())
+            .or_else(|| store.boards.keys().next().cloned())?;
+        let board = store.boards.get(&slug)?;
+        let col = board.columns.first()?.clone();
+        Some((slug, col))
     }
 
     fn set_selected_group_collapsed(&mut self, collapse: bool, store: &BoardStore) {

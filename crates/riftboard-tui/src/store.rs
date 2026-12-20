@@ -14,8 +14,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use notify::{Config as NotifyConfig, Event as NotifyEvent, RecommendedWatcher, RecursiveMode, Watcher};
 use riftboard_core::board_format::{
-    card_from_files, comment_filename, live_card_from_files, parse_board_md, parse_comment,
-    patch_row_text, Card, Comment, RowFieldValue, BOARD_MD_FILE, BOARD_NAME_FILE, CARD_MD_FILE,
+    card_from_files, card_md, comment_filename, done_column, first_heading, is_done_column,
+    live_card_from_files, parse_board_md, parse_comment, patch_row_text, split_card_md, Card,
+    Comment, RowFieldValue, StructuralPatch, BOARD_MD_FILE, BOARD_NAME_FILE, CARD_MD_FILE,
     DEFAULT_COLUMNS, ROW_FILE,
 };
 use riftboard_core::decisions::{
@@ -24,7 +25,8 @@ use riftboard_core::decisions::{
 };
 use riftboard_core::reload::{plan_reload, ReloadPlan};
 use riftboard_core::seen::{is_changed, last_change_by_others, parse_iso_ms, CardEvent, SeenStore};
-use riftboard_core::tags::{tag_changes, OWNER_DECISION};
+use riftboard_core::subtasks::{parse_subtasks, set_subtask_done_matching};
+use riftboard_core::tags::{clean_tags, tag_changes, TagChanges, OWNER_DECISION};
 use riftboard_core::views::{CardViewItem, TuiConfig};
 use riftpipe::boards::list::{BoardEntry, BoardList, LIST_FILE};
 use riftpipe::boards::meta::read_name;
@@ -37,6 +39,7 @@ use riftpipe::sync::status::{read_sync_status, SYNC_FILE};
 use riftpipe_core::sync::board_meta::topic_fingerprint;
 use riftpipe_core::sync::status::{sync_health, SyncHealth, SyncHealthInputs, SyncHealthState};
 
+use crate::actions::card_share_link;
 use crate::config::{effective_author, load_tui_config, ResolvedConfig};
 
 /// Default watcher debounce window (ms) matching `docs/tui-design.md` §2.
@@ -116,6 +119,8 @@ pub struct BoardData {
     pub listed: Option<BoardEntry>,
     pub columns: Vec<String>,
     pub repo: Option<String>,
+    /// 8-hex board topic fingerprint when synced via riftpipe.
+    pub fingerprint: Option<String>,
     /// Board topic fingerprint (`topic_fingerprint`), or `slug:<slug>` fallback for unsynced local boards.
     pub seen_key: String,
     pub sync_health: SyncHealth,
@@ -757,6 +762,644 @@ impl BoardStore {
         Ok(())
     }
 
+    /// Add a plain comment to `(board_slug, card_id)` atomically, log `comment.add`, reload the
+    /// card, and mark it seen.
+    pub fn add_comment(
+        &mut self,
+        board_slug: &str,
+        card_id: &str,
+        text: &str,
+    ) -> Result<Comment, String> {
+        let now_iso = now_iso8601();
+        self.add_comment_at(board_slug, card_id, text, &now_iso)
+    }
+
+    /// Deterministic variant of [`Self::add_comment`] taking an explicit ISO-8601 timestamp.
+    pub fn add_comment_at(
+        &mut self,
+        board_slug: &str,
+        card_id: &str,
+        text: &str,
+        now_iso: &str,
+    ) -> Result<Comment, String> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err("comment cannot be empty".to_string());
+        }
+        let board_dir = {
+            let board = self
+                .boards
+                .get(board_slug)
+                .ok_or_else(|| format!("unknown board {board_slug}"))?;
+            if !board.cards.contains_key(card_id) {
+                return Err(format!("card {board_slug}/{card_id} not found"));
+            }
+            board.dir.clone()
+        };
+
+        let filename = comment_filename(now_iso, &self.author);
+        let comment_id = filename
+            .strip_suffix(".md")
+            .unwrap_or(&filename)
+            .to_string();
+        let comment_path = board_dir
+            .join("tickets")
+            .join(card_id)
+            .join("comments")
+            .join(&filename);
+        atomic_write_text(&comment_path, &format!("{trimmed}\n"))
+            .map_err(|e| format!("failed to write comment: {e}"))?;
+
+        let device_id = self.ensure_device_id()?;
+        append_event(
+            &board_dir,
+            "",
+            &device_id,
+            "comment.add",
+            &serde_json::json!({
+                "id": card_id,
+                "comment": comment_id,
+                "author": self.author,
+            }),
+            now_iso,
+        )
+        .map_err(|e| format!("failed to append comment.add event: {e}"))?;
+
+        let mut reload_ids = BTreeSet::new();
+        reload_ids.insert(card_id.to_string());
+        self.reload_board_cards(board_slug, &reload_ids);
+        let _ = self.mark_card_seen_at(board_slug, card_id, now_iso);
+
+        Ok(Comment {
+            id: comment_id,
+            author: self.author.clone(),
+            ts: now_iso.to_string(),
+            text: trimmed.to_string(),
+        })
+    }
+
+    /// Toggle subtask `subtask_index` (0-based) on `(board_slug, card_id)` using concurrent-safe
+    /// matching (`set_subtask_done_matching`), write `card.md` atomically, log `card.edit`, and
+    /// reload the card. Returns `(new_done_state, subtask_text)`.
+    pub fn toggle_subtask(
+        &mut self,
+        board_slug: &str,
+        card_id: &str,
+        subtask_index: usize,
+    ) -> Result<(bool, String), String> {
+        let now_iso = now_iso8601();
+        self.toggle_subtask_at(board_slug, card_id, subtask_index, &now_iso)
+    }
+
+    /// Deterministic variant of [`Self::toggle_subtask`] taking an explicit ISO-8601 timestamp.
+    pub fn toggle_subtask_at(
+        &mut self,
+        board_slug: &str,
+        card_id: &str,
+        subtask_index: usize,
+        now_iso: &str,
+    ) -> Result<(bool, String), String> {
+        let (board_dir, seen_desc) = {
+            let board = self
+                .boards
+                .get(board_slug)
+                .ok_or_else(|| format!("unknown board {board_slug}"))?;
+            let stored = board
+                .cards
+                .get(card_id)
+                .ok_or_else(|| format!("card {board_slug}/{card_id} not found"))?;
+            (board.dir.clone(), stored.card.description.clone())
+        };
+
+        let seen_items = parse_subtasks(&seen_desc);
+        let item = seen_items
+            .get(subtask_index)
+            .ok_or_else(|| format!("no subtask at index {subtask_index}"))?;
+        let next_done = !item.done;
+        let item_text = item.text.clone();
+
+        let card_path = board_dir.join("tickets").join(card_id).join(CARD_MD_FILE);
+        let disk_raw = fs::read_to_string(&card_path)
+            .map_err(|e| format!("failed to read card.md: {e}"))?;
+        let (disk_title, disk_desc) = split_card_md(&disk_raw);
+        let title = if disk_title.is_empty() {
+            card_id.to_string()
+        } else {
+            disk_title
+        };
+        let next_desc = set_subtask_done_matching(&disk_desc, &seen_desc, subtask_index, next_done);
+        if next_desc != disk_desc {
+            atomic_write_text(&card_path, &card_md(&title, &next_desc))
+                .map_err(|e| format!("failed to write card.md: {e}"))?;
+            let device_id = self.ensure_device_id()?;
+            append_event(
+                &board_dir,
+                "",
+                &device_id,
+                "card.edit",
+                &serde_json::json!({
+                    "id": card_id,
+                    "field": "description",
+                    "author": self.author,
+                }),
+                now_iso,
+            )
+            .map_err(|e| format!("failed to append card.edit event: {e}"))?;
+        }
+
+        let mut reload_ids = BTreeSet::new();
+        reload_ids.insert(card_id.to_string());
+        self.reload_board_cards(board_slug, &reload_ids);
+        let _ = self.mark_card_seen_at(board_slug, card_id, now_iso);
+        Ok((next_done, item_text))
+    }
+
+    /// Move `(board_slug, card_id)` to `target_column`, updating `column`, `position`, and `done`
+    /// in `row.toml` atomically, logging `card.move`, and reloading the card.
+    /// Returns `Ok(true)` if moved, `Ok(false)` if already in `target_column` with a healthy row.
+    pub fn move_card(
+        &mut self,
+        board_slug: &str,
+        card_id: &str,
+        target_column: &str,
+    ) -> Result<bool, String> {
+        let now_iso = now_iso8601();
+        self.move_card_at(board_slug, card_id, target_column, &now_iso)
+    }
+
+    /// Deterministic variant of [`Self::move_card`] taking an explicit ISO-8601 timestamp.
+    pub fn move_card_at(
+        &mut self,
+        board_slug: &str,
+        card_id: &str,
+        target_column: &str,
+        now_iso: &str,
+    ) -> Result<bool, String> {
+        let (board_dir, before_col, position, done) = {
+            let board = self
+                .boards
+                .get(board_slug)
+                .ok_or_else(|| format!("unknown board {board_slug}"))?;
+            if !board.columns.iter().any(|c| c == target_column) {
+                return Err(format!(
+                    "no column \"{target_column}\" (columns: {})",
+                    board.columns.join(", ")
+                ));
+            }
+            let stored = board
+                .cards
+                .get(card_id)
+                .ok_or_else(|| format!("card {board_slug}/{card_id} not found"))?;
+            if stored.card.column == target_column && stored.card.row_problem.is_none() {
+                return Ok(false);
+            }
+            let max_pos = board
+                .cards
+                .values()
+                .filter(|c| c.card.column == target_column && c.card.id != card_id)
+                .map(|c| c.card.position)
+                .max()
+                .unwrap_or(0);
+            let done = is_done_column(&board.columns, target_column);
+            (board.dir.clone(), stored.card.column.clone(), max_pos + 1, done)
+        };
+
+        let card_dir = board_dir.join("tickets").join(card_id);
+        let row_path = card_dir.join(ROW_FILE);
+        let existing_row = fs::read_to_string(&row_path)
+            .or_else(|_| fs::read_to_string(card_dir.join("meta.toml")))
+            .unwrap_or_default();
+        let patch = StructuralPatch {
+            column: Some(target_column.to_string()),
+            position: Some(position),
+            done: Some(done),
+        }
+        .to_changes();
+        let next_row = patch_row_text(&existing_row, &patch);
+        atomic_write_text(&row_path, &next_row)
+            .map_err(|e| format!("failed to write row.toml: {e}"))?;
+
+        let device_id = self.ensure_device_id()?;
+        append_event(
+            &board_dir,
+            "",
+            &device_id,
+            "card.move",
+            &serde_json::json!({
+                "id": card_id,
+                "from": before_col,
+                "to": target_column,
+                "author": self.author,
+            }),
+            now_iso,
+        )
+        .map_err(|e| format!("failed to append card.move event: {e}"))?;
+
+        let mut reload_ids = BTreeSet::new();
+        reload_ids.insert(card_id.to_string());
+        self.reload_board_cards(board_slug, &reload_ids);
+        let _ = self.mark_card_seen_at(board_slug, card_id, now_iso);
+        Ok(true)
+    }
+
+    /// Move `(board_slug, card_id)` one column left (`delta = -1`) or right (`delta = 1`) within
+    /// its board's `board.md` column order. Returns `Ok(Some(new_col))` if moved, `Ok(None)` if
+    /// already at the boundary.
+    pub fn move_card_step(
+        &mut self,
+        board_slug: &str,
+        card_id: &str,
+        delta: isize,
+    ) -> Result<Option<String>, String> {
+        let now_iso = now_iso8601();
+        self.move_card_step_at(board_slug, card_id, delta, &now_iso)
+    }
+
+    /// Deterministic variant of [`Self::move_card_step`].
+    pub fn move_card_step_at(
+        &mut self,
+        board_slug: &str,
+        card_id: &str,
+        delta: isize,
+        now_iso: &str,
+    ) -> Result<Option<String>, String> {
+        let target = {
+            let board = self
+                .boards
+                .get(board_slug)
+                .ok_or_else(|| format!("unknown board {board_slug}"))?;
+            let stored = board
+                .cards
+                .get(card_id)
+                .ok_or_else(|| format!("card {board_slug}/{card_id} not found"))?;
+            if board.columns.is_empty() {
+                return Ok(None);
+            }
+            match board.columns.iter().position(|c| c == &stored.card.column) {
+                Some(idx) => {
+                    let next = idx as isize + delta;
+                    if next < 0 || next >= board.columns.len() as isize {
+                        return Ok(None);
+                    }
+                    board.columns[next as usize].clone()
+                }
+                None => {
+                    // Card in Unknown column: step right -> first col, step left -> last col.
+                    if delta >= 0 {
+                        board.columns[0].clone()
+                    } else {
+                        board.columns[board.columns.len() - 1].clone()
+                    }
+                }
+            }
+        };
+        self.move_card_at(board_slug, card_id, &target, now_iso)?;
+        Ok(Some(target))
+    }
+
+    /// Toggle done / reopen on `(board_slug, card_id)` matching `cli/riftboard.ts` `done`/`reopen`:
+    /// moves into the Done column (`done = true`) or out to the first non-Done column (`done = false`).
+    /// Returns `(new_done, target_column)`.
+    pub fn toggle_done(
+        &mut self,
+        board_slug: &str,
+        card_id: &str,
+    ) -> Result<(bool, String), String> {
+        let now_iso = now_iso8601();
+        self.toggle_done_at(board_slug, card_id, &now_iso)
+    }
+
+    /// Deterministic variant of [`Self::toggle_done`].
+    pub fn toggle_done_at(
+        &mut self,
+        board_slug: &str,
+        card_id: &str,
+        now_iso: &str,
+    ) -> Result<(bool, String), String> {
+        let (next_done, target) = {
+            let board = self
+                .boards
+                .get(board_slug)
+                .ok_or_else(|| format!("unknown board {board_slug}"))?;
+            let stored = board
+                .cards
+                .get(card_id)
+                .ok_or_else(|| format!("card {board_slug}/{card_id} not found"))?;
+            if is_done_column(&board.columns, &stored.card.column) {
+                let open_col = board
+                    .columns
+                    .iter()
+                    .find(|c| !is_done_column(&board.columns, c))
+                    .cloned()
+                    .ok_or_else(|| {
+                        "board only has a Done column; cannot reopen card".to_string()
+                    })?;
+                (false, open_col)
+            } else {
+                let done_col = done_column(&board.columns)
+                    .map(str::to_string)
+                    .ok_or_else(|| "board has no columns".to_string())?;
+                (true, done_col)
+            }
+        };
+        self.move_card_at(board_slug, card_id, &target, now_iso)?;
+        Ok((next_done, target))
+    }
+
+    /// Replace `(board_slug, card_id)`'s tags from a space-separated tag string (e.g. `"#bug ui"`),
+    /// normalizing via `riftboard_core::tags`, writing `row.toml` atomically, logging `card.tag`,
+    /// and reloading the card.
+    pub fn set_card_tags(
+        &mut self,
+        board_slug: &str,
+        card_id: &str,
+        raw_input: &str,
+    ) -> Result<TagChanges, String> {
+        let now_iso = now_iso8601();
+        self.set_card_tags_at(board_slug, card_id, raw_input, &now_iso)
+    }
+
+    /// Deterministic variant of [`Self::set_card_tags`].
+    pub fn set_card_tags_at(
+        &mut self,
+        board_slug: &str,
+        card_id: &str,
+        raw_input: &str,
+        now_iso: &str,
+    ) -> Result<TagChanges, String> {
+        let tokens: Vec<&str> = raw_input.split_whitespace().collect();
+        let desired = clean_tags(&tokens)?;
+        let (board_dir, current_tags) = {
+            let board = self
+                .boards
+                .get(board_slug)
+                .ok_or_else(|| format!("unknown board {board_slug}"))?;
+            let stored = board
+                .cards
+                .get(card_id)
+                .ok_or_else(|| format!("card {board_slug}/{card_id} not found"))?;
+            (board.dir.clone(), stored.card.tags.clone())
+        };
+
+        let to_add: Vec<&str> = desired
+            .iter()
+            .filter(|t| !current_tags.contains(t))
+            .map(String::as_str)
+            .collect();
+        let to_remove: Vec<&str> = current_tags
+            .iter()
+            .filter(|t| !desired.contains(t))
+            .map(String::as_str)
+            .collect();
+        let changes = tag_changes(&current_tags, &to_add, &to_remove)?;
+        if changes.added.is_empty() && changes.removed.is_empty() {
+            return Ok(changes);
+        }
+
+        let card_dir = board_dir.join("tickets").join(card_id);
+        let row_path = card_dir.join(ROW_FILE);
+        let existing_row = fs::read_to_string(&row_path)
+            .or_else(|_| fs::read_to_string(card_dir.join("meta.toml")))
+            .unwrap_or_default();
+        let patch: BTreeMap<String, Option<RowFieldValue>> = changes
+            .changes
+            .iter()
+            .map(|(k, v)| (k.clone(), v.map(RowFieldValue::Bool)))
+            .collect();
+        let next_row = patch_row_text(&existing_row, &patch);
+        atomic_write_text(&row_path, &next_row)
+            .map_err(|e| format!("failed to write row.toml: {e}"))?;
+
+        let device_id = self.ensure_device_id()?;
+        append_event(
+            &board_dir,
+            "",
+            &device_id,
+            "card.tag",
+            &serde_json::json!({
+                "id": card_id,
+                "added": changes.added,
+                "removed": changes.removed,
+                "author": self.author,
+            }),
+            now_iso,
+        )
+        .map_err(|e| format!("failed to append card.tag event: {e}"))?;
+
+        let mut reload_ids = BTreeSet::new();
+        reload_ids.insert(card_id.to_string());
+        self.reload_board_cards(board_slug, &reload_ids);
+        let _ = self.mark_card_seen_at(board_slug, card_id, now_iso);
+        Ok(changes)
+    }
+
+    /// Create a new open card in `(board_slug, column)` with `title` (human TUI card: no forced
+    /// `#ungroomed` tag, matching web UI), writing `card.md` and `row.toml` atomically, logging
+    /// `card.create`, and reloading the card. Returns the newly generated `tk_<8hex>` card id.
+    pub fn create_card(
+        &mut self,
+        board_slug: &str,
+        column: &str,
+        title: &str,
+    ) -> Result<String, String> {
+        let now_iso = now_iso8601();
+        self.create_card_at(board_slug, column, title, &now_iso)
+    }
+
+    /// Deterministic-timestamp variant of [`Self::create_card`].
+    pub fn create_card_at(
+        &mut self,
+        board_slug: &str,
+        column: &str,
+        title: &str,
+        now_iso: &str,
+    ) -> Result<String, String> {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return Err("card title cannot be empty".to_string());
+        }
+        let (board_dir, id, position, done) = {
+            let board = self
+                .boards
+                .get(board_slug)
+                .ok_or_else(|| format!("unknown board {board_slug}"))?;
+            if !board.columns.iter().any(|c| c == column) {
+                return Err(format!(
+                    "no column \"{column}\" (columns: {})",
+                    board.columns.join(", ")
+                ));
+            }
+            let id = generate_unique_card_id(board);
+            let max_pos = board
+                .cards
+                .values()
+                .filter(|c| c.card.column == column)
+                .map(|c| c.card.position)
+                .max()
+                .unwrap_or(-1);
+            let done = is_done_column(&board.columns, column);
+            (board.dir.clone(), id, max_pos + 1, done)
+        };
+
+        let card_dir = board_dir.join("tickets").join(&id);
+        atomic_write_text(&card_dir.join(CARD_MD_FILE), &card_md(trimmed, ""))
+            .map_err(|e| format!("failed to write card.md: {e}"))?;
+        let row_patch = StructuralPatch {
+            column: Some(column.to_string()),
+            position: Some(position),
+            done: Some(done),
+        }
+        .to_changes();
+        let row_text = patch_row_text("", &row_patch);
+        atomic_write_text(&card_dir.join(ROW_FILE), &row_text)
+            .map_err(|e| format!("failed to write row.toml: {e}"))?;
+
+        let device_id = self.ensure_device_id()?;
+        append_event(
+            &board_dir,
+            "",
+            &device_id,
+            "card.create",
+            &serde_json::json!({
+                "id": id,
+                "column": column,
+                "title": trimmed,
+                "author": self.author,
+            }),
+            now_iso,
+        )
+        .map_err(|e| format!("failed to append card.create event: {e}"))?;
+
+        let mut reload_ids = BTreeSet::new();
+        reload_ids.insert(id.clone());
+        self.reload_board_cards(board_slug, &reload_ids);
+        let _ = self.mark_card_seen_at(board_slug, &id, now_iso);
+        Ok(id)
+    }
+
+    /// Inspect `card.md` after an external `$EDITOR` session: if the file content changed relative
+    /// to `before_raw`, log `card.edit` event(s) matching `src/boardCore.ts` (`title` and/or
+    /// `description`), reload the card, and mark it seen. Returns `Ok(true)` if changed.
+    pub fn record_external_card_edit(
+        &mut self,
+        board_slug: &str,
+        card_id: &str,
+        before_raw: &str,
+    ) -> Result<bool, String> {
+        let now_iso = now_iso8601();
+        self.record_external_card_edit_at(board_slug, card_id, before_raw, &now_iso)
+    }
+
+    /// Deterministic variant of [`Self::record_external_card_edit`].
+    pub fn record_external_card_edit_at(
+        &mut self,
+        board_slug: &str,
+        card_id: &str,
+        before_raw: &str,
+        now_iso: &str,
+    ) -> Result<bool, String> {
+        let board_dir = self
+            .boards
+            .get(board_slug)
+            .ok_or_else(|| format!("unknown board {board_slug}"))?
+            .dir
+            .clone();
+        let card_path = board_dir.join("tickets").join(card_id).join(CARD_MD_FILE);
+        let after_raw = fs::read_to_string(&card_path)
+            .map_err(|e| format!("failed to read card.md: {e}"))?;
+        if after_raw == before_raw {
+            return Ok(false);
+        }
+
+        let old_title = first_heading(before_raw).unwrap_or_else(|| card_id.to_string());
+        let (_, old_desc) = split_card_md(before_raw);
+        let new_title = first_heading(&after_raw).unwrap_or_else(|| card_id.to_string());
+        let (_, new_desc) = split_card_md(&after_raw);
+
+        let device_id = self.ensure_device_id()?;
+        let mut logged_any = false;
+        if new_title != old_title {
+            append_event(
+                &board_dir,
+                "",
+                &device_id,
+                "card.edit",
+                &serde_json::json!({
+                    "id": card_id,
+                    "field": "title",
+                    "value": new_title,
+                    "author": self.author,
+                }),
+                now_iso,
+            )
+            .map_err(|e| format!("failed to append card.edit (title) event: {e}"))?;
+            logged_any = true;
+        }
+        if new_desc != old_desc || !logged_any {
+            append_event(
+                &board_dir,
+                "",
+                &device_id,
+                "card.edit",
+                &serde_json::json!({
+                    "id": card_id,
+                    "field": "description",
+                    "author": self.author,
+                }),
+                now_iso,
+            )
+            .map_err(|e| format!("failed to append card.edit (description) event: {e}"))?;
+        }
+
+        let mut reload_ids = BTreeSet::new();
+        reload_ids.insert(card_id.to_string());
+        self.reload_board_cards(board_slug, &reload_ids);
+        let _ = self.mark_card_seen_at(board_slug, card_id, now_iso);
+        Ok(true)
+    }
+
+    /// Hot-reload `tui.toml` from disk. On parse error, retains the previous `tui_config` and
+    /// returns the error string so the UI can display it in the status bar without crashing.
+    pub fn reload_tui_config_from_disk(&mut self) -> Result<(), String> {
+        match load_tui_config(&self.config.tui_config_path) {
+            Ok(cfg) => {
+                self.tui_config = cfg;
+                self.last_warning = None;
+                Ok(())
+            }
+            Err(err) => {
+                self.last_warning = Some(err.clone());
+                Err(err)
+            }
+        }
+    }
+
+    /// Compute the web card share link for `(board_slug, card_id)` matching `cli/riftboard.ts` `link`.
+    pub fn card_link(&self, board_slug: &str, card_id: &str) -> Result<String, String> {
+        let board = self
+            .boards
+            .get(board_slug)
+            .ok_or_else(|| format!("unknown board {board_slug}"))?;
+        if !board.cards.contains_key(card_id) && !board.archived_cards.contains_key(card_id) {
+            return Err(format!("card {board_slug}/{card_id} not found"));
+        }
+        card_share_link(
+            &self.config.web_url,
+            board_slug,
+            card_id,
+            board.fingerprint.as_deref(),
+        )
+    }
+
+    /// Path to `tickets/<card_id>/card.md` for a live card.
+    pub fn card_md_path(&self, board_slug: &str, card_id: &str) -> Option<PathBuf> {
+        let board = self.boards.get(board_slug)?;
+        if !board.cards.contains_key(card_id) {
+            return None;
+        }
+        Some(board.dir.join("tickets").join(card_id).join(CARD_MD_FILE))
+    }
+
     fn ensure_device_id(&mut self) -> Result<String, String> {
         if !self.device_id.is_empty() {
             return Ok(self.device_id.clone());
@@ -1049,6 +1692,33 @@ pub fn atomic_write_text(path: &Path, content: &str) -> io::Result<()> {
     }
     Ok(())
 }
+/// Generate a unique `tk_<8hex>` card id that does not collide with any live or archived card
+/// in `board`.
+fn generate_unique_card_id(board: &BoardData) -> String {
+    let mut state = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+        ^ ((std::process::id() as u64).rotate_left(17))
+        ^ TMP_COUNTER.fetch_add(1, AtomicOrdering::Relaxed).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+
+    loop {
+        // SplitMix64 step for well-distributed 32-bit hex id.
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        let id = format!("tk_{:08x}", (z & 0xFFFF_FFFF) as u32);
+        if !board.cards.contains_key(&id)
+            && !board.archived_cards.contains_key(&id)
+            && !board.dir.join("tickets").join(&id).exists()
+            && !board.dir.join("archive").join(&id).exists()
+        {
+            return id;
+        }
+    }
+}
 
 /// Atomically persist `seen.json` via dot-temp + rename.
 pub fn save_seen_store_atomic(path: &Path, store: &SeenStore) -> io::Result<()> {
@@ -1220,7 +1890,9 @@ fn load_board_data(
         })
         .unwrap_or_else(|| disc.slug.clone());
 
-    let seen_key = fingerprint.unwrap_or_else(|| format!("slug:{}", disc.slug));
+    let seen_key = fingerprint
+        .clone()
+        .unwrap_or_else(|| format!("slug:{}", disc.slug));
     if !seen.boards.contains_key(&seen_key) {
         seen.get_or_init(&seen_key, now_iso);
         *seen_dirty = true;
@@ -1255,6 +1927,7 @@ fn load_board_data(
         listed: disc.listed.clone(),
         columns,
         repo: parsed_md.repo,
+        fingerprint,
         seen_key,
         sync_health,
         cards,
