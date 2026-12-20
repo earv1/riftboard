@@ -10,6 +10,7 @@ import {
   deviceLabel,
   lastKnownRow,
   commentWho,
+  eventClient,
   eventWho,
   type HistoryEvent,
   isCardEvent,
@@ -447,4 +448,21 @@ Deno.test("lastKnownRow — the column and assignee the log last gave a card, th
   assert.deepEqual(lastKnownRow(evs, "b"), { column: "Todo", assignee: null });
   assert.equal(lastKnownRow(evs, "c"), null);
   assert.equal(lastKnownRow([ev("card.assign", { id: "c", assignee: "x" })], "c"), null);
+});
+
+Deno.test("eventClient — formats client and version, handles missing/non-string, trims", () => {
+  const ev = (rest: Record<string, unknown> = {}): HistoryEvent =>
+    ({ ts: "2026-12-20T00:00:00Z", device: "abcd", kind: "card.edit", ...rest });
+
+  assert.equal(eventClient(ev({ client: "tui", clientVersion: "0.2.0" })), "tui 0.2.0");
+  assert.equal(eventClient(ev({ client: "cli", clientVersion: "0.2.0" })), "cli 0.2.0");
+  assert.equal(eventClient(ev({ client: "web", clientVersion: "0.2.0" })), "web 0.2.0");
+  assert.equal(eventClient(ev({ client: "tui" })), "tui");
+  assert.equal(eventClient(ev({ client: "  cli  ", clientVersion: "  0.2.0  " })), "cli 0.2.0");
+  assert.equal(eventClient(ev({ client: "web", clientVersion: "   " })), "web");
+  assert.equal(eventClient(ev({ client: "web", clientVersion: 123 })), "web");
+  assert.equal(eventClient(ev()), null);
+  assert.equal(eventClient(ev({ client: "   " })), null);
+  assert.equal(eventClient(ev({ client: 42, clientVersion: "0.2.0" })), null);
+  assert.equal(eventClient(ev({ clientVersion: "0.2.0" })), null);
 });

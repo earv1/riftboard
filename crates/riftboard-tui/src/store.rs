@@ -615,20 +615,15 @@ impl BoardStore {
         atomic_write_text(&comment_path, &format!("{comment_text}\n"))
             .map_err(|e| format!("failed to write decision comment: {e}"))?;
 
-        let device_id = self.ensure_device_id()?;
-        append_event(
+        self.log_event(
             &board_dir,
-            "",
-            &device_id,
             "comment.add",
-            &serde_json::json!({
+            serde_json::json!({
                 "id": card_id,
                 "comment": comment_id,
-                "author": self.author,
             }),
             now_iso,
-        )
-        .map_err(|e| format!("failed to append comment.add event: {e}"))?;
+        )?;
 
         let mut auto_untagged = false;
         if should_untag {
@@ -646,20 +641,16 @@ impl BoardStore {
                 let next_row = patch_row_text(&existing_row, &patch);
                 atomic_write_text(&row_path, &next_row)
                     .map_err(|e| format!("failed to update row.toml: {e}"))?;
-                append_event(
+                self.log_event(
                     &board_dir,
-                    "",
-                    &device_id,
                     "card.tag",
-                    &serde_json::json!({
+                    serde_json::json!({
                         "id": card_id,
                         "added": changes.added,
                         "removed": changes.removed,
-                        "author": self.author,
                     }),
                     now_iso,
-                )
-                .map_err(|e| format!("failed to append card.tag event: {e}"))?;
+                )?;
                 auto_untagged = true;
             }
         }
@@ -707,20 +698,15 @@ impl BoardStore {
             Err(e) => return Err(format!("failed to remove decision comment: {e}")),
         }
 
-        let device_id = self.ensure_device_id()?;
-        append_event(
+        self.log_event(
             &board_dir,
-            "",
-            &device_id,
             "comment.delete",
-            &serde_json::json!({
+            serde_json::json!({
                 "id": posted.card_id,
                 "comment": posted.comment_id,
-                "author": self.author,
             }),
             now_iso,
-        )
-        .map_err(|e| format!("failed to append comment.delete event: {e}"))?;
+        )?;
 
         if posted.auto_untagged {
             let card_dir = board_dir.join("tickets").join(&posted.card_id);
@@ -739,20 +725,16 @@ impl BoardStore {
                 let next_row = patch_row_text(&existing_row, &patch);
                 atomic_write_text(&row_path, &next_row)
                     .map_err(|e| format!("failed to restore row.toml tag: {e}"))?;
-                append_event(
+                self.log_event(
                     &board_dir,
-                    "",
-                    &device_id,
                     "card.tag",
-                    &serde_json::json!({
+                    serde_json::json!({
                         "id": posted.card_id,
                         "added": changes.added,
                         "removed": changes.removed,
-                        "author": self.author,
                     }),
                     now_iso,
-                )
-                .map_err(|e| format!("failed to append card.tag restore event: {e}"))?;
+                )?;
             }
         }
 
@@ -810,20 +792,15 @@ impl BoardStore {
         atomic_write_text(&comment_path, &format!("{trimmed}\n"))
             .map_err(|e| format!("failed to write comment: {e}"))?;
 
-        let device_id = self.ensure_device_id()?;
-        append_event(
+        self.log_event(
             &board_dir,
-            "",
-            &device_id,
             "comment.add",
-            &serde_json::json!({
+            serde_json::json!({
                 "id": card_id,
                 "comment": comment_id,
-                "author": self.author,
             }),
             now_iso,
-        )
-        .map_err(|e| format!("failed to append comment.add event: {e}"))?;
+        )?;
 
         let mut reload_ids = BTreeSet::new();
         reload_ids.insert(card_id.to_string());
@@ -891,20 +868,15 @@ impl BoardStore {
         if next_desc != disk_desc {
             atomic_write_text(&card_path, &card_md(&title, &next_desc))
                 .map_err(|e| format!("failed to write card.md: {e}"))?;
-            let device_id = self.ensure_device_id()?;
-            append_event(
+            self.log_event(
                 &board_dir,
-                "",
-                &device_id,
                 "card.edit",
-                &serde_json::json!({
+                serde_json::json!({
                     "id": card_id,
                     "field": "description",
-                    "author": self.author,
                 }),
                 now_iso,
-            )
-            .map_err(|e| format!("failed to append card.edit event: {e}"))?;
+            )?;
         }
 
         let mut reload_ids = BTreeSet::new();
@@ -979,21 +951,16 @@ impl BoardStore {
         atomic_write_text(&row_path, &next_row)
             .map_err(|e| format!("failed to write row.toml: {e}"))?;
 
-        let device_id = self.ensure_device_id()?;
-        append_event(
+        self.log_event(
             &board_dir,
-            "",
-            &device_id,
             "card.move",
-            &serde_json::json!({
+            serde_json::json!({
                 "id": card_id,
                 "from": before_col,
                 "to": target_column,
-                "author": self.author,
             }),
             now_iso,
-        )
-        .map_err(|e| format!("failed to append card.move event: {e}"))?;
+        )?;
 
         let mut reload_ids = BTreeSet::new();
         reload_ids.insert(card_id.to_string());
@@ -1170,21 +1137,16 @@ impl BoardStore {
         atomic_write_text(&row_path, &next_row)
             .map_err(|e| format!("failed to write row.toml: {e}"))?;
 
-        let device_id = self.ensure_device_id()?;
-        append_event(
+        self.log_event(
             &board_dir,
-            "",
-            &device_id,
             "card.tag",
-            &serde_json::json!({
+            serde_json::json!({
                 "id": card_id,
                 "added": changes.added,
                 "removed": changes.removed,
-                "author": self.author,
             }),
             now_iso,
-        )
-        .map_err(|e| format!("failed to append card.tag event: {e}"))?;
+        )?;
 
         let mut reload_ids = BTreeSet::new();
         reload_ids.insert(card_id.to_string());
@@ -1254,21 +1216,16 @@ impl BoardStore {
         atomic_write_text(&card_dir.join(ROW_FILE), &row_text)
             .map_err(|e| format!("failed to write row.toml: {e}"))?;
 
-        let device_id = self.ensure_device_id()?;
-        append_event(
+        self.log_event(
             &board_dir,
-            "",
-            &device_id,
             "card.create",
-            &serde_json::json!({
+            serde_json::json!({
                 "id": id,
                 "column": column,
                 "title": trimmed,
-                "author": self.author,
             }),
             now_iso,
-        )
-        .map_err(|e| format!("failed to append card.create event: {e}"))?;
+        )?;
 
         let mut reload_ids = BTreeSet::new();
         reload_ids.insert(id.clone());
@@ -1316,39 +1273,30 @@ impl BoardStore {
         let new_title = first_heading(&after_raw).unwrap_or_else(|| card_id.to_string());
         let (_, new_desc) = split_card_md(&after_raw);
 
-        let device_id = self.ensure_device_id()?;
         let mut logged_any = false;
         if new_title != old_title {
-            append_event(
+            self.log_event(
                 &board_dir,
-                "",
-                &device_id,
                 "card.edit",
-                &serde_json::json!({
+                serde_json::json!({
                     "id": card_id,
                     "field": "title",
                     "value": new_title,
-                    "author": self.author,
                 }),
                 now_iso,
-            )
-            .map_err(|e| format!("failed to append card.edit (title) event: {e}"))?;
+            )?;
             logged_any = true;
         }
         if new_desc != old_desc || !logged_any {
-            append_event(
+            self.log_event(
                 &board_dir,
-                "",
-                &device_id,
                 "card.edit",
-                &serde_json::json!({
+                serde_json::json!({
                     "id": card_id,
                     "field": "description",
-                    "author": self.author,
                 }),
                 now_iso,
-            )
-            .map_err(|e| format!("failed to append card.edit (description) event: {e}"))?;
+            )?;
         }
 
         let mut reload_ids = BTreeSet::new();
@@ -1408,6 +1356,28 @@ impl BoardStore {
             .map_err(|e| format!("failed to resolve install-id: {e}"))?;
         self.device_id = device_id_for("riftboard", &self.author, &inst);
         Ok(self.device_id.clone())
+    }
+
+    /// Append an event to `board_dir`'s synced event log, injecting `author`, `client: "tui"`,
+    /// and `clientVersion` into the payload object.
+    fn log_event(
+        &mut self,
+        board_dir: &Path,
+        kind: &str,
+        mut data: serde_json::Value,
+        now_iso: &str,
+    ) -> Result<(), String> {
+        let device_id = self.ensure_device_id()?;
+        if let Some(obj) = data.as_object_mut() {
+            obj.insert("author".to_string(), serde_json::json!(self.author));
+            obj.insert("client".to_string(), serde_json::json!("tui"));
+            obj.insert(
+                "clientVersion".to_string(),
+                serde_json::json!(env!("CARGO_PKG_VERSION")),
+            );
+        }
+        append_event(board_dir, "", &device_id, kind, &data, now_iso)
+            .map_err(|e| format!("failed to append {kind} event: {e}"))
     }
 
     /// Build the flat list of live [`CardViewItem`]s across all loaded boards for `views::apply_view`.
@@ -2536,5 +2506,91 @@ mod tests {
         let after = store.get_card("alpha", "tk_03").unwrap();
         assert!(!after.has_open_decision);
         assert!(!after.card.tags.iter().any(|t| t == OWNER_DECISION));
+    }
+
+    #[test]
+    fn tui_events_include_client_provenance_across_mutations() {
+        let tmp = TempDir::new("tui-client-provenance");
+        let cfg = make_test_config(tmp.path());
+        let alpha_dir = cfg.boards_dir.join("alpha");
+        write_board(&alpha_dir, "Alpha", &["Todo", "Doing", "Done"]);
+        write_card(
+            &alpha_dir,
+            "tk_01",
+            "Decision card",
+            "## Decision\nPick one?\n\n1. Yes\n2. No\n\n- [ ] Step 1\n",
+            "column = \"Todo\"\ndone = false\nposition = 0\ntag-owner-decision = true\n",
+        );
+
+        let mut store = BoardStore::load(cfg);
+        let created_id = store
+            .create_card_at("alpha", "Todo", "New card", "2026-12-20T15:00:00.000Z")
+            .unwrap();
+        store
+            .move_card_at("alpha", &created_id, "Doing", "2026-12-20T15:00:01.000Z")
+            .unwrap();
+        store
+            .set_card_tags_at("alpha", &created_id, "#tui", "2026-12-20T15:00:02.000Z")
+            .unwrap();
+        store
+            .add_comment_at("alpha", &created_id, "hello", "2026-12-20T15:00:03.000Z")
+            .unwrap();
+        store
+            .toggle_subtask_at("alpha", "tk_01", 0, "2026-12-20T15:00:04.000Z")
+            .unwrap();
+        let posted = store
+            .answer_decision_at(
+                "alpha",
+                "tk_01",
+                None,
+                &DecisionAnswerInput::Option {
+                    number: 1,
+                    label: "Yes".to_string(),
+                },
+                "2026-12-20T15:00:05.000Z",
+            )
+            .unwrap();
+        store
+            .undo_decision_at(&posted, "2026-12-20T15:00:06.000Z")
+            .unwrap();
+
+        let card_path = store.card_md_path("alpha", &created_id).unwrap();
+        let before_raw = fs::read_to_string(&card_path).unwrap();
+        fs::write(&card_path, "# Renamed card\n\nUpdated body.\n").unwrap();
+        store
+            .record_external_card_edit_at(
+                "alpha",
+                &created_id,
+                &before_raw,
+                "2026-12-20T15:00:07.000Z",
+            )
+            .unwrap();
+
+        let events = read_events(&alpha_dir, None).unwrap();
+        let kinds: BTreeSet<&str> = events
+            .iter()
+            .filter_map(|e| e.get("kind").and_then(|v| v.as_str()))
+            .collect();
+        for expected in [
+            "card.create",
+            "card.move",
+            "card.tag",
+            "comment.add",
+            "comment.delete",
+            "card.edit",
+        ] {
+            assert!(
+                kinds.contains(expected),
+                "expected event kind {expected} in {kinds:?}"
+            );
+        }
+        for ev in &events {
+            assert_eq!(ev.get("author").and_then(|v| v.as_str()), Some("tester"));
+            assert_eq!(ev.get("client").and_then(|v| v.as_str()), Some("tui"));
+            assert_eq!(
+                ev.get("clientVersion").and_then(|v| v.as_str()),
+                Some(env!("CARGO_PKG_VERSION"))
+            );
+        }
     }
 }

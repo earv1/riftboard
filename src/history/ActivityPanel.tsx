@@ -6,6 +6,7 @@ import {
   absoluteTime,
   boardActivity,
   describe,
+  eventClient,
   eventProject,
   eventInView,
   eventWho,
@@ -36,9 +37,11 @@ export function EventRow(props: {
   const e = props.event;
   // A card event with an empty scope has no board to open it in.
   const open = props.onOpenCard && isCardEvent(e) && eventProject(e) !== "" ? props.onOpenCard : undefined;
+  const client = eventClient(e);
+  const whoTitle = client ? `device ${e.device} · ${client}` : `device ${e.device}`;
   const body = () => (
     <>
-      <span class="event-who" title={`device ${e.device}`}>{eventWho(e, props.viewer)}</span>
+      <span class="event-who" title={whoTitle}>{eventWho(e, props.viewer)}</span>
       <Show when={props.projectTitle && eventProject(e) !== ""}>
         <span class="event-project" style={{ "--project-hue": String(projectHue(eventProject(e))) }}>{props.projectTitle!(eventProject(e))}</span>
       </Show>
