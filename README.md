@@ -24,6 +24,25 @@ coding agents. No server holds your board. riftboard itself is a thin UI layer o
    `riftboard create <board> --title "First card" --author me` (check flag names against
    `riftboard --help`).
 
+## Terminal UI (`riftboard-tui`)
+
+`riftboard-tui` is a native terminal client designed to stay open in a narrow side pane (e.g. Rex,
+60–80 cols) while `riftpipe boards run` keeps your boards synced on disk.
+
+- **Install:** download `riftboard-tui-<target>.tar.gz` (and verify `.sha256`) from
+  [Releases](https://github.com/earv1/riftboard/releases), extract it, and put `riftboard-tui` on `PATH`.
+- **Views:** ships with four default saved views — **Todo/Review**, **Decisions**, **Board**, and
+  **All** — customizable via `~/.config/riftboard/tui.toml` (press `E` inside the TUI to edit it).
+- **Decisions & quick actions:** answer open `## Decision` blocks in one key (`y` recommended,
+  `1`–`9` numbered option, `a` free-text, `u` undo within 10 s); manage cards with `c` (comment),
+  `Space` (done), `Tab` (subtasks), `[`/`]`/`m` (move column), `x` (archive), `t` (tags), `n` (new),
+  `o`/`O` (copy/open card link), and `e` (`$EDITOR` on `card.md`).
+- **Non-TTY listing:** run `riftboard-tui decisions [--json]` to inspect open decisions across
+  boards from scripts or agents.
+
+See [`docs/tui-design.md`](docs/tui-design.md) for the full architecture, keymap, and `tui.toml`
+format.
+
 ## How it compares
 
 | | riftboard | Backlog.md | beads | vibe-kanban |

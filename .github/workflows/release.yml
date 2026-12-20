@@ -1,11 +1,13 @@
 name: Release
 
-# On a v* tag: build riftboard's CLI for four targets and the web bundle, attach both to a DRAFT GitHub
-# release whose notes are that version's CHANGELOG.md section. A PR that edits this file builds the
-# archives too (no release), so both jobs are proven before tagging.
+# On a v* tag: build riftboard's CLI (4 targets), web bundle, and native TUI (4 targets), attach all to a DRAFT
+# GitHub release whose notes are that version's CHANGELOG.md section. A PR that edits this file builds the
+# archives too (no release), so the entire build matrix is proven before tagging.
 on:
   push:
     tags: ['v*']
+  pull_request:
+    paths: ['.github/workflows/release.yml']
   workflow_dispatch:
 
 permissions:
@@ -94,10 +96,103 @@ jobs:
             riftboard-web.tar.gz
             riftboard-web.tar.gz.sha256
 
+  tui-linux:
+    name: build TUI (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Version matches the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: grep -qF "version = \"${GITHUB_REF_NAME#v}\"" crates/riftboard-tui/Cargo.toml
+      - name: Build
+        run: cargo build --release --locked --bin riftboard-tui --target "${{ matrix.target }}"
+      - name: Smoke test
+        run: |
+          bin="target/${{ matrix.target }}/release/riftboard-tui"
+          "$bin" --version | grep -F 'riftboard-tui'
+          "$bin" --help | grep -F 'decisions'
+          b=$(mktemp -d)
+          mkdir -p "$b/smoke/tickets/tk_smoke1"
+          printf '# Smoke\n\n- Todo\n- Done\n' > "$b/smoke/board.md"
+          printf '# Smoke card\n\n## Decision: check\n\nShip?\n\n1. **(Recommended)** Yes.\n2. No.\n' > "$b/smoke/tickets/tk_smoke1/card.md"
+          printf 'column = "Todo"\nposition = 1.0\ndone = false\n' > "$b/smoke/tickets/tk_smoke1/row.toml"
+          HOME="$b" "$bin" decisions --json --dir "$b" | grep -F 'tk_smoke1'
+      - name: Package
+        run: |
+          name="riftboard-tui-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp "target/${{ matrix.target }}/release/riftboard-tui" "dist/$name/"
+          cp LICENSE README.md CHANGELOG.md "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tui-${{ matrix.target }}
+          path: |
+            dist/riftboard-tui-${{ matrix.target }}.tar.gz
+            dist/riftboard-tui-${{ matrix.target }}.tar.gz.sha256
+
+  tui-macos:
+    name: build TUI (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-apple-darwin, os: macos-15 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Version matches the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: grep -qF "version = \"${GITHUB_REF_NAME#v}\"" crates/riftboard-tui/Cargo.toml
+      - name: Build
+        run: cargo build --release --locked --bin riftboard-tui --target "${{ matrix.target }}"
+      - name: Smoke test (targets this runner can execute)
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: |
+          bin="target/${{ matrix.target }}/release/riftboard-tui"
+          "$bin" --version | grep -F 'riftboard-tui'
+          "$bin" --help | grep -F 'decisions'
+          b=$(mktemp -d)
+          mkdir -p "$b/smoke/tickets/tk_smoke1"
+          printf '# Smoke\n\n- Todo\n- Done\n' > "$b/smoke/board.md"
+          printf '# Smoke card\n\n## Decision: check\n\nShip?\n\n1. **(Recommended)** Yes.\n2. No.\n' > "$b/smoke/tickets/tk_smoke1/card.md"
+          printf 'column = "Todo"\nposition = 1.0\ndone = false\n' > "$b/smoke/tickets/tk_smoke1/row.toml"
+          HOME="$b" "$bin" decisions --json --dir "$b" | grep -F 'tk_smoke1'
+      - name: Package
+        run: |
+          name="riftboard-tui-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp "target/${{ matrix.target }}/release/riftboard-tui" "dist/$name/"
+          cp LICENSE README.md CHANGELOG.md "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tui-${{ matrix.target }}
+          path: |
+            dist/riftboard-tui-${{ matrix.target }}.tar.gz
+            dist/riftboard-tui-${{ matrix.target }}.tar.gz.sha256
+
   publish:
     name: draft GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [cli, web]
+    needs: [cli, web, tui-linux, tui-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write

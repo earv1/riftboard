@@ -53,6 +53,24 @@ jobs:
           deno test -q --allow-read --allow-write --allow-env cli/
           deno check src/index.tsx cli/riftboard.ts
 
+  tui:
+    name: rust workspace (core + tui)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Test workspace
+        run: cargo test --workspace --locked
+      - name: Check riftboard-core wasm32
+        run: cargo check --target wasm32-unknown-unknown -p riftboard-core --locked
+      - name: Clippy workspace
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
   workflows:
     name: actionlint
     runs-on: ubuntu-latest
