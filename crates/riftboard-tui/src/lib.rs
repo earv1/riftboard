@@ -2,5 +2,6 @@
 
 pub mod app;
 pub mod config;
+pub mod decisions_cmd;
 pub mod store;
 pub mod ui;

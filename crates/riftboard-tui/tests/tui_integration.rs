@@ -249,3 +249,54 @@ fn live_notify_watcher_detects_card_edit_and_reloads_incrementally() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn decisions_subcommand_cli_lists_open_decisions_json_and_text() {
+    let root = temp_dir("decisions-cli");
+    let _store = seed_two_boards(&root);
+
+    // Add a structured decision card on alpha.
+    write_file(
+        &root.join("boards/alpha/tickets/tk_dec/card.md"),
+        "# Choose transport\n\n## Decision: transport\nWhich transport?\n1. QUIC (recommended)\n2. TCP\n",
+    );
+    write_file(
+        &root.join("boards/alpha/tickets/tk_dec/row.toml"),
+        "column = \"Doing\"\nposition = 5\ntag-owner-decision = true\n",
+    );
+
+    let bin = env!("CARGO_BIN_EXE_riftboard-tui");
+    let boards_dir = root.join("boards");
+
+    let json_out = std::process::Command::new(bin)
+        .args(["decisions", "--json", "--dir"])
+        .arg(&boards_dir)
+        .env("HOME", &root)
+        .output()
+        .expect("run riftboard-tui decisions --json");
+    assert!(
+        json_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&json_out.stdout).expect("valid JSON output");
+    let arr = parsed.as_array().expect("JSON array");
+    assert!(
+        arr.iter().any(|item| item["card_id"] == "tk_dec" && item["slug"] == "transport"),
+        "expected tk_dec/transport in JSON: {parsed}"
+    );
+
+    let text_out = std::process::Command::new(bin)
+        .args(["decisions", "--board", "alpha", "--dir"])
+        .arg(&boards_dir)
+        .env("HOME", &root)
+        .output()
+        .expect("run riftboard-tui decisions --board alpha");
+    assert!(text_out.status.success());
+    let text = String::from_utf8_lossy(&text_out.stdout);
+    assert!(text.contains("alpha/tk_dec"), "text output:\n{text}");
+    assert!(text.contains("[rec: #1]"), "text output:\n{text}");
+
+    let _ = fs::remove_dir_all(&root);
+}
