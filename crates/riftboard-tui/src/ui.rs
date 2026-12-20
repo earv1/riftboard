@@ -16,8 +16,7 @@ use riftboard_core::views::ViewKind;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{App, InputMode, ListRow, Overlay, Screen};
-use crate::store::{BoardStore, StoredCard, SyncBadge};
-
+use crate::store::{BoardStore, DecisionAnswerInput, StoredCard, SyncBadge};
 /// Truncate `s` so its terminal display width is at most `max_width` columns.
 /// Appends `…` (1 col) when truncated and `max_width >= 1`. Never splits UTF-8 code points.
 pub fn truncate_width(s: &str, max_width: usize) -> String {
@@ -71,14 +70,19 @@ pub fn render(frame: &mut Frame, app: &App, store: &BoardStore) {
     render_context_bar(frame, chunks[1], app, store);
 
     match &app.screen {
-        Screen::List => render_list(frame, chunks[2], app, store),
+        Screen::List => {
+            if app.is_decisions_view(store) {
+                render_decisions(frame, chunks[2], app, store);
+            } else {
+                render_list(frame, chunks[2], app, store);
+            }
+        }
         Screen::Detail {
             board,
             card_id,
             scroll,
         } => render_detail(frame, chunks[2], store, board, card_id, *scroll),
     }
-
     render_footer(frame, chunks[3], app, store);
 
     match app.overlay {
@@ -286,6 +290,22 @@ fn render_context_bar(frame: &mut Frame, area: Rect, app: &App, store: &BoardSto
         return;
     }
 
+    // Decisions view summary bar.
+    if app.is_decisions_view(store) {
+        let view_name = app
+            .current_view(store)
+            .map(|v| v.name.as_str())
+            .unwrap_or("Dec");
+        let waiting = app.visible_card_count();
+        let summary = format!("{view_name} · {waiting} waiting · / to filter");
+        let line = Line::from(Span::styled(
+            truncate_width(&summary, width),
+            Style::default().fg(Color::DarkGray),
+        ));
+        frame.render_widget(Paragraph::new(line), area);
+        return;
+    }
+
     // Default saved view summary bar.
     let view_name = app
         .current_view(store)
@@ -304,7 +324,6 @@ fn render_context_bar(frame: &mut Frame, area: Rect, app: &App, store: &BoardSto
     ));
     frame.render_widget(Paragraph::new(line), area);
 }
-
 fn render_list(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
     let height = area.height as usize;
     let width = area.width as usize;
@@ -545,6 +564,329 @@ fn format_card_meta_line(board: &str, stored: &StoredCard, width: usize) -> Line
     ])
 }
 
+fn render_decisions(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
+    let height = area.height as usize;
+    let width = area.width as usize;
+    if height == 0 || width == 0 {
+        return;
+    }
+
+    if app.rows.is_empty() {
+        let msg = if store.boards.is_empty() {
+            format!(
+                "No boards found in {}. Run `riftpipe boards host|join` or pass --dir.",
+                store.config.boards_dir.display()
+            )
+        } else if !app.search_query.is_empty() {
+            format!("No decisions match \"{}\". Press Esc to clear.", app.search_query)
+        } else {
+            "No open decisions. All caught up!".to_string()
+        };
+        let para = Paragraph::new(msg)
+            .style(Style::default().fg(Color::DarkGray))
+            .wrap(Wrap { trim: true });
+        frame.render_widget(para, area);
+        return;
+    }
+
+    // Split body vertically: dense 1-line upper list + lower selected decision detail pane.
+    let max_list_h = if height >= 10 {
+        (height / 3).max(3).min(height.saturating_sub(4))
+    } else {
+        (height / 2).max(1)
+    };
+    let list_h = app.rows.len().clamp(1, max_list_h) as u16;
+    let panes = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(list_h), Constraint::Min(1)])
+        .split(area);
+
+    render_decisions_list(frame, panes[0], app, store);
+    render_decision_detail(frame, panes[1], app, store);
+}
+
+fn render_decisions_list(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
+    let height = area.height as usize;
+    let width = area.width as usize;
+    if height == 0 || width == 0 {
+        return;
+    }
+
+    let selected = app.selected_row.min(app.rows.len().saturating_sub(1));
+    let start = if selected >= height {
+        selected + 1 - height
+    } else {
+        0
+    };
+
+    let mut rendered: Vec<Line> = Vec::with_capacity(height);
+    for (idx, row) in app.rows.iter().enumerate().skip(start).take(height) {
+        let is_selected = idx == selected;
+        match row {
+            ListRow::GroupHeader {
+                key,
+                count,
+                collapsed,
+            } => {
+                let arrow = if *collapsed { "▸" } else { "▾" };
+                let label = format!("{arrow} {key} ({count})");
+                let text = truncate_width(&label, width);
+                let style = if is_selected {
+                    Style::default()
+                        .fg(Color::Black)
+                        .bg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
+                };
+                rendered.push(Line::from(Span::styled(text, style)));
+            }
+            ListRow::Card { board, card_id, .. } => {
+                if let Some(stored) = store.get_card(board, card_id) {
+                    rendered.push(format_decision_list_line(
+                        board,
+                        stored,
+                        width,
+                        is_selected,
+                    ));
+                }
+            }
+        }
+    }
+
+    frame.render_widget(Paragraph::new(rendered), area);
+}
+
+fn format_decision_list_line(
+    board: &str,
+    stored: &StoredCard,
+    width: usize,
+    selected: bool,
+) -> Line<'static> {
+    let bg = if selected {
+        Color::Rgb(40, 48, 66)
+    } else {
+        Color::Reset
+    };
+
+    let pointer = if selected { "▸" } else { " " };
+    let pointer_style = if selected {
+        Style::default()
+            .fg(Color::Cyan)
+            .bg(bg)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::DarkGray).bg(bg)
+    };
+
+    let unread_dot = if stored.unread { "●" } else { " " };
+    let unread_style = if stored.unread {
+        Style::default()
+            .fg(Color::Cyan)
+            .bg(bg)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::DarkGray).bg(bg)
+    };
+
+    let suffix = match stored.open_decisions.first() {
+        Some(dec) => match dec.recommended {
+            Some(rec) => format!(" [rec: #{rec}]"),
+            None if stored.open_decisions.len() > 1 => {
+                format!(" [1/{}]", stored.open_decisions.len())
+            }
+            None => String::new(),
+        },
+        None => " [tag]".to_string(),
+    };
+
+    let id_prefix = format!("{board}/{} ", stored.card.id);
+    let prefix_w = UnicodeWidthStr::width(pointer)
+        + UnicodeWidthStr::width(unread_dot)
+        + UnicodeWidthStr::width(id_prefix.as_str());
+    let suffix_w = UnicodeWidthStr::width(suffix.as_str());
+
+    let (id_display, title_budget) = if prefix_w + suffix_w + 6 <= width {
+        (id_prefix, width.saturating_sub(prefix_w + suffix_w))
+    } else {
+        let short_budget = width.saturating_sub(suffix_w + 8).max(4);
+        let short_id = format!("{} ", truncate_width(&format!("{board}/{}", stored.card.id), short_budget));
+        let used = UnicodeWidthStr::width(pointer)
+            + UnicodeWidthStr::width(unread_dot)
+            + UnicodeWidthStr::width(short_id.as_str());
+        (short_id, width.saturating_sub(used + suffix_w))
+    };
+
+    let title_clean = single_line(&stored.card.title);
+    let title_trunc = truncate_width(&title_clean, title_budget);
+    let used = UnicodeWidthStr::width(pointer)
+        + UnicodeWidthStr::width(unread_dot)
+        + UnicodeWidthStr::width(id_display.as_str())
+        + UnicodeWidthStr::width(title_trunc.as_str())
+        + suffix_w;
+    let pad = width.saturating_sub(used);
+
+    let id_style = if selected {
+        Style::default().fg(Color::Cyan).bg(bg)
+    } else {
+        Style::default().fg(Color::DarkGray).bg(bg)
+    };
+    let title_style = if selected {
+        Style::default()
+            .fg(Color::White)
+            .bg(bg)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::White).bg(bg)
+    };
+    let suffix_style = if stored.open_decisions.first().and_then(|d| d.recommended).is_some() {
+        Style::default()
+            .fg(Color::Green)
+            .bg(bg)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::Yellow).bg(bg)
+    };
+
+    Line::from(vec![
+        Span::styled(pointer.to_string(), pointer_style),
+        Span::styled(unread_dot.to_string(), unread_style),
+        Span::styled(id_display, id_style),
+        Span::styled(title_trunc, title_style),
+        Span::styled(" ".repeat(pad), Style::default().bg(bg)),
+        Span::styled(suffix, suffix_style),
+    ])
+}
+
+fn render_decision_detail(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
+    let width = area.width as usize;
+    if area.height == 0 || width == 0 {
+        return;
+    }
+
+    let Some((board, card_id)) = app.selected_card() else {
+        let para = Paragraph::new("Select a card to view its open decision.")
+            .style(Style::default().fg(Color::DarkGray));
+        frame.render_widget(para, area);
+        return;
+    };
+    let Some(stored) = store.get_card(board, card_id) else {
+        return;
+    };
+
+    let mut lines: Vec<Line> = Vec::new();
+    let total_open = stored.open_decisions.len();
+
+    if let Some(dec) = stored.open_decisions.first() {
+        let slug_part = match dec.slug.as_deref() {
+            Some(slug) => format!("Decision: {slug}"),
+            None => "Decision".to_string(),
+        };
+        let multi_part = if total_open > 1 {
+            format!(" (1/{total_open} open)")
+        } else {
+            String::new()
+        };
+        let header_core = format!("── {slug_part}{multi_part} ({board}/{card_id}) ");
+        let header_w = UnicodeWidthStr::width(header_core.as_str());
+        let header_line = if header_w < width {
+            format!("{header_core}{}", "─".repeat(width - header_w))
+        } else {
+            truncate_width(&header_core, width)
+        };
+        lines.push(Line::from(Span::styled(
+            header_line,
+            Style::default()
+                .fg(Color::Magenta)
+                .add_modifier(Modifier::BOLD),
+        )));
+
+        if !dec.question.trim().is_empty() {
+            for qline in dec.question.lines() {
+                lines.push(Line::from(Span::styled(
+                    qline.to_string(),
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                )));
+            }
+        } else {
+            lines.push(Line::from(Span::styled(
+                stored.card.title.clone(),
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            )));
+        }
+
+        for opt in &dec.options {
+            let is_rec = dec.recommended == Some(opt.number);
+            let badge = if is_rec {
+                format!(" [{}★] ", opt.number)
+            } else {
+                format!(" [{} ] ", opt.number)
+            };
+            let badge_style = if is_rec {
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::Cyan)
+            };
+            let text_style = if is_rec {
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::White)
+            };
+            lines.push(Line::from(vec![
+                Span::styled(badge, badge_style),
+                Span::styled(opt.text.clone(), text_style),
+            ]));
+        }
+    } else {
+        // Fallback: card tagged `#owner-decision` without a structured `## Decision` block.
+        let header_core = format!("── #owner-decision ({board}/{card_id}) ");
+        let header_w = UnicodeWidthStr::width(header_core.as_str());
+        let header_line = if header_w < width {
+            format!("{header_core}{}", "─".repeat(width - header_w))
+        } else {
+            truncate_width(&header_core, width)
+        };
+        lines.push(Line::from(Span::styled(
+            header_line,
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(Span::styled(
+            stored.card.title.clone(),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(Span::styled(
+            "No structured ## Decision block — press a for free-text answer or Enter for card.",
+            Style::default().fg(Color::Cyan),
+        )));
+        if !stored.card.description.trim().is_empty() {
+            lines.push(Line::raw(""));
+            for dline in stored.card.description.lines().take(12) {
+                lines.push(Line::from(Span::styled(
+                    dline.to_string(),
+                    Style::default().fg(Color::Gray),
+                )));
+            }
+        }
+    }
+
+    let para = Paragraph::new(lines).wrap(Wrap { trim: false });
+    frame.render_widget(para, area);
+}
+
 fn render_detail(
     frame: &mut Frame,
     area: Rect,
@@ -665,19 +1007,96 @@ fn render_detail(
 
 fn render_footer(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
     let width = area.width as usize;
+    let footer_bg = Style::default().bg(Color::Rgb(24, 24, 32));
 
-    let hints = match (&app.overlay, &app.screen, app.input_mode) {
-        (Overlay::Help, _, _) => "Esc/? close",
-        (Overlay::BoardPicker { .. }, _, _) => "j/k move · Enter select · Esc close",
-        (Overlay::None, Screen::Detail { .. }, _) => "j/k scroll · Esc back · r reload · ? help · q quit",
-        (Overlay::None, Screen::List, InputMode::Search) => "type to filter · Enter done · Esc clear",
+    // 1. Inline free-text decision answer prompt (`a` in Decisions view).
+    if let InputMode::DecisionAnswer { ref buffer, .. } = app.input_mode {
+        let prefix = "Answer: ";
+        let cursor = "█";
+        let hint = " Enter:post · Esc:cancel";
+        let hint_w = UnicodeWidthStr::width(hint);
+        let prefix_w = UnicodeWidthStr::width(prefix);
+        let cursor_w = UnicodeWidthStr::width(cursor);
+
+        let show_hint = width > prefix_w + cursor_w + hint_w + 8;
+        let reserved = prefix_w + cursor_w + if show_hint { hint_w } else { 0 };
+        let buf_budget = width.saturating_sub(reserved);
+        let visible_buf = tail_width(buffer, buf_budget);
+        let buf_w = UnicodeWidthStr::width(visible_buf.as_str());
+        let pad = width.saturating_sub(
+            prefix_w + buf_w + cursor_w + if show_hint { hint_w } else { 0 },
+        );
+
+        let mut spans = vec![
+            Span::styled(
+                prefix,
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(visible_buf, Style::default().fg(Color::White)),
+            Span::styled(cursor, Style::default().fg(Color::Yellow)),
+            Span::raw(" ".repeat(pad)),
+        ];
+        if show_hint {
+            spans.push(Span::styled(hint, Style::default().fg(Color::DarkGray)));
+        }
+        frame.render_widget(Paragraph::new(Line::from(spans)).style(footer_bg), area);
+        return;
+    }
+
+    // 2. Explicit `[y/N]` confirmation prompt when `confirm_decision = true`.
+    if let Some(ref confirm) = app.pending_confirm {
+        let prompt = match &confirm.answer {
+            DecisionAnswerInput::Option { number, .. } => {
+                format!("Post option {number}? [y/N]")
+            }
+            DecisionAnswerInput::FreeText(_) => "Post answer? [y/N]".to_string(),
+        };
+        let trunc = truncate_width(&prompt, width);
+        let line = Line::from(Span::styled(
+            trunc,
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ));
+        frame.render_widget(Paragraph::new(line).style(footer_bg), area);
+        return;
+    }
+
+    // 3. Active 10-second undo toast.
+    if let Some(ref undo) = app.undo_state {
+        let toast = format!("✓ {} · u:undo", undo.posted.summary);
+        let trunc = truncate_width(&toast, width);
+        let line = Line::from(Span::styled(
+            trunc,
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        ));
+        frame.render_widget(Paragraph::new(line).style(footer_bg), area);
+        return;
+    }
+
+    let hints: String = match (&app.overlay, &app.screen, &app.input_mode) {
+        (Overlay::Help, _, _) => "Esc/? close".to_string(),
+        (Overlay::BoardPicker { .. }, _, _) => "j/k move · Enter select · Esc close".to_string(),
+        (Overlay::None, Screen::Detail { .. }, _) => {
+            "j/k scroll · Esc back · r reload · ? help · q quit".to_string()
+        }
+        (Overlay::None, Screen::List, InputMode::Search) => {
+            "type to filter · Enter done · Esc clear".to_string()
+        }
         (Overlay::None, Screen::List, InputMode::Normal) => {
-            if app.current_view(store).map(|v| v.kind) == Some(ViewKind::Board) {
-                "j/k move · h/l col · Tab view · b board · / search · ? help"
-            } else {
-                "j/k move · Tab view · Enter open · b board · / search · ? help"
+            match app.current_view(store).map(|v| v.kind) {
+                Some(ViewKind::Decisions) => decisions_footer_hints(app, store),
+                Some(ViewKind::Board) => {
+                    "j/k move · h/l col · Tab view · b board · / search · ? help".to_string()
+                }
+                _ => "j/k move · Tab view · Enter open · b board · / search · ? help".to_string(),
             }
         }
+        (Overlay::None, Screen::List, InputMode::DecisionAnswer { .. }) => String::new(),
     };
 
     let badge = active_sync_badge(app, store);
@@ -690,7 +1109,7 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
     let right_w = UnicodeWidthStr::width(right);
     let right_reserved = if right.is_empty() { 0 } else { right_w + 1 };
     let hints_budget = width.saturating_sub(right_reserved);
-    let hints_trunc = truncate_width(hints, hints_budget);
+    let hints_trunc = truncate_width(&hints, hints_budget);
     let hints_w = UnicodeWidthStr::width(hints_trunc.as_str());
     let pad = width.saturating_sub(hints_w + right_w);
 
@@ -705,10 +1124,57 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
         Span::raw(" ".repeat(pad)),
         Span::styled(right.to_string(), right_style),
     ]);
-    frame.render_widget(
-        Paragraph::new(line).style(Style::default().bg(Color::Rgb(24, 24, 32))),
-        area,
-    );
+    frame.render_widget(Paragraph::new(line).style(footer_bg), area);
+}
+
+fn decisions_footer_hints(app: &App, store: &BoardStore) -> String {
+    let Some((board, card_id)) = app.selected_card() else {
+        return "Tab:view · r:reload · ?:help · q:quit".to_string();
+    };
+    let Some(stored) = store.get_card(board, card_id) else {
+        return "Tab:view · r:reload · ?:help · q:quit".to_string();
+    };
+    let Some(dec) = stored.open_decisions.first() else {
+        return "a:custom · Enter:card · ?:help".to_string();
+    };
+
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(rec) = dec.recommended {
+        parts.push(format!("y:accept #{rec}"));
+    }
+    if let (Some(first), Some(last)) = (dec.options.first(), dec.options.last()) {
+        if first.number == last.number {
+            parts.push(format!("{}:pick", first.number));
+        } else {
+            parts.push(format!("{}-{}:pick", first.number, last.number));
+        }
+    }
+    parts.push("a:custom".to_string());
+    parts.push("Enter:card".to_string());
+    parts.push("?:help".to_string());
+    parts.join(" · ")
+}
+
+/// Keep the trailing characters of `s` that fit within `max_width` display columns (for inline input).
+fn tail_width(s: &str, max_width: usize) -> String {
+    if max_width == 0 {
+        return String::new();
+    }
+    if UnicodeWidthStr::width(s) <= max_width {
+        return s.to_string();
+    }
+    let mut chars: Vec<char> = Vec::new();
+    let mut used = 0usize;
+    for ch in s.chars().rev() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + w > max_width {
+            break;
+        }
+        chars.push(ch);
+        used += w;
+    }
+    chars.reverse();
+    chars.into_iter().collect()
 }
 
 fn centered_rect(area: Rect, max_w: u16, max_h: u16) -> Rect {
@@ -720,20 +1186,23 @@ fn centered_rect(area: Rect, max_w: u16, max_h: u16) -> Rect {
 }
 
 fn render_help_overlay(frame: &mut Frame, area: Rect) {
-    let popup = centered_rect(area, 56, 17);
+    let popup = centered_rect(area, 60, 21);
     frame.render_widget(Clear, popup);
 
     let lines = vec![
         Line::from("Tab / Shift+Tab  Next / prev view"),
-        Line::from("1..9             Jump to view tab"),
+        Line::from("1..9             Jump tab (or pick option in Dec)"),
         Line::from("j/k or ↑/↓       Move selection / scroll"),
         Line::from("g / G            Jump to top / bottom"),
         Line::from("h/l or ←/→       Switch column (Board) / fold group"),
         Line::from("Enter            Open card / toggle group"),
         Line::from("/                Incremental search"),
         Line::from("b                Switch board"),
+        Line::from("y                Accept recommended decision (Dec)"),
+        Line::from("a                Free-text decision answer (Dec)"),
+        Line::from("u                Undo last decision answer (10s)"),
         Line::from("r                Force rescan & sync refresh"),
-        Line::from("Esc              Back / clear search / close overlay"),
+        Line::from("Esc              Back / cancel / clear search"),
         Line::from("?                Toggle this help"),
         Line::from("q / Ctrl-C       Quit"),
     ];
@@ -989,6 +1458,122 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE), &store);
         let search_frame = render_to_string(&app, &store, 64, 24);
         assert!(search_frame.contains("/ x▏"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn renders_decisions_split_layout_fallback_confirm_answer_and_undo() {
+        let root = temp_dir("decisions");
+        let boards_dir = root.join("boards");
+        let alpha = boards_dir.join("alpha");
+        write_file(
+            &alpha.join("board.md"),
+            "# Alpha\n\n- Todo\n- Doing\n- Done\n",
+        );
+
+        // Card with 2 open decisions (tests `(1/2 open)` + recommended highlight)
+        write_file(
+            &alpha.join("tickets/tk_multi/card.md"),
+            "# TUI architecture\n\n## Decision: stack\nWhich stack should we pick?\n1. Rust ratatui (recommended)\n2. Deno TUI\n\n## Decision: theme\nLight or dark?\n1. Dark\n2. Light\n",
+        );
+        write_file(
+            &alpha.join("tickets/tk_multi/row.toml"),
+            "column = \"Doing\"\nposition = 10\ntag-owner-decision = true\n",
+        );
+
+        // Card with `#owner-decision` fallback (no structured `## Decision` block)
+        write_file(
+            &alpha.join("tickets/tk_fb/card.md"),
+            "# Fallback review\n\nNeed a quick yes/no on shipping Friday.\n",
+        );
+        write_file(
+            &alpha.join("tickets/tk_fb/row.toml"),
+            "column = \"Todo\"\nposition = 20\ntag-owner-decision = true\n",
+        );
+
+        let tui_toml = root.join("config/tui.toml");
+        write_file(
+            &tui_toml,
+            "default_view = \"decisions\"\nconfirm_decision = true\n",
+        );
+
+        let cfg = ResolvedConfig {
+            boards_dir,
+            author: Some("tester".to_string()),
+            web_url: "https://example.test/".to_string(),
+            config_path: root.join("config/config.toml"),
+            riftboard_config_dir: root.join("config"),
+            seen_path: root.join("config/seen.json"),
+            tui_config_path: tui_toml,
+            riftpipe_config_dir: root.join("riftpipe"),
+            initial_board: None,
+            initial_view: Some("decisions".to_string()),
+        };
+        let mut store = BoardStore::load(cfg);
+        let mut app = App::new(&store);
+
+        // Select tk_multi
+        let multi_idx = app
+            .rows
+            .iter()
+            .position(|r| matches!(r, ListRow::Card { card_id, .. } if card_id == "tk_multi"))
+            .unwrap();
+        app.selected_row = multi_idx;
+
+        let frame_64 = render_to_string(&app, &store, 64, 24);
+        assert!(frame_64.contains("Dec · 2 waiting"), "context bar:\n{frame_64}");
+        assert!(frame_64.contains("[rec: #1]"), "upper list rec badge:\n{frame_64}");
+        assert!(frame_64.contains("Decision: stack (1/2 open)"), "multi-open header:\n{frame_64}");
+        assert!(frame_64.contains("[1★]"), "recommended option star:\n{frame_64}");
+        assert!(frame_64.contains("y:accept #1 · 1-2:pick · a:custom"), "footer hints:\n{frame_64}");
+
+        // Confirm prompt when confirm_decision = true
+        app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE), &store);
+        let confirm_frame = render_to_string(&app, &store, 64, 24);
+        assert!(confirm_frame.contains("Post option 1? [y/N]"), "confirm prompt:\n{confirm_frame}");
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE), &store);
+
+        // Inline free-text answer prompt
+        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE), &store);
+        app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::NONE), &store);
+        app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE), &store);
+        let answer_frame = render_to_string(&app, &store, 64, 24);
+        assert!(answer_frame.contains("Answer: ok█"), "inline answer prompt:\n{answer_frame}");
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &store);
+
+        // Fallback card rendering
+        let fb_idx = app
+            .rows
+            .iter()
+            .position(|r| matches!(r, ListRow::Card { card_id, .. } if card_id == "tk_fb"))
+            .unwrap();
+        app.selected_row = fb_idx;
+        let fb_frame = render_to_string(&app, &store, 80, 24);
+        assert!(fb_frame.contains("#owner-decision (alpha/tk_fb)"), "fallback header:\n{fb_frame}");
+        assert!(fb_frame.contains("a:custom · Enter:card · ?:help"), "fallback footer:\n{fb_frame}");
+
+        // Undo toast rendering
+        let posted = store
+            .answer_decision(
+                "alpha",
+                "tk_multi",
+                Some("stack"),
+                &DecisionAnswerInput::Option {
+                    number: 1,
+                    label: "Rust ratatui (recommended)".to_string(),
+                },
+            )
+            .unwrap();
+        app.record_posted_decision(posted, std::time::Instant::now());
+        let undo_frame = render_to_string(&app, &store, 64, 24);
+        assert!(undo_frame.contains("u:undo"), "undo toast:\n{undo_frame}");
+
+        // Help overlay documents Decisions keys
+        app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE), &store);
+        let help_frame = render_to_string(&app, &store, 64, 24);
+        assert!(help_frame.contains("Accept recommended decision"), "help overlay:\n{help_frame}");
+        assert!(help_frame.contains("Undo last decision answer"), "help overlay undo:\n{help_frame}");
 
         let _ = fs::remove_dir_all(&root);
     }

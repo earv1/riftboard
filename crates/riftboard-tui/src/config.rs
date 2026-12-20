@@ -10,9 +10,20 @@ use riftboard_core::views::TuiConfig;
 /// Default Riftboard web app URL when nothing else is configured.
 pub const DEFAULT_WEB_URL: &str = "https://earv1.github.io/riftboard/";
 
+/// Subcommand mode for `riftboard-tui`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum CliSubcommand {
+    /// Interactive terminal UI (default).
+    #[default]
+    Tui,
+    /// Non-TTY open-decisions listing (`riftboard-tui decisions [--json]`).
+    Decisions { json: bool },
+}
+
 /// Parsed command-line flags for `riftboard-tui`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CliArgs {
+    pub subcommand: CliSubcommand,
     pub dir: Option<String>,
     pub author: Option<String>,
     pub views: Option<PathBuf>,
@@ -31,11 +42,15 @@ impl CliArgs {
     {
         let mut out = Self::default();
         let mut iter = args.into_iter().map(|s| s.as_ref().to_string());
+        let mut is_decisions = false;
+        let mut json = false;
 
         while let Some(arg) = iter.next() {
             match arg.as_str() {
                 "-h" | "--help" => out.show_help = true,
                 "-V" | "--version" => out.show_version = true,
+                "decisions" if !is_decisions => is_decisions = true,
+                "--json" => json = true,
                 "--dir" => {
                     let val = iter
                         .next()
@@ -84,6 +99,13 @@ impl CliArgs {
             }
         }
 
+        if json && !is_decisions {
+            return Err("--json is only valid with the 'decisions' subcommand".to_string());
+        }
+        if is_decisions {
+            out.subcommand = CliSubcommand::Decisions { json };
+        }
+
         Ok(out)
     }
 }
@@ -93,13 +115,17 @@ pub fn usage_text() -> String {
     format!(
         "riftboard-tui {} — native terminal client for riftboard\n\n\
          USAGE:\n\
-         \x20   riftboard-tui [OPTIONS]\n\n\
+         \x20   riftboard-tui [OPTIONS]\n\
+         \x20   riftboard-tui decisions [--json] [--board <slug>] [--dir <boards>]\n\n\
+         SUBCOMMANDS:\n\
+         \x20   decisions          List open decisions across boards (non-TTY)\n\n\
          OPTIONS:\n\
          \x20   --dir <boards>     Boards root directory (default: ~/boards or config.toml)\n\
          \x20   --author <name>    Author name for attribution & device id\n\
          \x20   --views <path>     Path to tui.toml saved-views config\n\
-         \x20   --board <slug>     Initial active board in Board view\n\
+         \x20   --board <slug>     Initial active board (TUI) or board filter (decisions)\n\
          \x20   --view <id>        Initial saved view id (overrides default_view)\n\
+         \x20   --json             Emit structured JSON (with `decisions` subcommand)\n\
          \x20   -V, --version      Print version and exit\n\
          \x20   -h, --help         Print help and exit\n",
         env!("CARGO_PKG_VERSION")
@@ -296,6 +322,20 @@ pub fn load_tui_config(path: &Path) -> Result<TuiConfig, String> {
     }
 }
 
+/// Resolve a guaranteed non-empty author name for writing comments and events:
+/// explicit `--author` / `RIFTBOARD_AUTHOR` / `config.toml`, falling back to `$USER`, then `"owner"`.
+pub fn resolve_effective_author(configured: Option<&str>, user_env: Option<&str>) -> String {
+    non_empty(configured)
+        .or_else(|| non_empty(user_env))
+        .unwrap_or_else(|| "owner".to_string())
+}
+
+/// Resolve the effective author using the live process `$USER` environment variable.
+pub fn effective_author(config: &ResolvedConfig) -> String {
+    let user_env = std::env::var("USER").ok();
+    resolve_effective_author(config.author.as_deref(), user_env.as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,5 +435,32 @@ web_url = "https://board.example.test/"
         let cfg = load_tui_config(&missing).unwrap();
         let names: Vec<&str> = cfg.views.iter().map(|v| v.name.as_str()).collect();
         assert_eq!(names, vec!["Dec", "Me", "Rev", "Board"]);
+    }
+
+    #[test]
+    fn cli_args_parse_decisions_subcommand_and_json() {
+        let parsed = CliArgs::parse(["decisions", "--json", "--board", "riftpipe", "--dir=/tmp/b"])
+            .unwrap();
+        assert_eq!(parsed.subcommand, CliSubcommand::Decisions { json: true });
+        assert_eq!(parsed.board.as_deref(), Some("riftpipe"));
+        assert_eq!(parsed.dir.as_deref(), Some("/tmp/b"));
+
+        let text = CliArgs::parse(["decisions"]).unwrap();
+        assert_eq!(text.subcommand, CliSubcommand::Decisions { json: false });
+
+        assert!(CliArgs::parse(["--json"]).is_err());
+        assert!(usage_text().contains("riftboard-tui decisions [--json]"));
+    }
+
+    #[test]
+    fn effective_author_falls_back_to_user_then_owner() {
+        assert_eq!(
+            resolve_effective_author(Some("alice"), Some("bob")),
+            "alice"
+        );
+        assert_eq!(resolve_effective_author(Some("  "), Some("bob")), "bob");
+        assert_eq!(resolve_effective_author(None, Some("bob")), "bob");
+        assert_eq!(resolve_effective_author(None, Some("  ")), "owner");
+        assert_eq!(resolve_effective_author(None, None), "owner");
     }
 }

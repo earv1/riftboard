@@ -4,13 +4,16 @@
 //! plug directly into [`AppEffect`] without refactoring.
 
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use riftboard_core::board_format::UNKNOWN_COLUMN;
 use riftboard_core::views::{apply_view, filter_cards, GroupBy, ViewConfig, ViewKind};
 
-use crate::store::BoardStore;
+use crate::store::{BoardStore, DecisionAnswerInput, PostedDecision};
 
+/// Undo window duration (seconds) after posting a decision answer.
+pub const UNDO_TOAST_SECS: u64 = 10;
 /// Top-level active screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
@@ -31,12 +34,33 @@ pub enum Overlay {
 }
 
 /// Input handling mode for the main list screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputMode {
     Normal,
     Search,
+    DecisionAnswer {
+        board: String,
+        card_id: String,
+        slug: Option<String>,
+        buffer: String,
+    },
 }
 
+/// Pending `[y/N]` confirmation when `confirm_decision = true`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingDecisionConfirm {
+    pub board: String,
+    pub card_id: String,
+    pub slug: Option<String>,
+    pub answer: DecisionAnswerInput,
+}
+
+/// Active 10-second undo toast after posting a decision answer.
+#[derive(Debug, Clone)]
+pub struct UndoDecisionToast {
+    pub posted: PostedDecision,
+    pub expires_at: Instant,
+}
 /// One visible row in the card list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListRow {
@@ -58,7 +82,17 @@ pub enum AppEffect {
     None,
     Quit,
     ForceRescan,
-    MarkSeen { board: String, card_id: String },
+    MarkSeen {
+        board: String,
+        card_id: String,
+    },
+    AnswerDecision {
+        board: String,
+        card_id: String,
+        slug: Option<String>,
+        answer: DecisionAnswerInput,
+    },
+    UndoDecision(PostedDecision),
 }
 
 /// Pure TUI state.
@@ -76,8 +110,9 @@ pub struct App {
     pub rows: Vec<ListRow>,
     pub view_counts: Vec<Option<usize>>,
     pub status_message: Option<String>,
+    pub pending_confirm: Option<PendingDecisionConfirm>,
+    pub undo_state: Option<UndoDecisionToast>,
 }
-
 impl App {
     /// Construct initial app state from a loaded [`BoardStore`].
     pub fn new(store: &BoardStore) -> Self {
@@ -109,6 +144,8 @@ impl App {
             rows: Vec::new(),
             view_counts: Vec::new(),
             status_message: store.last_warning.clone(),
+            pending_confirm: None,
+            undo_state: None,
         };
         app.rebuild(store);
         app.select_first_card();
@@ -120,6 +157,31 @@ impl App {
         store.tui_config.views.get(self.active_view)
     }
 
+    /// Whether the active view is a Decisions view (`ViewKind::Decisions`).
+    pub fn is_decisions_view(&self, store: &BoardStore) -> bool {
+        self.current_view(store).map(|v| v.kind) == Some(ViewKind::Decisions)
+    }
+
+    /// Record a newly posted decision answer for the 10-second `u` undo toast.
+    pub fn record_posted_decision(&mut self, posted: PostedDecision, now: Instant) {
+        self.undo_state = Some(UndoDecisionToast {
+            posted,
+            expires_at: now + Duration::from_secs(UNDO_TOAST_SECS),
+        });
+        self.status_message = None;
+        self.pending_confirm = None;
+    }
+
+    /// Clear the undo toast if its 10-second window has elapsed. Returns `true` if cleared.
+    pub fn expire_undo(&mut self, now: Instant) -> bool {
+        if let Some(ref undo) = self.undo_state {
+            if now > undo.expires_at {
+                self.undo_state = None;
+                return true;
+            }
+        }
+        false
+    }
     /// Columns available for `active_board` (including `"Unknown"` if any card has a broken row).
     pub fn active_board_columns(&self, store: &BoardStore) -> Vec<String> {
         let Some(slug) = self.active_board.as_deref() else {
@@ -178,6 +240,12 @@ impl App {
             }
         }
 
+        // If a pending decision confirmation targets a vanished card, clear it.
+        if let Some(ref confirm) = self.pending_confirm {
+            if store.get_card(&confirm.board, &confirm.card_id).is_none() {
+                self.pending_confirm = None;
+            }
+        }
         let items = store.view_items();
         let col_order = store.column_order();
 
@@ -293,6 +361,11 @@ impl App {
 
     /// Handle one keyboard event and return any side effect for the caller to execute.
     pub fn handle_key(&mut self, key: KeyEvent, store: &BoardStore) -> AppEffect {
+        self.handle_key_at(key, store, Instant::now())
+    }
+
+    /// Deterministic variant of [`Self::handle_key`] taking an explicit `Instant` for undo expiry tests.
+    pub fn handle_key_at(&mut self, key: KeyEvent, store: &BoardStore, now: Instant) -> AppEffect {
         // Ctrl-C always quits immediately.
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return AppEffect::Quit;
@@ -321,14 +394,23 @@ impl App {
         }
 
         // Search input mode.
-        if self.input_mode == InputMode::Search {
+        if matches!(self.input_mode, InputMode::Search) {
             return self.handle_search_key(key, store);
         }
 
-        // Normal list screen keys.
-        self.handle_list_key(key, store)
-    }
+        // Inline free-text decision answer mode (`a` in Decisions view).
+        if matches!(self.input_mode, InputMode::DecisionAnswer { .. }) {
+            return self.handle_decision_answer_key(key);
+        }
 
+        // Explicit `[y/N]` confirmation gate when `confirm_decision = true`.
+        if self.pending_confirm.is_some() {
+            return self.handle_decision_confirm_key(key);
+        }
+
+        // Normal list screen keys.
+        self.handle_list_key(key, store, now)
+    }
     fn handle_board_picker_key(
         &mut self,
         key: KeyEvent,
@@ -451,9 +533,104 @@ impl App {
         AppEffect::None
     }
 
-    fn handle_list_key(&mut self, key: KeyEvent, store: &BoardStore) -> AppEffect {
+    fn handle_decision_answer_key(&mut self, key: KeyEvent) -> AppEffect {
+        match key.code {
+            KeyCode::Esc => {
+                self.input_mode = InputMode::Normal;
+                self.status_message = Some("Cancelled".to_string());
+            }
+            KeyCode::Enter => {
+                let InputMode::DecisionAnswer {
+                    board,
+                    card_id,
+                    slug,
+                    buffer,
+                } = std::mem::replace(&mut self.input_mode, InputMode::Normal)
+                else {
+                    return AppEffect::None;
+                };
+                let trimmed = buffer.trim().to_string();
+                if trimmed.is_empty() {
+                    self.status_message = Some("Empty answer cancelled".to_string());
+                    return AppEffect::None;
+                }
+                return AppEffect::AnswerDecision {
+                    board,
+                    card_id,
+                    slug,
+                    answer: DecisionAnswerInput::FreeText(trimmed),
+                };
+            }
+            KeyCode::Backspace => {
+                if let InputMode::DecisionAnswer { ref mut buffer, .. } = self.input_mode {
+                    buffer.pop();
+                }
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                if let InputMode::DecisionAnswer { ref mut buffer, .. } = self.input_mode {
+                    buffer.push(c);
+                }
+            }
+            _ => {}
+        }
+        AppEffect::None
+    }
+
+    fn handle_decision_confirm_key(&mut self, key: KeyEvent) -> AppEffect {
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') => {
+                if let Some(confirm) = self.pending_confirm.take() {
+                    return AppEffect::AnswerDecision {
+                        board: confirm.board,
+                        card_id: confirm.card_id,
+                        slug: confirm.slug,
+                        answer: confirm.answer,
+                    };
+                }
+            }
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                self.pending_confirm = None;
+                self.status_message = Some("Cancelled".to_string());
+            }
+            _ => {}
+        }
+        AppEffect::None
+    }
+
+    fn submit_decision_option(
+        &mut self,
+        board: String,
+        card_id: String,
+        slug: Option<String>,
+        number: usize,
+        label: String,
+        confirm_decision: bool,
+    ) -> AppEffect {
+        let answer = DecisionAnswerInput::Option { number, label };
+        if confirm_decision {
+            self.pending_confirm = Some(PendingDecisionConfirm {
+                board,
+                card_id,
+                slug,
+                answer,
+            });
+            self.status_message = None;
+            AppEffect::None
+        } else {
+            AppEffect::AnswerDecision {
+                board,
+                card_id,
+                slug,
+                answer,
+            }
+        }
+    }
+
+    fn handle_list_key(&mut self, key: KeyEvent, store: &BoardStore, now: Instant) -> AppEffect {
         let num_views = store.tui_config.views.len();
-        let is_board_view = self.current_view(store).map(|v| v.kind) == Some(ViewKind::Board);
+        let view_kind = self.current_view(store).map(|v| v.kind);
+        let is_board_view = view_kind == Some(ViewKind::Board);
+        let is_decisions_view = view_kind == Some(ViewKind::Decisions);
 
         match key.code {
             KeyCode::Char('q') => return AppEffect::Quit,
@@ -478,6 +655,7 @@ impl App {
             }
             KeyCode::Tab => {
                 if num_views > 0 {
+                    self.pending_confirm = None;
                     self.active_view = (self.active_view + 1) % num_views;
                     self.rebuild(store);
                     self.select_first_card();
@@ -485,17 +663,103 @@ impl App {
             }
             KeyCode::BackTab => {
                 if num_views > 0 {
+                    self.pending_confirm = None;
                     self.active_view = (self.active_view + num_views - 1) % num_views;
                     self.rebuild(store);
                     self.select_first_card();
                 }
             }
+            KeyCode::Char('y') if is_decisions_view => {
+                if let Some((board, card_id)) = self
+                    .selected_card()
+                    .map(|(b, c)| (b.to_string(), c.to_string()))
+                {
+                    if let Some(stored) = store.get_card(&board, &card_id) {
+                        if let Some(dec) = stored.open_decisions.first() {
+                            if let Some(rec_num) = dec.recommended {
+                                if let Some(opt) = dec.options.iter().find(|o| o.number == rec_num)
+                                {
+                                    return self.submit_decision_option(
+                                        board,
+                                        card_id,
+                                        dec.slug.clone(),
+                                        opt.number,
+                                        opt.text.clone(),
+                                        store.tui_config.confirm_decision,
+                                    );
+                                }
+                            } else {
+                                self.status_message =
+                                    Some("No recommended option — press 1-9 or a".to_string());
+                            }
+                        } else {
+                            self.status_message =
+                                Some("No structured options — press a to answer".to_string());
+                        }
+                    }
+                }
+            }
+            KeyCode::Char('a') if is_decisions_view => {
+                if let Some((board, card_id)) = self
+                    .selected_card()
+                    .map(|(b, c)| (b.to_string(), c.to_string()))
+                {
+                    let slug = store
+                        .get_card(&board, &card_id)
+                        .and_then(|s| s.open_decisions.first())
+                        .and_then(|d| d.slug.clone());
+                    self.pending_confirm = None;
+                    self.status_message = None;
+                    self.input_mode = InputMode::DecisionAnswer {
+                        board,
+                        card_id,
+                        slug,
+                        buffer: String::new(),
+                    };
+                }
+            }
+            KeyCode::Char('u') if is_decisions_view => {
+                if let Some(ref undo) = self.undo_state {
+                    if now <= undo.expires_at {
+                        let undo = self.undo_state.take().unwrap();
+                        return AppEffect::UndoDecision(undo.posted);
+                    } else {
+                        self.undo_state = None;
+                        self.status_message = Some("Undo window expired".to_string());
+                    }
+                }
+            }
             KeyCode::Char(c @ '1'..='9') => {
-                let idx = (c as usize) - ('1' as usize);
-                if idx < num_views {
-                    self.active_view = idx;
-                    self.rebuild(store);
-                    self.select_first_card();
+                if is_decisions_view {
+                    // In Decisions view, `1`..`9` picks option N instead of jumping view tabs.
+                    let picked = (c as usize) - ('0' as usize);
+                    if let Some((board, card_id)) = self
+                        .selected_card()
+                        .map(|(b, c)| (b.to_string(), c.to_string()))
+                    {
+                        if let Some(stored) = store.get_card(&board, &card_id) {
+                            if let Some(dec) = stored.open_decisions.first() {
+                                if let Some(opt) = dec.options.iter().find(|o| o.number == picked) {
+                                    return self.submit_decision_option(
+                                        board,
+                                        card_id,
+                                        dec.slug.clone(),
+                                        opt.number,
+                                        opt.text.clone(),
+                                        store.tui_config.confirm_decision,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let idx = (c as usize) - ('1' as usize);
+                    if idx < num_views {
+                        self.pending_confirm = None;
+                        self.active_view = idx;
+                        self.rebuild(store);
+                        self.select_first_card();
+                    }
                 }
             }
             KeyCode::Char('j') | KeyCode::Down => {
@@ -609,5 +873,255 @@ impl App {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use crate::config::{ResolvedConfig, DEFAULT_WEB_URL};
+
+    static APP_TEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let n = APP_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "riftboard-tui-app-{label}-{}-{n}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_file(path: &Path, content: &str) {
+        if let Some(p) = path.parent() {
+            fs::create_dir_all(p).unwrap();
+        }
+        fs::write(path, content).unwrap();
+    }
+
+    fn key(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    fn seed_decisions_store(root: &Path, confirm_decision: bool) -> BoardStore {
+        let boards_dir = root.join("boards");
+        let b = boards_dir.join("alpha");
+        write_file(&b.join("board.md"), "# Alpha\n\n- Todo\n- Doing\n- Done\n");
+
+        // Card 1: structured decision with recommendation
+        write_file(
+            &b.join("tickets/tk_rec/card.md"),
+            "# Stack choice\n\n## Decision: stack\nWhich stack?\n1. Rust (recommended)\n2. Deno\n",
+        );
+        write_file(
+            &b.join("tickets/tk_rec/row.toml"),
+            "column = \"Doing\"\nposition = 10\ntag-owner-decision = true\n",
+        );
+
+        // Card 2: structured decision WITHOUT recommendation
+        write_file(
+            &b.join("tickets/tk_norec/card.md"),
+            "# TLS mode\n\n## Decision: tls\nPick TLS mode?\n1. Self-signed\n2. Tailscale\n",
+        );
+        write_file(
+            &b.join("tickets/tk_norec/row.toml"),
+            "column = \"Doing\"\nposition = 20\ntag-owner-decision = true\n",
+        );
+
+        // Card 3: #owner-decision fallback without ## Decision block
+        write_file(
+            &b.join("tickets/tk_fb/card.md"),
+            "# Needs free-text call\n\nJust a description asking for a call.\n",
+        );
+        write_file(
+            &b.join("tickets/tk_fb/row.toml"),
+            "column = \"Todo\"\nposition = 30\ntag-owner-decision = true\n",
+        );
+
+        let tui_toml = root.join("config/tui.toml");
+        write_file(
+            &tui_toml,
+            &format!("default_view = \"decisions\"\nconfirm_decision = {confirm_decision}\n"),
+        );
+
+        let cfg = ResolvedConfig {
+            boards_dir,
+            author: Some("tester".to_string()),
+            web_url: DEFAULT_WEB_URL.to_string(),
+            config_path: root.join("config/config.toml"),
+            riftboard_config_dir: root.join("config"),
+            seen_path: root.join("config/seen.json"),
+            tui_config_path: tui_toml,
+            riftpipe_config_dir: root.join("riftpipe"),
+            initial_board: None,
+            initial_view: Some("decisions".to_string()),
+        };
+        BoardStore::load(cfg)
+    }
+
+    fn select_card(app: &mut App, card_id: &str) {
+        let idx = app
+            .rows
+            .iter()
+            .position(|r| matches!(r, ListRow::Card { card_id: id, .. } if id == card_id))
+            .expect("card should be in Decisions view");
+        app.selected_row = idx;
+    }
+
+    #[test]
+    fn decisions_keys_y_number_a_enter_and_undo_window() {
+        let tmp = TempDir::new("keys");
+        let mut store = seed_decisions_store(&tmp.0, false);
+        let mut app = App::new(&store);
+        assert!(app.is_decisions_view(&store));
+
+        // `y` on card with recommended option posts immediately when confirm_decision = false.
+        select_card(&mut app, "tk_rec");
+        let eff = app.handle_key(key('y'), &store);
+        assert_eq!(
+            eff,
+            AppEffect::AnswerDecision {
+                board: "alpha".to_string(),
+                card_id: "tk_rec".to_string(),
+                slug: Some("stack".to_string()),
+                answer: DecisionAnswerInput::Option {
+                    number: 1,
+                    label: "Rust (recommended)".to_string(),
+                },
+            }
+        );
+
+        // `y` on card WITHOUT recommended option is a no-op with guidance status.
+        select_card(&mut app, "tk_norec");
+        let eff_norec = app.handle_key(key('y'), &store);
+        assert_eq!(eff_norec, AppEffect::None);
+        assert!(app
+            .status_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("No recommended"));
+
+        // `2` in Decisions view picks option 2 instead of jumping to view tab 2.
+        let eff_pick = app.handle_key(key('2'), &store);
+        assert_eq!(app.active_view, 0, "1..9 must not jump tabs in Decisions");
+        assert_eq!(
+            eff_pick,
+            AppEffect::AnswerDecision {
+                board: "alpha".to_string(),
+                card_id: "tk_norec".to_string(),
+                slug: Some("tls".to_string()),
+                answer: DecisionAnswerInput::Option {
+                    number: 2,
+                    label: "Tailscale".to_string(),
+                },
+            }
+        );
+
+        // `a` enters inline free-text mode; typing + Enter posts FreeText answer.
+        select_card(&mut app, "tk_fb");
+        assert_eq!(app.handle_key(key('a'), &store), AppEffect::None);
+        assert!(matches!(app.input_mode, InputMode::DecisionAnswer { .. }));
+        for ch in "Defer to Q3".chars() {
+            assert_eq!(app.handle_key(key(ch), &store), AppEffect::None);
+        }
+        let eff_free = app.handle_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &store,
+        );
+        assert_eq!(app.input_mode, InputMode::Normal);
+        assert_eq!(
+            eff_free,
+            AppEffect::AnswerDecision {
+                board: "alpha".to_string(),
+                card_id: "tk_fb".to_string(),
+                slug: None,
+                answer: DecisionAnswerInput::FreeText("Defer to Q3".to_string()),
+            }
+        );
+
+        // `u` undoes within 10 seconds, and fails after 10 seconds.
+        let posted = store
+            .answer_decision(
+                "alpha",
+                "tk_rec",
+                Some("stack"),
+                &DecisionAnswerInput::Option {
+                    number: 1,
+                    label: "Rust (recommended)".to_string(),
+                },
+            )
+            .unwrap();
+        let t0 = Instant::now();
+        app.record_posted_decision(posted.clone(), t0);
+        let eff_undo = app.handle_key_at(key('u'), &store, t0 + Duration::from_secs(5));
+        assert_eq!(eff_undo, AppEffect::UndoDecision(posted.clone()));
+
+        // Expired after > 10s:
+        app.record_posted_decision(posted, t0);
+        let eff_expired = app.handle_key_at(key('u'), &store, t0 + Duration::from_secs(11));
+        assert_eq!(eff_expired, AppEffect::None);
+        assert!(app.undo_state.is_none());
+
+        // `Enter` opens full card detail.
+        select_card(&mut app, "tk_fb");
+        let eff_enter = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &store);
+        assert_eq!(
+            eff_enter,
+            AppEffect::MarkSeen {
+                board: "alpha".to_string(),
+                card_id: "tk_fb".to_string(),
+            }
+        );
+        assert!(matches!(app.screen, Screen::Detail { .. }));
+    }
+
+    #[test]
+    fn confirm_decision_gates_one_key_answers() {
+        let tmp = TempDir::new("confirm");
+        let store = seed_decisions_store(&tmp.0, true);
+        let mut app = App::new(&store);
+        select_card(&mut app, "tk_rec");
+
+        // Pressing `y` sets pending_confirm instead of posting immediately.
+        assert_eq!(app.handle_key(key('y'), &store), AppEffect::None);
+        assert!(app.pending_confirm.is_some());
+
+        // Pressing `n` cancels without posting.
+        assert_eq!(app.handle_key(key('n'), &store), AppEffect::None);
+        assert!(app.pending_confirm.is_none());
+
+        // Pressing `2` then `y` confirms and returns AnswerDecision.
+        assert_eq!(app.handle_key(key('2'), &store), AppEffect::None);
+        assert!(app.pending_confirm.is_some());
+        let eff = app.handle_key(key('y'), &store);
+        assert_eq!(
+            eff,
+            AppEffect::AnswerDecision {
+                board: "alpha".to_string(),
+                card_id: "tk_rec".to_string(),
+                slug: Some("stack".to_string()),
+                answer: DecisionAnswerInput::Option {
+                    number: 2,
+                    label: "Deno".to_string(),
+                },
+            }
+        );
+        assert!(app.pending_confirm.is_none());
     }
 }

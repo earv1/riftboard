@@ -14,12 +14,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use notify::{Config as NotifyConfig, Event as NotifyEvent, RecommendedWatcher, RecursiveMode, Watcher};
 use riftboard_core::board_format::{
-    card_from_files, live_card_from_files, parse_board_md, parse_comment, Card, Comment,
-    BOARD_MD_FILE, BOARD_NAME_FILE, CARD_MD_FILE, DEFAULT_COLUMNS, ROW_FILE,
+    card_from_files, comment_filename, live_card_from_files, parse_board_md, parse_comment,
+    patch_row_text, Card, Comment, RowFieldValue, BOARD_MD_FILE, BOARD_NAME_FILE, CARD_MD_FILE,
+    DEFAULT_COLUMNS, ROW_FILE,
 };
-use riftboard_core::decisions::{card_has_open_decision, open_decisions, DecisionBlock};
+use riftboard_core::decisions::{
+    card_has_open_decision, format_decision_option, format_decision_text, open_decisions,
+    resolves_last_open_decision, DecisionBlock,
+};
 use riftboard_core::reload::{plan_reload, ReloadPlan};
 use riftboard_core::seen::{is_changed, last_change_by_others, parse_iso_ms, CardEvent, SeenStore};
+use riftboard_core::tags::{tag_changes, OWNER_DECISION};
 use riftboard_core::views::{CardViewItem, TuiConfig};
 use riftpipe::boards::list::{BoardEntry, BoardList, LIST_FILE};
 use riftpipe::boards::meta::read_name;
@@ -27,12 +32,12 @@ use riftpipe::boards::run::{
     board_status_report, dir_topic, read_run_status, RunStatus, RUN_LOCK_FILE, RUN_STATUS_FILE,
 };
 use riftpipe::sync::control::{lock_held, peer_running, unix_now_secs, PEER_LOCK_FILE};
-use riftpipe::sync::events::{device_id_for, install_id, read_events};
+use riftpipe::sync::events::{append_event, device_id_for, install_id, read_events};
 use riftpipe::sync::status::{read_sync_status, SYNC_FILE};
 use riftpipe_core::sync::board_meta::topic_fingerprint;
 use riftpipe_core::sync::status::{sync_health, SyncHealth, SyncHealthInputs, SyncHealthState};
 
-use crate::config::{load_tui_config, ResolvedConfig};
+use crate::config::{effective_author, load_tui_config, ResolvedConfig};
 
 /// Default watcher debounce window (ms) matching `docs/tui-design.md` §2.
 pub const WATCH_DEBOUNCE_MS: u64 = 75;
@@ -42,24 +47,28 @@ pub const SAFETY_RESCAN_SECS: u64 = 30;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-/// Format Unix seconds as `YYYY-MM-DDTHH:MM:SS.000Z`.
-pub fn unix_secs_to_iso8601(secs: u64) -> String {
+/// Format Unix seconds + milliseconds as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+pub fn unix_time_to_iso8601(secs: u64, millis: u32) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     let hour = rem / 3_600;
     let min = (rem % 3_600) / 60;
     let sec = rem % 60;
     let (year, month, day) = civil_from_days(days);
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}.000Z")
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}.{millis:03}Z")
 }
 
-/// Current UTC time as `YYYY-MM-DDTHH:MM:SS.000Z`.
+/// Format Unix seconds as `YYYY-MM-DDTHH:MM:SS.000Z`.
+pub fn unix_secs_to_iso8601(secs: u64) -> String {
+    unix_time_to_iso8601(secs, 0)
+}
+
+/// Current UTC time as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
 pub fn now_iso8601() -> String {
-    let secs = SystemTime::now()
+    let dur = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    unix_secs_to_iso8601(secs)
+        .unwrap_or_default();
+    unix_time_to_iso8601(dur.as_secs(), dur.subsec_millis())
 }
 
 /// Howard Hinnant's civil-from-days algorithm (inverse of `days_from_civil`).
@@ -232,12 +241,35 @@ impl WatchBatch {
     }
 }
 
+/// User answer payload for a card decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecisionAnswerInput {
+    /// Selected a numbered option (`y` or `1`–`9`).
+    Option { number: usize, label: String },
+    /// Typed a free-text answer or option+note (`a`).
+    FreeText(String),
+}
+
+/// Record of a recently posted decision answer, enabling 10-second `u` undo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostedDecision {
+    pub board: String,
+    pub card_id: String,
+    pub slug: Option<String>,
+    pub comment_id: String,
+    pub comment_path: PathBuf,
+    pub comment_text: String,
+    pub auto_untagged: bool,
+    pub summary: String,
+}
+
 /// Multi-board live store owning loaded boards, `seen.json`, and `tui.toml`.
 pub struct BoardStore {
     pub config: ResolvedConfig,
     pub tui_config: TuiConfig,
     pub boards: BTreeMap<String, BoardData>,
     pub seen: SeenStore,
+    pub author: String,
     pub device_id: String,
     pub last_warning: Option<String>,
 }
@@ -255,13 +287,15 @@ impl BoardStore {
         };
 
         let seen = load_seen_store(&config.seen_path);
-        let device_id = resolve_device_id(&config);
+        let author = effective_author(&config);
+        let device_id = resolve_device_id(&config, &author);
 
         let mut store = Self {
             config,
             tui_config,
             boards: BTreeMap::new(),
             seen,
+            author,
             device_id,
             last_warning,
         };
@@ -491,6 +525,246 @@ impl BoardStore {
         }
         save_seen_store_atomic(&self.config.seen_path, &self.seen)?;
         Ok(was_unread)
+    }
+
+    /// Post a conflict-free `Decision` answer comment without editing `card.md`, log `comment.add`,
+    /// and automatically remove `#owner-decision` from `row.toml` when answering the card's last
+    /// open decision.
+    pub fn answer_decision(
+        &mut self,
+        board_slug: &str,
+        card_id: &str,
+        slug: Option<&str>,
+        answer: &DecisionAnswerInput,
+    ) -> Result<PostedDecision, String> {
+        let now_iso = now_iso8601();
+        self.answer_decision_at(board_slug, card_id, slug, answer, &now_iso)
+    }
+
+    /// Deterministic variant of [`Self::answer_decision`] taking an explicit ISO-8601 timestamp.
+    pub fn answer_decision_at(
+        &mut self,
+        board_slug: &str,
+        card_id: &str,
+        slug: Option<&str>,
+        answer: &DecisionAnswerInput,
+        now_iso: &str,
+    ) -> Result<PostedDecision, String> {
+        let (board_dir, should_untag, current_tags) = {
+            let board = self
+                .boards
+                .get(board_slug)
+                .ok_or_else(|| format!("unknown board {board_slug}"))?;
+            let stored = board
+                .cards
+                .get(card_id)
+                .ok_or_else(|| format!("card {board_slug}/{card_id} not found"))?;
+            let comment_texts: Vec<&str> = stored.comments.iter().map(|c| c.text.as_str()).collect();
+            let should_untag = resolves_last_open_decision(
+                &stored.card.description,
+                &stored.card.tags,
+                &comment_texts,
+                slug,
+            );
+            (board.dir.clone(), should_untag, stored.card.tags.clone())
+        };
+
+        let comment_text = match answer {
+            DecisionAnswerInput::Option { number, label } => {
+                format_decision_option(slug, *number, label, None)
+            }
+            DecisionAnswerInput::FreeText(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err("decision answer cannot be empty".to_string());
+                }
+                format_decision_text(slug, trimmed)
+            }
+        };
+
+        let summary = match answer {
+            DecisionAnswerInput::Option { number, .. } => match slug.filter(|s| !s.is_empty()) {
+                Some(s) => format!("Decision [{s}]: {number}"),
+                None => format!("Decision: {number}"),
+            },
+            DecisionAnswerInput::FreeText(raw) => {
+                let clean = raw.trim();
+                let short: String = clean.chars().take(24).collect();
+                let ellipsis = if clean.chars().count() > 24 { "…" } else { "" };
+                match slug.filter(|s| !s.is_empty()) {
+                    Some(s) => format!("Decision [{s}]: {short}{ellipsis}"),
+                    None => format!("Decision: {short}{ellipsis}"),
+                }
+            }
+        };
+
+        let filename = comment_filename(now_iso, &self.author);
+        let comment_id = filename
+            .strip_suffix(".md")
+            .unwrap_or(&filename)
+            .to_string();
+        let card_dir = board_dir.join("tickets").join(card_id);
+        let comments_dir = card_dir.join("comments");
+        let comment_path = comments_dir.join(&filename);
+
+        atomic_write_text(&comment_path, &format!("{comment_text}\n"))
+            .map_err(|e| format!("failed to write decision comment: {e}"))?;
+
+        let device_id = self.ensure_device_id()?;
+        append_event(
+            &board_dir,
+            "",
+            &device_id,
+            "comment.add",
+            &serde_json::json!({
+                "id": card_id,
+                "comment": comment_id,
+                "author": self.author,
+            }),
+            now_iso,
+        )
+        .map_err(|e| format!("failed to append comment.add event: {e}"))?;
+
+        let mut auto_untagged = false;
+        if should_untag {
+            let changes = tag_changes(&current_tags, &[] as &[&str], &[OWNER_DECISION])?;
+            if !changes.removed.is_empty() {
+                let row_path = card_dir.join(ROW_FILE);
+                let existing_row = fs::read_to_string(&row_path)
+                    .or_else(|_| fs::read_to_string(card_dir.join("meta.toml")))
+                    .unwrap_or_default();
+                let patch: BTreeMap<String, Option<RowFieldValue>> = changes
+                    .changes
+                    .into_iter()
+                    .map(|(k, v)| (k, v.map(RowFieldValue::Bool)))
+                    .collect();
+                let next_row = patch_row_text(&existing_row, &patch);
+                atomic_write_text(&row_path, &next_row)
+                    .map_err(|e| format!("failed to update row.toml: {e}"))?;
+                append_event(
+                    &board_dir,
+                    "",
+                    &device_id,
+                    "card.tag",
+                    &serde_json::json!({
+                        "id": card_id,
+                        "added": changes.added,
+                        "removed": changes.removed,
+                        "author": self.author,
+                    }),
+                    now_iso,
+                )
+                .map_err(|e| format!("failed to append card.tag event: {e}"))?;
+                auto_untagged = true;
+            }
+        }
+
+        let mut reload_ids = BTreeSet::new();
+        reload_ids.insert(card_id.to_string());
+        self.reload_board_cards(board_slug, &reload_ids);
+        let _ = self.mark_card_seen_at(board_slug, card_id, now_iso);
+
+        Ok(PostedDecision {
+            board: board_slug.to_string(),
+            card_id: card_id.to_string(),
+            slug: slug.map(str::to_string),
+            comment_id,
+            comment_path,
+            comment_text,
+            auto_untagged,
+            summary,
+        })
+    }
+
+    /// Undo a recently posted decision answer: delete the comment file, log `comment.delete`,
+    /// restore `#owner-decision` if it was auto-removed, and reload the card immediately.
+    pub fn undo_decision(&mut self, posted: &PostedDecision) -> Result<(), String> {
+        let now_iso = now_iso8601();
+        self.undo_decision_at(posted, &now_iso)
+    }
+
+    /// Deterministic variant of [`Self::undo_decision`] taking an explicit ISO-8601 timestamp.
+    pub fn undo_decision_at(
+        &mut self,
+        posted: &PostedDecision,
+        now_iso: &str,
+    ) -> Result<(), String> {
+        let board_dir = self
+            .boards
+            .get(&posted.board)
+            .ok_or_else(|| format!("unknown board {}", posted.board))?
+            .dir
+            .clone();
+
+        match fs::remove_file(&posted.comment_path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("failed to remove decision comment: {e}")),
+        }
+
+        let device_id = self.ensure_device_id()?;
+        append_event(
+            &board_dir,
+            "",
+            &device_id,
+            "comment.delete",
+            &serde_json::json!({
+                "id": posted.card_id,
+                "comment": posted.comment_id,
+                "author": self.author,
+            }),
+            now_iso,
+        )
+        .map_err(|e| format!("failed to append comment.delete event: {e}"))?;
+
+        if posted.auto_untagged {
+            let card_dir = board_dir.join("tickets").join(&posted.card_id);
+            let row_path = card_dir.join(ROW_FILE);
+            let existing_row = fs::read_to_string(&row_path)
+                .or_else(|_| fs::read_to_string(card_dir.join("meta.toml")))
+                .unwrap_or_default();
+            let current_tags = riftboard_core::tags::tags_from_row(&existing_row);
+            let changes = tag_changes(&current_tags, &[OWNER_DECISION], &[] as &[&str])?;
+            if !changes.added.is_empty() {
+                let patch: BTreeMap<String, Option<RowFieldValue>> = changes
+                    .changes
+                    .into_iter()
+                    .map(|(k, v)| (k, v.map(RowFieldValue::Bool)))
+                    .collect();
+                let next_row = patch_row_text(&existing_row, &patch);
+                atomic_write_text(&row_path, &next_row)
+                    .map_err(|e| format!("failed to restore row.toml tag: {e}"))?;
+                append_event(
+                    &board_dir,
+                    "",
+                    &device_id,
+                    "card.tag",
+                    &serde_json::json!({
+                        "id": posted.card_id,
+                        "added": changes.added,
+                        "removed": changes.removed,
+                        "author": self.author,
+                    }),
+                    now_iso,
+                )
+                .map_err(|e| format!("failed to append card.tag restore event: {e}"))?;
+            }
+        }
+
+        let mut reload_ids = BTreeSet::new();
+        reload_ids.insert(posted.card_id.clone());
+        self.reload_board_cards(&posted.board, &reload_ids);
+        Ok(())
+    }
+
+    fn ensure_device_id(&mut self) -> Result<String, String> {
+        if !self.device_id.is_empty() {
+            return Ok(self.device_id.clone());
+        }
+        let inst = install_id(&self.config.riftboard_config_dir)
+            .map_err(|e| format!("failed to resolve install-id: {e}"))?;
+        self.device_id = device_id_for("riftboard", &self.author, &inst);
+        Ok(self.device_id.clone())
     }
 
     /// Build the flat list of live [`CardViewItem`]s across all loaded boards for `views::apply_view`.
@@ -746,11 +1020,10 @@ fn is_direct_child_of(path: &Path, dir: &Path) -> bool {
     }
 }
 
-fn resolve_device_id(config: &ResolvedConfig) -> String {
+fn resolve_device_id(config: &ResolvedConfig, author: &str) -> String {
     let Ok(inst) = install_id(&config.riftboard_config_dir) else {
         return String::new();
     };
-    let author = config.author.as_deref().unwrap_or("");
     device_id_for("riftboard", author, &inst)
 }
 
@@ -761,23 +1034,28 @@ fn load_seen_store(path: &Path) -> SeenStore {
     }
 }
 
-/// Atomically persist `seen.json` via dot-temp + rename.
-pub fn save_seen_store_atomic(path: &Path, store: &SeenStore) -> io::Result<()> {
+/// Atomically write UTF-8 text to `path` via dot-temp `.riftboard-tmp.<pid>.<seq>` + rename.
+pub fn atomic_write_text(path: &Path, content: &str) -> io::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
-    let json = store
-        .to_json_string()
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let seq = TMP_COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
-    let tmp = parent.join(format!(".riftboard-tmp.seen.{}.{seq}", std::process::id()));
-    fs::write(&tmp, format!("{json}\n"))?;
+    let tmp = parent.join(format!(".riftboard-tmp.{}.{seq}", std::process::id()));
+    fs::write(&tmp, content)?;
     if let Err(err) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
     Ok(())
+}
+
+/// Atomically persist `seen.json` via dot-temp + rename.
+pub fn save_seen_store_atomic(path: &Path, store: &SeenStore) -> io::Result<()> {
+    let json = store
+        .to_json_string()
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    atomic_write_text(path, &format!("{json}\n"))
 }
 
 fn read_run_state(riftpipe_config_dir: &Path) -> (bool, Option<RunStatus>) {
@@ -1157,7 +1435,6 @@ mod tests {
     use super::*;
     use crate::config::DEFAULT_WEB_URL;
     use riftpipe::boards::list::Role;
-    use riftpipe::sync::events::append_event;
 
     struct TempDir(PathBuf);
 
@@ -1403,5 +1680,188 @@ mod tests {
         assert!(outcome2.warning.is_some());
         assert_eq!(store.tui_config.views.len(), 1);
         assert_eq!(store.tui_config.views[0].name, "Custom");
+    }
+
+    #[test]
+    fn answer_decision_writes_comment_logs_events_auto_untags_and_leaves_card_md_untouched() {
+        let tmp = TempDir::new("decision-answer");
+        let cfg = make_test_config(tmp.path());
+        let alpha_dir = cfg.boards_dir.join("alpha");
+        write_board(&alpha_dir, "Alpha", &["Todo", "Doing", "Done"]);
+        let original_desc = "## Decision: tui-stack\n\nWhich stack?\n\n1. **(Recommended)** Rust ratatui\n2. Deno TUI";
+        write_card(
+            &alpha_dir,
+            "tk_01",
+            "TUI stack",
+            original_desc,
+            "column = \"Doing\"\ndone = false\nposition = 0\ntag-owner-decision = true\n",
+        );
+        let card_md_path = alpha_dir.join("tickets/tk_01/card.md");
+        let card_md_before = fs::read_to_string(&card_md_path).unwrap();
+
+        let mut store = BoardStore::load(cfg);
+        assert_eq!(store.get_card("alpha", "tk_01").unwrap().open_decisions.len(), 1);
+
+        let posted = store
+            .answer_decision_at(
+                "alpha",
+                "tk_01",
+                Some("tui-stack"),
+                &DecisionAnswerInput::Option {
+                    number: 1,
+                    label: "**(Recommended)** Rust ratatui".to_string(),
+                },
+                "2026-12-20T14:00:00.123Z",
+            )
+            .unwrap();
+
+        assert!(posted.auto_untagged);
+        assert!(posted.comment_path.is_file());
+        assert_eq!(
+            fs::read_to_string(&posted.comment_path).unwrap(),
+            "Decision [tui-stack]: 1 (Rust ratatui)\n"
+        );
+        // card.md MUST NOT be touched.
+        assert_eq!(fs::read_to_string(&card_md_path).unwrap(), card_md_before);
+
+        // #owner-decision auto-removed from row.toml and card reloaded cleanly.
+        let card_after = store.get_card("alpha", "tk_01").unwrap();
+        assert!(!card_after.has_open_decision);
+        assert!(card_after.open_decisions.is_empty());
+        assert!(!card_after.card.tags.iter().any(|t| t == OWNER_DECISION));
+        let row_after = fs::read_to_string(alpha_dir.join("tickets/tk_01/row.toml")).unwrap();
+        assert!(!row_after.contains("tag-owner-decision"));
+        assert!(row_after.contains("column = \"Doing\""));
+
+        // Event log contains comment.add and card.tag with matching payloads.
+        let events = read_events(&alpha_dir, None).unwrap();
+        let comment_ev = events
+            .iter()
+            .find(|e| e.get("kind").and_then(|v| v.as_str()) == Some("comment.add"))
+            .expect("comment.add event logged");
+        assert_eq!(comment_ev["id"], "tk_01");
+        assert_eq!(comment_ev["comment"], posted.comment_id);
+        assert_eq!(comment_ev["author"], "tester");
+
+        let tag_ev = events
+            .iter()
+            .find(|e| e.get("kind").and_then(|v| v.as_str()) == Some("card.tag"))
+            .expect("card.tag event logged");
+        assert_eq!(tag_ev["id"], "tk_01");
+        assert_eq!(tag_ev["added"], serde_json::json!([]));
+        assert_eq!(tag_ev["removed"], serde_json::json!(["owner-decision"]));
+        assert_eq!(tag_ev["author"], "tester");
+
+        // Undo deletes comment, restores #owner-decision, and brings decision back.
+        store
+            .undo_decision_at(&posted, "2026-12-20T14:00:05.000Z")
+            .unwrap();
+        assert!(!posted.comment_path.exists());
+        let card_restored = store.get_card("alpha", "tk_01").unwrap();
+        assert!(card_restored.has_open_decision);
+        assert_eq!(card_restored.open_decisions.len(), 1);
+        assert!(card_restored.card.tags.iter().any(|t| t == OWNER_DECISION));
+
+        let events_after_undo = read_events(&alpha_dir, None).unwrap();
+        assert!(events_after_undo.iter().any(|e| {
+            e.get("kind").and_then(|v| v.as_str()) == Some("comment.delete")
+                && e.get("comment").and_then(|v| v.as_str()) == Some(posted.comment_id.as_str())
+        }));
+        assert!(events_after_undo.iter().any(|e| {
+            e.get("kind").and_then(|v| v.as_str()) == Some("card.tag")
+                && e["added"] == serde_json::json!(["owner-decision"])
+        }));
+    }
+
+    #[test]
+    fn multi_decision_card_keeps_owner_decision_until_last_is_answered() {
+        let tmp = TempDir::new("multi-decision");
+        let cfg = make_test_config(tmp.path());
+        let alpha_dir = cfg.boards_dir.join("alpha");
+        write_board(&alpha_dir, "Alpha", &["Todo", "Done"]);
+        let desc = "## Decision: first\n\nPick A or B?\n\n1. A (recommended)\n2. B\n\n## Decision: second\n\nPick C or D?\n\n1. C\n2. D";
+        write_card(
+            &alpha_dir,
+            "tk_02",
+            "Two decisions",
+            desc,
+            "column = \"Todo\"\ndone = false\nposition = 0\ntag-owner-decision = true\n",
+        );
+
+        let mut store = BoardStore::load(cfg);
+        assert_eq!(store.get_card("alpha", "tk_02").unwrap().open_decisions.len(), 2);
+
+        // Answering 1 of 2 keeps #owner-decision.
+        let p1 = store
+            .answer_decision_at(
+                "alpha",
+                "tk_02",
+                Some("first"),
+                &DecisionAnswerInput::Option {
+                    number: 1,
+                    label: "A (recommended)".to_string(),
+                },
+                "2026-12-20T14:01:00.000Z",
+            )
+            .unwrap();
+        assert!(!p1.auto_untagged);
+        let mid = store.get_card("alpha", "tk_02").unwrap();
+        assert_eq!(mid.open_decisions.len(), 1);
+        assert_eq!(mid.open_decisions[0].slug.as_deref(), Some("second"));
+        assert!(mid.card.tags.iter().any(|t| t == OWNER_DECISION));
+
+        // Answering 2 of 2 removes #owner-decision.
+        let p2 = store
+            .answer_decision_at(
+                "alpha",
+                "tk_02",
+                Some("second"),
+                &DecisionAnswerInput::Option {
+                    number: 2,
+                    label: "D".to_string(),
+                },
+                "2026-12-20T14:01:02.000Z",
+            )
+            .unwrap();
+        assert!(p2.auto_untagged);
+        let done = store.get_card("alpha", "tk_02").unwrap();
+        assert!(done.open_decisions.is_empty());
+        assert!(!done.has_open_decision);
+        assert!(!done.card.tags.iter().any(|t| t == OWNER_DECISION));
+    }
+
+    #[test]
+    fn fallback_owner_decision_card_accepts_free_text_and_auto_untags() {
+        let tmp = TempDir::new("fallback-decision");
+        let cfg = make_test_config(tmp.path());
+        let alpha_dir = cfg.boards_dir.join("alpha");
+        write_board(&alpha_dir, "Alpha", &["Todo", "Done"]);
+        write_card(
+            &alpha_dir,
+            "tk_03",
+            "Fallback card",
+            "Should we ship this week or next?",
+            "column = \"Todo\"\ndone = false\nposition = 0\ntag-owner-decision = true\n",
+        );
+
+        let mut store = BoardStore::load(cfg);
+        let card = store.get_card("alpha", "tk_03").unwrap();
+        assert!(card.open_decisions.is_empty());
+        assert!(card.has_open_decision);
+
+        let posted = store
+            .answer_decision_at(
+                "alpha",
+                "tk_03",
+                None,
+                &DecisionAnswerInput::FreeText("Ship next week".to_string()),
+                "2026-12-20T14:02:00.000Z",
+            )
+            .unwrap();
+        assert!(posted.auto_untagged);
+        assert_eq!(posted.comment_text, "Decision: Ship next week");
+        let after = store.get_card("alpha", "tk_03").unwrap();
+        assert!(!after.has_open_decision);
+        assert!(!after.card.tags.iter().any(|t| t == OWNER_DECISION));
     }
 }

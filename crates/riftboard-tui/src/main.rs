@@ -13,7 +13,8 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
 use riftboard_tui::app::{App, AppEffect};
-use riftboard_tui::config::{resolve_config, usage_text, CliArgs};
+use riftboard_tui::config::{resolve_config, usage_text, CliArgs, CliSubcommand};
+use riftboard_tui::decisions_cmd::run_decisions;
 use riftboard_tui::store::{BoardStore, BoardWatcher, SAFETY_RESCAN_SECS};
 use riftboard_tui::ui;
 
@@ -39,6 +40,16 @@ fn main() -> ExitCode {
 
     let resolved = resolve_config(&args);
     let mut store = BoardStore::load(resolved);
+
+    if let CliSubcommand::Decisions { json } = args.subcommand {
+        let mut stdout = io::stdout().lock();
+        if let Err(err) = run_decisions(&store, args.board.as_deref(), json, &mut stdout) {
+            eprintln!("riftboard-tui decisions: {err}");
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
+
     let mut watcher = match BoardWatcher::start(&store) {
         Ok(w) => Some(w),
         Err(err) => {
@@ -140,6 +151,30 @@ fn run_tui(
                                 app.rebuild(store);
                             }
                         }
+                        AppEffect::AnswerDecision {
+                            board,
+                            card_id,
+                            slug,
+                            answer,
+                        } => match store.answer_decision(&board, &card_id, slug.as_deref(), &answer)
+                        {
+                            Ok(posted) => {
+                                app.record_posted_decision(posted, Instant::now());
+                                app.rebuild(store);
+                            }
+                            Err(err) => {
+                                app.status_message = Some(format!("decision failed: {err}"));
+                            }
+                        },
+                        AppEffect::UndoDecision(posted) => match store.undo_decision(&posted) {
+                            Ok(()) => {
+                                app.status_message = Some(format!("Undid {}", posted.summary));
+                                app.rebuild(store);
+                            }
+                            Err(err) => {
+                                app.status_message = Some(format!("undo failed: {err}"));
+                            }
+                        },
                     }
                 }
                 Event::Resize(_, _) => {
@@ -148,6 +183,9 @@ fn run_tui(
                 _ => {}
             }
         }
+
+        // Expire 10-second undo toast automatically when its window elapses.
+        app.expire_undo(Instant::now());
 
         // 2. Drain debounced filesystem watcher events.
         if let Some(w) = watcher.as_deref_mut() {
