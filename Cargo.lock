@@ -3081,8 +3081,8 @@ dependencies = [
 
 [[package]]
 name = "riftpipe"
-version = "0.1.21"
-source = "git+https://github.com/earv1/riftpipe?tag=v0.1.21#22b6c58aee093123734b89e3f65c1e87c73ba986"
+version = "0.1.22"
+source = "git+https://github.com/earv1/riftpipe?tag=v0.1.22#4da5d5e80693df8d2b48bdf5ff89c41e29003274"
 dependencies = [
  "async-trait",
  "blake3",
@@ -3110,8 +3110,8 @@ dependencies = [
 
 [[package]]
 name = "riftpipe-core"
-version = "0.1.21"
-source = "git+https://github.com/earv1/riftpipe?tag=v0.1.21#22b6c58aee093123734b89e3f65c1e87c73ba986"
+version = "0.1.22"
+source = "git+https://github.com/earv1/riftpipe?tag=v0.1.22#4da5d5e80693df8d2b48bdf5ff89c41e29003274"
 dependencies = [
  "blake3",
  "chacha20poly1305",
