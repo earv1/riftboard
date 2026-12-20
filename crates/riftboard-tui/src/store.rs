@@ -1,0 +1,1407 @@
+//! Multi-board live store, `seen.json` atomic persistence, and debounced `notify` watcher.
+//!
+//! Uses `riftpipe` public library APIs directly for board discovery (`boards::list`), sync health
+//! (`boards::run`, `sync::status`, `sync::control`), and event logs (`sync::events`), and
+//! `riftboard-core` for all kanban domain parsing, incremental reload planning, and unread state.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use notify::{Config as NotifyConfig, Event as NotifyEvent, RecommendedWatcher, RecursiveMode, Watcher};
+use riftboard_core::board_format::{
+    card_from_files, live_card_from_files, parse_board_md, parse_comment, Card, Comment,
+    BOARD_MD_FILE, BOARD_NAME_FILE, CARD_MD_FILE, DEFAULT_COLUMNS, ROW_FILE,
+};
+use riftboard_core::decisions::{card_has_open_decision, open_decisions, DecisionBlock};
+use riftboard_core::reload::{plan_reload, ReloadPlan};
+use riftboard_core::seen::{is_changed, last_change_by_others, parse_iso_ms, CardEvent, SeenStore};
+use riftboard_core::views::{CardViewItem, TuiConfig};
+use riftpipe::boards::list::{BoardEntry, BoardList, LIST_FILE};
+use riftpipe::boards::meta::read_name;
+use riftpipe::boards::run::{
+    board_status_report, dir_topic, read_run_status, RunStatus, RUN_LOCK_FILE, RUN_STATUS_FILE,
+};
+use riftpipe::sync::control::{lock_held, peer_running, unix_now_secs, PEER_LOCK_FILE};
+use riftpipe::sync::events::{device_id_for, install_id, read_events};
+use riftpipe::sync::status::{read_sync_status, SYNC_FILE};
+use riftpipe_core::sync::board_meta::topic_fingerprint;
+use riftpipe_core::sync::status::{sync_health, SyncHealth, SyncHealthInputs, SyncHealthState};
+
+use crate::config::{load_tui_config, ResolvedConfig};
+
+/// Default watcher debounce window (ms) matching `docs/tui-design.md` §2.
+pub const WATCH_DEBOUNCE_MS: u64 = 75;
+
+/// Safety-net full rescan interval (seconds) in case the OS watcher drops an event.
+pub const SAFETY_RESCAN_SECS: u64 = 30;
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Format Unix seconds as `YYYY-MM-DDTHH:MM:SS.000Z`.
+pub fn unix_secs_to_iso8601(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let min = (rem % 3_600) / 60;
+    let sec = rem % 60;
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}.000Z")
+}
+
+/// Current UTC time as `YYYY-MM-DDTHH:MM:SS.000Z`.
+pub fn now_iso8601() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    unix_secs_to_iso8601(secs)
+}
+
+/// Howard Hinnant's civil-from-days algorithm (inverse of `days_from_civil`).
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    (year, m as u32, d as u32)
+}
+
+/// Discovered board source before loading its files.
+#[derive(Debug, Clone)]
+pub struct DiscoveredBoard {
+    pub slug: String,
+    pub dir: PathBuf,
+    pub listed: Option<BoardEntry>,
+}
+
+/// Full in-memory record for one card on a board.
+#[derive(Debug, Clone)]
+pub struct StoredCard {
+    pub card: Card,
+    pub archived: bool,
+    pub comments: Vec<Comment>,
+    pub open_decisions: Vec<DecisionBlock>,
+    pub has_open_decision: bool,
+    pub updated: Option<String>,
+    pub last_change_by_others: Option<String>,
+    pub unread: bool,
+}
+
+/// Full in-memory state for one board.
+#[derive(Debug, Clone)]
+pub struct BoardData {
+    pub slug: String,
+    pub name: String,
+    pub dir: PathBuf,
+    pub listed: Option<BoardEntry>,
+    pub columns: Vec<String>,
+    pub repo: Option<String>,
+    /// Board topic fingerprint (`topic_fingerprint`), or `slug:<slug>` fallback for unsynced local boards.
+    pub seen_key: String,
+    pub sync_health: SyncHealth,
+    /// Live cards (`tickets/<id>/`), keyed by card id.
+    pub cards: BTreeMap<String, StoredCard>,
+    /// Archived cards (`archive/<id>/`), keyed by card id.
+    pub archived_cards: BTreeMap<String, StoredCard>,
+}
+
+/// Aggregate sync badge across one or more boards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncBadge {
+    /// Connected to at least one peer (`●N`).
+    Synced { peers: usize },
+    /// Running peer(s), no neighbors connected yet (`○`).
+    Offline,
+    /// Local edits held (`!`).
+    Held { reason: String },
+    /// Sync daemon stopped or no peer running (`!`).
+    Stopped,
+}
+
+impl SyncBadge {
+    /// Compact badge text for the narrow-pane header.
+    pub fn label(&self) -> String {
+        match self {
+            SyncBadge::Synced { peers } => format!("●{peers}"),
+            SyncBadge::Offline => "○".to_string(),
+            SyncBadge::Held { .. } | SyncBadge::Stopped => "!".to_string(),
+        }
+    }
+
+    /// Short human-readable status note for the footer/status bar when not synced.
+    pub fn short_status(&self) -> Option<&str> {
+        match self {
+            SyncBadge::Synced { .. } => None,
+            SyncBadge::Offline => Some("offline"),
+            SyncBadge::Held { .. } => Some("sync held"),
+            SyncBadge::Stopped => Some("sync stopped"),
+        }
+    }
+}
+
+/// Compute a [`SyncBadge`] from a single board's [`SyncHealth`].
+pub fn badge_from_health(h: &SyncHealth) -> SyncBadge {
+    match h.state {
+        SyncHealthState::Synced => SyncBadge::Synced { peers: h.peers },
+        SyncHealthState::Offline => SyncBadge::Offline,
+        SyncHealthState::Held => SyncBadge::Held {
+            reason: h.why.clone().unwrap_or_else(|| "edits held".to_string()),
+        },
+        SyncHealthState::Stopped | SyncHealthState::Unknown => SyncBadge::Stopped,
+    }
+}
+
+/// Compute an aggregate [`SyncBadge`] across all loaded boards.
+pub fn aggregate_sync_badge<'a>(healths: impl IntoIterator<Item = &'a SyncHealth>) -> SyncBadge {
+    let mut any = false;
+    let mut max_peers = 0usize;
+    let mut any_synced = false;
+    let mut any_offline = false;
+    let mut held_reason: Option<String> = None;
+
+    for h in healths {
+        any = true;
+        match h.state {
+            SyncHealthState::Synced => {
+                any_synced = true;
+                max_peers = max_peers.max(h.peers);
+            }
+            SyncHealthState::Offline => {
+                any_offline = true;
+            }
+            SyncHealthState::Held => {
+                if held_reason.is_none() {
+                    held_reason = Some(h.why.clone().unwrap_or_else(|| "edits held".to_string()));
+                }
+            }
+            SyncHealthState::Stopped | SyncHealthState::Unknown => {}
+        }
+    }
+
+    if !any {
+        return SyncBadge::Stopped;
+    }
+    if let Some(reason) = held_reason {
+        return SyncBadge::Held { reason };
+    }
+    if any_synced {
+        return SyncBadge::Synced { peers: max_peers };
+    }
+    if any_offline {
+        return SyncBadge::Offline;
+    }
+    SyncBadge::Stopped
+}
+
+/// Result of applying a watcher batch to the store.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ApplyWatchOutcome {
+    pub boards_changed: bool,
+    pub cards_changed: bool,
+    pub sync_changed: bool,
+    pub tui_config_reloaded: bool,
+    pub warning: Option<String>,
+}
+
+/// Coalesced watcher events ready to be applied to [`BoardStore`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct WatchBatch {
+    pub reload_boards_list: bool,
+    pub reload_sync_status: bool,
+    pub reload_tui_config: bool,
+    pub board_paths: BTreeMap<String, Vec<String>>,
+}
+
+impl WatchBatch {
+    pub fn is_empty(&self) -> bool {
+        !self.reload_boards_list
+            && !self.reload_sync_status
+            && !self.reload_tui_config
+            && self.board_paths.is_empty()
+    }
+}
+
+/// Multi-board live store owning loaded boards, `seen.json`, and `tui.toml`.
+pub struct BoardStore {
+    pub config: ResolvedConfig,
+    pub tui_config: TuiConfig,
+    pub boards: BTreeMap<String, BoardData>,
+    pub seen: SeenStore,
+    pub device_id: String,
+    pub last_warning: Option<String>,
+}
+
+impl BoardStore {
+    /// Initialize the store from disk (non-blocking even if `riftpipe boards run` is stopped).
+    pub fn load(config: ResolvedConfig) -> Self {
+        let mut last_warning = None;
+        let tui_config = match load_tui_config(&config.tui_config_path) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                last_warning = Some(err);
+                TuiConfig::default()
+            }
+        };
+
+        let seen = load_seen_store(&config.seen_path);
+        let device_id = resolve_device_id(&config);
+
+        let mut store = Self {
+            config,
+            tui_config,
+            boards: BTreeMap::new(),
+            seen,
+            device_id,
+            last_warning,
+        };
+        store.reload_all();
+        store
+    }
+
+    /// Rediscover all boards and reload all cards, events, and sync health.
+    pub fn reload_all(&mut self) {
+        let now_secs = unix_now_secs();
+        let now_iso = unix_secs_to_iso8601(now_secs);
+        let discovered = discover_boards(&self.config);
+        let (run_alive, run_status) = read_run_state(&self.config.riftpipe_config_dir);
+
+        let mut next_boards = BTreeMap::new();
+        let mut seen_dirty = false;
+
+        for disc in discovered {
+            let board = load_board_data(
+                &disc,
+                run_alive,
+                run_status.as_ref(),
+                now_secs,
+                &now_iso,
+                &self.device_id,
+                &mut self.seen,
+                &mut seen_dirty,
+            );
+            next_boards.insert(board.slug.clone(), board);
+        }
+
+        self.boards = next_boards;
+        if seen_dirty {
+            if let Err(err) = save_seen_store_atomic(&self.config.seen_path, &self.seen) {
+                self.last_warning = Some(format!("could not save seen.json: {err}"));
+            }
+        }
+    }
+
+    /// Refresh sync health for all loaded boards without re-reading cards.
+    pub fn refresh_sync_status(&mut self) {
+        let now_secs = unix_now_secs();
+        let (run_alive, run_status) = read_run_state(&self.config.riftpipe_config_dir);
+        for board in self.boards.values_mut() {
+            board.sync_health = compute_board_sync_health(
+                &board.slug,
+                &board.dir,
+                board.listed.as_ref(),
+                run_alive,
+                run_status.as_ref(),
+                now_secs,
+            );
+        }
+    }
+
+    /// Hot-reload `tui.toml`. Keeps the previous valid config on parse error and returns the error.
+    pub fn reload_tui_config(&mut self) -> Result<(), String> {
+        let next = load_tui_config(&self.config.tui_config_path)?;
+        self.tui_config = next;
+        Ok(())
+    }
+
+    /// Incrementally reload only the specified card ids on `slug`, or do nothing if unknown.
+    pub fn reload_board_cards(&mut self, slug: &str, card_ids: &BTreeSet<String>) -> bool {
+        let Some(board) = self.boards.get_mut(slug) else {
+            return false;
+        };
+        let events = read_card_events(&board.dir);
+        let other_changes = last_change_by_others(&events, &self.device_id);
+        let all_updates = latest_event_by_card(&events);
+        let seen_state = self.seen.boards.get(&board.seen_key);
+
+        for id in card_ids {
+            let live_dir = board.dir.join("tickets").join(id);
+            if live_dir.is_dir() {
+                let stored = load_single_card(
+                    &live_dir,
+                    id,
+                    false,
+                    &board.columns,
+                    other_changes.get(id).map(String::as_str),
+                    all_updates.get(id).map(String::as_str),
+                    seen_state,
+                );
+                board.cards.insert(id.clone(), stored);
+            } else {
+                board.cards.remove(id);
+            }
+
+            let arch_dir = board.dir.join("archive").join(id);
+            if arch_dir.is_dir() {
+                let stored = load_single_card(
+                    &arch_dir,
+                    id,
+                    true,
+                    &board.columns,
+                    other_changes.get(id).map(String::as_str),
+                    all_updates.get(id).map(String::as_str),
+                    seen_state,
+                );
+                board.archived_cards.insert(id.clone(), stored);
+            } else {
+                board.archived_cards.remove(id);
+            }
+        }
+        true
+    }
+
+    /// Full reload of a single board (e.g. `board.md` changed or bulk resync).
+    pub fn reload_single_board(&mut self, slug: &str) -> bool {
+        let Some(existing) = self.boards.get(slug) else {
+            return false;
+        };
+        let disc = DiscoveredBoard {
+            slug: existing.slug.clone(),
+            dir: existing.dir.clone(),
+            listed: existing.listed.clone(),
+        };
+        let now_secs = unix_now_secs();
+        let now_iso = unix_secs_to_iso8601(now_secs);
+        let (run_alive, run_status) = read_run_state(&self.config.riftpipe_config_dir);
+        let mut seen_dirty = false;
+        let reloaded = load_board_data(
+            &disc,
+            run_alive,
+            run_status.as_ref(),
+            now_secs,
+            &now_iso,
+            &self.device_id,
+            &mut self.seen,
+            &mut seen_dirty,
+        );
+        self.boards.insert(slug.to_string(), reloaded);
+        if seen_dirty {
+            if let Err(err) = save_seen_store_atomic(&self.config.seen_path, &self.seen) {
+                self.last_warning = Some(format!("could not save seen.json: {err}"));
+            }
+        }
+        true
+    }
+
+    /// Apply a coalesced [`WatchBatch`] using `riftboard_core::reload::plan_reload`.
+    pub fn apply_watch_batch(&mut self, batch: &WatchBatch) -> ApplyWatchOutcome {
+        let mut out = ApplyWatchOutcome::default();
+
+        if batch.reload_tui_config {
+            match self.reload_tui_config() {
+                Ok(()) => out.tui_config_reloaded = true,
+                Err(err) => {
+                    self.last_warning = Some(err.clone());
+                    out.warning = Some(err);
+                }
+            }
+        }
+
+        if batch.reload_boards_list {
+            self.reload_all();
+            out.boards_changed = true;
+            out.cards_changed = true;
+            out.sync_changed = true;
+            return out;
+        }
+
+        if batch.reload_sync_status {
+            self.refresh_sync_status();
+            out.sync_changed = true;
+        }
+
+        for (slug, rel_paths) in &batch.board_paths {
+            let total_cards = self
+                .boards
+                .get(slug)
+                .map(|b| b.cards.len() + b.archived_cards.len())
+                .unwrap_or(0);
+            match plan_reload(rel_paths, total_cards) {
+                ReloadPlan::Noop => {}
+                ReloadPlan::Cards(ids) => {
+                    if self.reload_board_cards(slug, &ids) {
+                        out.cards_changed = true;
+                    }
+                }
+                ReloadPlan::Full => {
+                    if self.reload_single_board(slug) {
+                        out.cards_changed = true;
+                        out.boards_changed = true;
+                    }
+                }
+            }
+        }
+
+        out
+    }
+
+    /// Mark `(board_slug, card_id)` as seen and persist `seen.json` atomically.
+    pub fn mark_card_seen(&mut self, board_slug: &str, card_id: &str) -> io::Result<bool> {
+        let now_iso = now_iso8601();
+        self.mark_card_seen_at(board_slug, card_id, &now_iso)
+    }
+
+    /// Mark `(board_slug, card_id)` as seen at an explicit ISO-8601 timestamp (deterministic for tests).
+    pub fn mark_card_seen_at(
+        &mut self,
+        board_slug: &str,
+        card_id: &str,
+        now_iso: &str,
+    ) -> io::Result<bool> {
+        let Some(board) = self.boards.get_mut(board_slug) else {
+            return Ok(false);
+        };
+        let keep_ids: BTreeSet<String> = board.cards.keys().cloned().collect();
+        let last_change = board
+            .cards
+            .get(card_id)
+            .and_then(|c| c.last_change_by_others.clone());
+        let was_unread = board.cards.get(card_id).is_some_and(|c| c.unread);
+
+        self.seen.mark_seen(
+            &board.seen_key,
+            card_id,
+            now_iso,
+            last_change.as_deref(),
+            Some(&keep_ids),
+        );
+
+        if let Some(stored) = board.cards.get_mut(card_id) {
+            stored.unread = false;
+        }
+        save_seen_store_atomic(&self.config.seen_path, &self.seen)?;
+        Ok(was_unread)
+    }
+
+    /// Build the flat list of live [`CardViewItem`]s across all loaded boards for `views::apply_view`.
+    pub fn view_items(&self) -> Vec<CardViewItem> {
+        let mut out = Vec::new();
+        for board in self.boards.values() {
+            for stored in board.cards.values() {
+                out.push(CardViewItem {
+                    board: board.slug.clone(),
+                    id: stored.card.id.clone(),
+                    title: stored.card.title.clone(),
+                    description: stored.card.description.clone(),
+                    column: stored.card.column.clone(),
+                    position: stored.card.position as f64,
+                    done: stored.card.done,
+                    archived: stored.archived,
+                    tags: stored.card.tags.clone(),
+                    assignee: stored.card.assignee.clone(),
+                    updated: stored.updated.clone(),
+                    has_open_decision: stored.has_open_decision,
+                });
+            }
+        }
+        out
+    }
+
+    /// Column ordering map (`board_slug -> columns`) for `views::apply_view`.
+    pub fn column_order(&self) -> BTreeMap<String, Vec<String>> {
+        self.boards
+            .iter()
+            .map(|(slug, b)| (slug.clone(), b.columns.clone()))
+            .collect()
+    }
+
+    /// Lookup a live card by `(board_slug, card_id)`.
+    pub fn get_card(&self, board_slug: &str, card_id: &str) -> Option<&StoredCard> {
+        self.boards.get(board_slug)?.cards.get(card_id)
+    }
+
+    /// Ordered list of board slugs.
+    pub fn board_slugs(&self) -> Vec<String> {
+        self.boards.keys().cloned().collect()
+    }
+
+    /// Aggregate sync badge across all boards.
+    pub fn aggregate_sync_badge(&self) -> SyncBadge {
+        aggregate_sync_badge(self.boards.values().map(|b| &b.sync_health))
+    }
+
+    /// Sync badge for a specific board, falling back to aggregate if not found.
+    pub fn board_sync_badge(&self, slug: &str) -> SyncBadge {
+        self.boards
+            .get(slug)
+            .map(|b| badge_from_health(&b.sync_health))
+            .unwrap_or_else(|| self.aggregate_sync_badge())
+    }
+
+    /// Classify a list of changed filesystem paths into a [`WatchBatch`].
+    pub fn classify_paths(&self, paths: &[PathBuf]) -> WatchBatch {
+        let mut batch = WatchBatch::default();
+        let boards_toml = self.config.riftpipe_config_dir.join(LIST_FILE);
+        let boards_run_json = self.config.riftpipe_config_dir.join(RUN_STATUS_FILE);
+        let boards_run_lock = self.config.riftpipe_config_dir.join(RUN_LOCK_FILE);
+
+        let board_roots: Vec<(String, PathBuf, Option<PathBuf>)> = self
+            .boards
+            .values()
+            .map(|b| (b.slug.clone(), b.dir.clone(), fs::canonicalize(&b.dir).ok()))
+            .collect();
+
+        for path in paths {
+            if paths_match(path, &self.config.tui_config_path) {
+                batch.reload_tui_config = true;
+                continue;
+            }
+            if paths_match(path, &boards_toml) {
+                batch.reload_boards_list = true;
+                continue;
+            }
+            if paths_match(path, &boards_run_json) || paths_match(path, &boards_run_lock) {
+                batch.reload_sync_status = true;
+                continue;
+            }
+
+            let mut matched_board = false;
+            for (slug, dir, canon_dir) in &board_roots {
+                let rel = path.strip_prefix(dir).ok().or_else(|| {
+                    canon_dir
+                        .as_deref()
+                        .and_then(|cd| path.strip_prefix(cd).ok())
+                });
+                if let Some(rel_path) = rel {
+                    matched_board = true;
+                    let rel_str = rel_path.to_string_lossy().replace('\\', "/");
+                    if rel_str == SYNC_FILE || rel_str == PEER_LOCK_FILE {
+                        batch.reload_sync_status = true;
+                    } else if !rel_str.is_empty() {
+                        batch
+                            .board_paths
+                            .entry(slug.clone())
+                            .or_default()
+                            .push(rel_str);
+                    }
+                    break;
+                }
+            }
+
+            if !matched_board && is_direct_child_of(path, &self.config.boards_dir) {
+                batch.reload_boards_list = true;
+            }
+        }
+
+        batch
+    }
+}
+
+/// Live filesystem watcher with 75 ms event coalescing.
+pub struct BoardWatcher {
+    watcher: RecommendedWatcher,
+    rx: Receiver<notify::Result<NotifyEvent>>,
+    watched_dirs: BTreeSet<PathBuf>,
+    pending_paths: Vec<PathBuf>,
+    last_event_at: Option<Instant>,
+    debounce: Duration,
+}
+
+impl BoardWatcher {
+    /// Start watching active boards and config directories.
+    pub fn start(store: &BoardStore) -> notify::Result<Self> {
+        let (tx, rx) = mpsc::channel();
+        let watcher = RecommendedWatcher::new(
+            move |res| {
+                let _ = tx.send(res);
+            },
+            NotifyConfig::default(),
+        )?;
+        let mut bw = Self {
+            watcher,
+            rx,
+            watched_dirs: BTreeSet::new(),
+            pending_paths: Vec::new(),
+            last_event_at: None,
+            debounce: Duration::from_millis(WATCH_DEBOUNCE_MS),
+        };
+        bw.sync_watches(store);
+        Ok(bw)
+    }
+
+    /// Ensure all active board directories and config parent directories are watched.
+    pub fn sync_watches(&mut self, store: &BoardStore) {
+        let mut desired: BTreeMap<PathBuf, RecursiveMode> = BTreeMap::new();
+
+        for board in store.boards.values() {
+            if board.dir.is_dir() {
+                desired.insert(board.dir.clone(), RecursiveMode::Recursive);
+            }
+        }
+        if store.config.boards_dir.is_dir() {
+            desired
+                .entry(store.config.boards_dir.clone())
+                .or_insert(RecursiveMode::NonRecursive);
+        }
+        if store.config.riftpipe_config_dir.is_dir() {
+            desired
+                .entry(store.config.riftpipe_config_dir.clone())
+                .or_insert(RecursiveMode::NonRecursive);
+        }
+        if let Some(parent) = store.config.tui_config_path.parent() {
+            if parent.is_dir() {
+                desired
+                    .entry(parent.to_path_buf())
+                    .or_insert(RecursiveMode::NonRecursive);
+            }
+        }
+
+        // Unwatch removed directories.
+        let to_remove: Vec<PathBuf> = self
+            .watched_dirs
+            .iter()
+            .filter(|d| !desired.contains_key(*d))
+            .cloned()
+            .collect();
+        for dir in to_remove {
+            let _ = self.watcher.unwatch(&dir);
+            self.watched_dirs.remove(&dir);
+        }
+
+        // Watch newly added directories.
+        for (dir, mode) in desired {
+            if !self.watched_dirs.contains(&dir) && self.watcher.watch(&dir, mode).is_ok() {
+                self.watched_dirs.insert(dir);
+            }
+        }
+    }
+
+    /// Drain incoming notify events and return a coalesced [`WatchBatch`] once the debounce window
+    /// has elapsed.
+    pub fn poll_batch(&mut self, store: &BoardStore) -> Option<WatchBatch> {
+        while let Ok(ev_res) = self.rx.try_recv() {
+            if let Ok(ev) = ev_res {
+                if !ev.paths.is_empty() {
+                    self.pending_paths.extend(ev.paths);
+                    self.last_event_at = Some(Instant::now());
+                }
+            }
+        }
+
+        let last = self.last_event_at?;
+        if last.elapsed() < self.debounce {
+            return None;
+        }
+
+        self.last_event_at = None;
+        let paths = std::mem::take(&mut self.pending_paths);
+        let batch = store.classify_paths(&paths);
+        if batch.is_empty() {
+            None
+        } else {
+            Some(batch)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers
+// ---------------------------------------------------------------------------
+
+fn paths_match(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.file_name(), b.file_name()) {
+        (Some(fa), Some(fb)) if fa == fb => {
+            match (a.parent().and_then(|p| fs::canonicalize(p).ok()), b.parent().and_then(|p| fs::canonicalize(p).ok())) {
+                (Some(pa), Some(pb)) => pa == pb,
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn is_direct_child_of(path: &Path, dir: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if parent == dir {
+        return true;
+    }
+    match (fs::canonicalize(parent).ok(), fs::canonicalize(dir).ok()) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn resolve_device_id(config: &ResolvedConfig) -> String {
+    let Ok(inst) = install_id(&config.riftboard_config_dir) else {
+        return String::new();
+    };
+    let author = config.author.as_deref().unwrap_or("");
+    device_id_for("riftboard", author, &inst)
+}
+
+fn load_seen_store(path: &Path) -> SeenStore {
+    match fs::read_to_string(path) {
+        Ok(raw) => SeenStore::from_json_str(&raw),
+        Err(_) => SeenStore::default(),
+    }
+}
+
+/// Atomically persist `seen.json` via dot-temp + rename.
+pub fn save_seen_store_atomic(path: &Path, store: &SeenStore) -> io::Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let json = store
+        .to_json_string()
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let seq = TMP_COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
+    let tmp = parent.join(format!(".riftboard-tmp.seen.{}.{seq}", std::process::id()));
+    fs::write(&tmp, format!("{json}\n"))?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn read_run_state(riftpipe_config_dir: &Path) -> (bool, Option<RunStatus>) {
+    let run_alive = lock_held(&riftpipe_config_dir.join(RUN_LOCK_FILE));
+    let run_status = read_run_status(&riftpipe_config_dir.join(RUN_STATUS_FILE)).ok();
+    (run_alive, run_status)
+}
+
+fn is_board_dir(dir: &Path) -> bool {
+    dir.join(BOARD_MD_FILE).is_file() || dir.join(BOARD_NAME_FILE).is_file()
+}
+
+/// Discover boards from `<riftpipe_config_dir>/boards.toml` plus subdirectories of `boards_dir`.
+pub fn discover_boards(config: &ResolvedConfig) -> Vec<DiscoveredBoard> {
+    let list_path = config.riftpipe_config_dir.join(LIST_FILE);
+    let listed_entries = BoardList::load(&list_path)
+        .map(|l| l.boards)
+        .unwrap_or_default();
+
+    let mut by_slug: BTreeMap<String, DiscoveredBoard> = BTreeMap::new();
+    let mut listed_canon_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+
+    for entry in listed_entries {
+        if let Ok(canon) = fs::canonicalize(&entry.dir) {
+            listed_canon_dirs.insert(canon);
+        }
+        by_slug.insert(
+            entry.slug.clone(),
+            DiscoveredBoard {
+                slug: entry.slug.clone(),
+                dir: entry.dir.clone(),
+                listed: Some(entry),
+            },
+        );
+    }
+
+    if let Ok(rd) = fs::read_dir(&config.boards_dir) {
+        for entry in rd.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_dir() {
+                continue;
+            }
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            let sub = entry.path();
+            if !is_board_dir(&sub) {
+                continue;
+            }
+            if by_slug.contains_key(&name) {
+                continue;
+            }
+            if let Ok(canon) = fs::canonicalize(&sub) {
+                if listed_canon_dirs.contains(&canon) {
+                    continue;
+                }
+            }
+            by_slug.insert(
+                name.clone(),
+                DiscoveredBoard {
+                    slug: name,
+                    dir: sub,
+                    listed: None,
+                },
+            );
+        }
+    }
+
+    by_slug.into_values().collect()
+}
+
+fn compute_board_sync_health(
+    slug: &str,
+    dir: &Path,
+    listed: Option<&BoardEntry>,
+    run_alive: bool,
+    run_status: Option<&RunStatus>,
+    now_secs: u64,
+) -> SyncHealth {
+    if let Some(entry) = listed {
+        return board_status_report(entry, run_alive, run_status, now_secs).health;
+    }
+
+    // Unlisted board: check board dir first, then parent dir (for `riftpipe connect <link> ~/boards`).
+    let peer_dir = if peer_running(dir) {
+        dir.to_path_buf()
+    } else if let Some(parent) = dir.parent() {
+        if peer_running(parent) {
+            parent.to_path_buf()
+        } else if dir.join(SYNC_FILE).is_file() || dir.join(PEER_LOCK_FILE).is_file() {
+            dir.to_path_buf()
+        } else if parent.join(SYNC_FILE).is_file() || parent.join(PEER_LOCK_FILE).is_file() {
+            parent.to_path_buf()
+        } else {
+            dir.to_path_buf()
+        }
+    } else {
+        dir.to_path_buf()
+    };
+
+    let sync = read_sync_status(&peer_dir);
+    let running = peer_running(&peer_dir);
+    sync_health(&SyncHealthInputs {
+        board: slug,
+        listed: false,
+        peer_running: running,
+        file: sync.as_ref(),
+        run_alive,
+        run_board: None,
+        now: now_secs,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn load_board_data(
+    disc: &DiscoveredBoard,
+    run_alive: bool,
+    run_status: Option<&RunStatus>,
+    now_secs: u64,
+    now_iso: &str,
+    my_device_id: &str,
+    seen: &mut SeenStore,
+    seen_dirty: &mut bool,
+) -> BoardData {
+    let board_md_text = fs::read_to_string(disc.dir.join(BOARD_MD_FILE)).unwrap_or_default();
+    let parsed_md = parse_board_md(&board_md_text);
+    let columns = if parsed_md.columns.is_empty() {
+        DEFAULT_COLUMNS.iter().map(|s| (*s).to_string()).collect()
+    } else {
+        parsed_md.columns
+    };
+
+    let (sync_health, fingerprint, report_name) = if let Some(ref entry) = disc.listed {
+        let report = board_status_report(entry, run_alive, run_status, now_secs);
+        (report.health, report.fingerprint, report.name)
+    } else {
+        let health = compute_board_sync_health(
+            &disc.slug,
+            &disc.dir,
+            None,
+            run_alive,
+            run_status,
+            now_secs,
+        );
+        let fp = dir_topic(&disc.dir).map(|t| topic_fingerprint(&t));
+        let name = read_name(&disc.dir);
+        (health, fp, name)
+    };
+
+    let name = report_name
+        .or_else(|| {
+            if !board_md_text.is_empty() && parsed_md.title != "Board" {
+                Some(parsed_md.title.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| disc.slug.clone());
+
+    let seen_key = fingerprint.unwrap_or_else(|| format!("slug:{}", disc.slug));
+    if !seen.boards.contains_key(&seen_key) {
+        seen.get_or_init(&seen_key, now_iso);
+        *seen_dirty = true;
+    }
+
+    let events = read_card_events(&disc.dir);
+    let other_changes = last_change_by_others(&events, my_device_id);
+    let all_updates = latest_event_by_card(&events);
+    let seen_state = seen.boards.get(&seen_key);
+
+    let cards = load_cards_dir(
+        &disc.dir.join("tickets"),
+        false,
+        &columns,
+        &other_changes,
+        &all_updates,
+        seen_state,
+    );
+    let archived_cards = load_cards_dir(
+        &disc.dir.join("archive"),
+        true,
+        &columns,
+        &other_changes,
+        &all_updates,
+        seen_state,
+    );
+
+    BoardData {
+        slug: disc.slug.clone(),
+        name,
+        dir: disc.dir.clone(),
+        listed: disc.listed.clone(),
+        columns,
+        repo: parsed_md.repo,
+        seen_key,
+        sync_health,
+        cards,
+        archived_cards,
+    }
+}
+
+fn load_cards_dir(
+    dir: &Path,
+    archived: bool,
+    columns: &[String],
+    other_changes: &BTreeMap<String, String>,
+    all_updates: &BTreeMap<String, String>,
+    seen_state: Option<&riftboard_core::seen::SeenState>,
+) -> BTreeMap<String, StoredCard> {
+    let mut out = BTreeMap::new();
+    let Ok(rd) = fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_dir() {
+            continue;
+        }
+        let Ok(id) = entry.file_name().into_string() else {
+            continue;
+        };
+        if id.starts_with('.') {
+            continue;
+        }
+        let stored = load_single_card(
+            &entry.path(),
+            &id,
+            archived,
+            columns,
+            other_changes.get(&id).map(String::as_str),
+            all_updates.get(&id).map(String::as_str),
+            seen_state,
+        );
+        out.insert(id, stored);
+    }
+    out
+}
+
+fn load_single_card(
+    card_dir: &Path,
+    id: &str,
+    archived: bool,
+    columns: &[String],
+    last_other_change: Option<&str>,
+    latest_event_ts: Option<&str>,
+    seen_state: Option<&riftboard_core::seen::SeenState>,
+) -> StoredCard {
+    let card_md = fs::read_to_string(card_dir.join(CARD_MD_FILE)).unwrap_or_default();
+    let row_text = fs::read_to_string(card_dir.join(ROW_FILE))
+        .ok()
+        .or_else(|| fs::read_to_string(card_dir.join("meta.toml")).ok());
+
+    let card = if archived {
+        card_from_files(id, &card_md, row_text.as_deref().unwrap_or(""), columns)
+    } else {
+        live_card_from_files(id, &card_md, row_text.as_deref(), columns)
+    };
+
+    let comments = load_comments(&card_dir.join("comments"));
+    let comment_texts: Vec<&str> = comments.iter().map(|c| c.text.as_str()).collect();
+    let open_dec = open_decisions(&card.description, &comment_texts);
+    let has_open_dec = card_has_open_decision(&card.description, &card.tags, &comment_texts);
+
+    let updated = latest_event_ts
+        .map(str::to_string)
+        .or_else(|| latest_comment_ts(&comments));
+
+    let unread = !archived
+        && seen_state.is_some_and(|st| is_changed(st, id, last_other_change));
+
+    StoredCard {
+        card,
+        archived,
+        comments,
+        open_decisions: open_dec,
+        has_open_decision: has_open_dec,
+        updated,
+        last_change_by_others: last_other_change.map(str::to_string),
+        unread,
+    }
+}
+
+fn load_comments(dir: &Path) -> Vec<Comment> {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut comments = Vec::new();
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_file() {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.starts_with('.') || !name.ends_with(".md") {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        if let Some(comment) = parse_comment(&name, &text) {
+            comments.push(comment);
+        }
+    }
+    comments.sort_by(|a, b| a.ts.cmp(&b.ts).then_with(|| a.id.cmp(&b.id)));
+    comments
+}
+
+fn latest_comment_ts(comments: &[Comment]) -> Option<String> {
+    comments.last().map(|c| {
+        // Comment filenames replace `:` with `-` in the time component (`2026-12-20T10-00-00.000Z`).
+        restore_iso_colons(&c.ts)
+    })
+}
+
+fn restore_iso_colons(ts: &str) -> String {
+    if let Some((date, time)) = ts.split_once('T') {
+        let mut fixed = String::with_capacity(ts.len());
+        fixed.push_str(date);
+        fixed.push('T');
+        let mut replaced = 0;
+        for ch in time.chars() {
+            if ch == '-' && replaced < 2 {
+                fixed.push(':');
+                replaced += 1;
+            } else {
+                fixed.push(ch);
+            }
+        }
+        fixed
+    } else {
+        ts.to_string()
+    }
+}
+
+fn read_card_events(board_dir: &Path) -> Vec<CardEvent> {
+    let Ok(raw_events) = read_events(board_dir, None) else {
+        return Vec::new();
+    };
+    raw_events
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<CardEvent>(v).ok())
+        .collect()
+}
+
+fn latest_event_by_card(events: &[CardEvent]) -> BTreeMap<String, String> {
+    let mut best: BTreeMap<String, (i64, String)> = BTreeMap::new();
+    for ev in events {
+        let Some(id) = ev.id.as_deref().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(ms) = parse_iso_ms(&ev.ts) else {
+            continue;
+        };
+        match best.get(id) {
+            Some((prev_ms, _)) if ms <= *prev_ms => {}
+            _ => {
+                best.insert(id.to_string(), (ms, ev.ts.clone()));
+            }
+        }
+    }
+    best.into_iter().map(|(k, (_, ts))| (k, ts)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::DEFAULT_WEB_URL;
+    use riftpipe::boards::list::Role;
+    use riftpipe::sync::events::append_event;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let seq = TMP_COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "riftboard-tui-store-{}-{label}-{seq}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_test_config(root: &Path) -> ResolvedConfig {
+        let boards_dir = root.join("boards");
+        let rb_cfg = root.join("config/riftboard");
+        let rp_cfg = root.join("config/riftpipe");
+        fs::create_dir_all(&boards_dir).unwrap();
+        fs::create_dir_all(&rb_cfg).unwrap();
+        fs::create_dir_all(&rp_cfg).unwrap();
+        ResolvedConfig {
+            boards_dir,
+            author: Some("tester".to_string()),
+            web_url: DEFAULT_WEB_URL.to_string(),
+            config_path: rb_cfg.join("config.toml"),
+            riftboard_config_dir: rb_cfg.clone(),
+            tui_config_path: rb_cfg.join("tui.toml"),
+            riftpipe_config_dir: rp_cfg,
+            seen_path: rb_cfg.join("seen.json"),
+            initial_board: None,
+            initial_view: None,
+        }
+    }
+
+    fn write_board(dir: &Path, title: &str, cols: &[&str]) {
+        fs::create_dir_all(dir.join("tickets")).unwrap();
+        let mut md = format!("# {title}\n\n");
+        for c in cols {
+            md.push_str(&format!("- {c}\n"));
+        }
+        fs::write(dir.join("board.md"), md).unwrap();
+    }
+
+    fn write_card(board_dir: &Path, id: &str, title: &str, desc: &str, row_toml: &str) {
+        let cdir = board_dir.join("tickets").join(id);
+        fs::create_dir_all(&cdir).unwrap();
+        fs::write(cdir.join("card.md"), format!("# {title}\n\n{desc}\n")).unwrap();
+        fs::write(cdir.join("row.toml"), row_toml).unwrap();
+    }
+
+    #[test]
+    fn discovers_listed_and_dir_boards_without_duplicates_and_handles_stopped_daemon() {
+        let tmp = TempDir::new("discover");
+        let cfg = make_test_config(tmp.path());
+
+        let alpha_dir = cfg.boards_dir.join("alpha");
+        let beta_dir = tmp.path().join("external/beta");
+        write_board(&alpha_dir, "Alpha Board", &["Todo", "Doing", "Done"]);
+        write_board(&beta_dir, "Beta Board", &["Todo", "Review", "Done"]);
+        write_card(
+            &alpha_dir,
+            "tk_01",
+            "First card",
+            "- [x] one\n- [ ] two",
+            "column = \"Todo\"\nposition = 0\ndone = false\n",
+        );
+        write_card(
+            &beta_dir,
+            "tk_02",
+            "Review card",
+            "Needs review",
+            "column = \"Review\"\nposition = 0\ndone = false\ntags = \"for-owner\"\n",
+        );
+
+        // Register both alpha (same path as boards_dir/alpha) and external beta in boards.toml.
+        let mut list = BoardList::new();
+        list.add(BoardEntry {
+            slug: "alpha".into(),
+            dir: alpha_dir.clone(),
+            role: Role::Host,
+            access: None,
+            restricted: false,
+            request_name: None,
+            link: None,
+            name: None,
+        })
+        .unwrap();
+        list.add(BoardEntry {
+            slug: "beta".into(),
+            dir: beta_dir.clone(),
+            role: Role::Join,
+            access: None,
+            restricted: false,
+            request_name: None,
+            link: None,
+            name: Some("Beta Cached".into()),
+        })
+        .unwrap();
+        list.save(&cfg.riftpipe_config_dir.join(LIST_FILE)).unwrap();
+
+        // Also add an unlisted board in boards_dir.
+        let gamma_dir = cfg.boards_dir.join("gamma");
+        write_board(&gamma_dir, "Gamma Local", &["Todo", "Done"]);
+
+        let store = BoardStore::load(cfg);
+        assert_eq!(store.board_slugs(), vec!["alpha", "beta", "gamma"]);
+        assert_eq!(store.boards["alpha"].cards.len(), 1);
+        assert_eq!(store.boards["beta"].cards.len(), 1);
+        // Daemon is stopped: store loads cleanly without blocking and reports Stopped.
+        assert_eq!(store.aggregate_sync_badge(), SyncBadge::Stopped);
+    }
+
+    #[test]
+    fn incremental_card_reload_updates_only_changed_card() {
+        let tmp = TempDir::new("incremental");
+        let cfg = make_test_config(tmp.path());
+        let alpha_dir = cfg.boards_dir.join("alpha");
+        write_board(&alpha_dir, "Alpha", &["Todo", "Done"]);
+        write_card(
+            &alpha_dir,
+            "tk_01",
+            "Original title",
+            "body",
+            "column = \"Todo\"\nposition = 0\ndone = false\n",
+        );
+        write_card(
+            &alpha_dir,
+            "tk_02",
+            "Untouched",
+            "body",
+            "column = \"Todo\"\nposition = 1\ndone = false\n",
+        );
+
+        let mut store = BoardStore::load(cfg);
+        assert_eq!(store.get_card("alpha", "tk_01").unwrap().card.title, "Original title");
+
+        // Edit tk_01 on disk and feed relative path via WatchBatch.
+        write_card(
+            &alpha_dir,
+            "tk_01",
+            "Updated title",
+            "new body",
+            "column = \"Done\"\nposition = 0\ndone = true\n",
+        );
+        let batch = store.classify_paths(&[alpha_dir.join("tickets/tk_01/card.md")]);
+        let outcome = store.apply_watch_batch(&batch);
+        assert!(outcome.cards_changed);
+        assert!(!outcome.boards_changed);
+        assert_eq!(store.get_card("alpha", "tk_01").unwrap().card.title, "Updated title");
+        assert_eq!(store.get_card("alpha", "tk_01").unwrap().card.column, "Done");
+        assert_eq!(store.get_card("alpha", "tk_02").unwrap().card.title, "Untouched");
+
+        // Ignored dot-temp path triggers noop.
+        let noop_batch = store.classify_paths(&[alpha_dir.join("tickets/tk_01/.riftboard-tmp.1")]);
+        let noop = store.apply_watch_batch(&noop_batch);
+        assert!(!noop.cards_changed);
+    }
+
+    #[test]
+    fn seen_json_persists_atomically_and_clears_unread_dot() {
+        let tmp = TempDir::new("seen");
+        let cfg = make_test_config(tmp.path());
+        let alpha_dir = cfg.boards_dir.join("alpha");
+        write_board(&alpha_dir, "Alpha", &["Todo", "Done"]);
+        write_card(
+            &alpha_dir,
+            "tk_01",
+            "Unread card",
+            "desc",
+            "column = \"Todo\"\nposition = 0\ndone = false\n",
+        );
+
+        // Pre-seed seen.json with an older watermark, and write an event from another device.
+        fs::write(
+            &cfg.seen_path,
+            r#"{"slug:alpha":{"since":"2026-12-01T00:00:00.000Z","cards":{}}}"#,
+        )
+        .unwrap();
+        append_event(
+            &alpha_dir,
+            "",
+            "other-device-hex",
+            "card.edit",
+            &serde_json::json!({ "id": "tk_01" }),
+            "2026-12-20T10:00:00.000Z",
+        )
+        .unwrap();
+
+        let mut store = BoardStore::load(cfg.clone());
+        assert!(store.get_card("alpha", "tk_01").unwrap().unread);
+        assert_eq!(
+            store.get_card("alpha", "tk_01").unwrap().updated.as_deref(),
+            Some("2026-12-20T10:00:00.000Z")
+        );
+
+        let cleared = store
+            .mark_card_seen_at("alpha", "tk_01", "2026-12-20T12:00:00.000Z")
+            .unwrap();
+        assert!(cleared);
+        assert!(!store.get_card("alpha", "tk_01").unwrap().unread);
+
+        // Reloading from disk preserves seen state (no unread dot).
+        let reloaded = BoardStore::load(cfg);
+        assert!(!reloaded.get_card("alpha", "tk_01").unwrap().unread);
+    }
+
+    #[test]
+    fn tui_toml_hot_reloads_and_preserves_previous_on_invalid_toml() {
+        let tmp = TempDir::new("tui-hot");
+        let cfg = make_test_config(tmp.path());
+        let tui_path = cfg.tui_config_path.clone();
+
+        let mut store = BoardStore::load(cfg);
+        assert_eq!(store.tui_config.views.len(), 4);
+
+        fs::write(
+            &tui_path,
+            "default_view = \"custom\"\n[[view]]\nid = \"custom\"\nname = \"Custom\"\n",
+        )
+        .unwrap();
+        let batch = store.classify_paths(std::slice::from_ref(&tui_path));
+        let outcome = store.apply_watch_batch(&batch);
+        assert!(outcome.tui_config_reloaded);
+        assert_eq!(store.tui_config.views.len(), 1);
+        assert_eq!(store.tui_config.views[0].name, "Custom");
+
+        // Broken TOML keeps the previous valid config and surfaces a warning.
+        fs::write(&tui_path, "[[view]\nbroken = [").unwrap();
+        let outcome2 = store.apply_watch_batch(&batch);
+        assert!(!outcome2.tui_config_reloaded);
+        assert!(outcome2.warning.is_some());
+        assert_eq!(store.tui_config.views.len(), 1);
+        assert_eq!(store.tui_config.views[0].name, "Custom");
+    }
+}
