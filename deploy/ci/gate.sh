@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # deploy/ci/gate.sh [--artifacts] — riftboard's gate (deploy/README.md). Runs in the riftpipe-dev container from the
 # checkout root:  deploy/hal-check.sh -- deploy/ci/gate.sh
-# Three lanes, each logging to $GATE_LOGS/<lane>.log (default /tmp/gate), timings in $GATE_LOGS/timeline:
+# Four lanes, each logging to $GATE_LOGS/<lane>.log (default /tmp/gate), timings in $GATE_LOGS/timeline:
 #   web    kanban-wasm against the pinned riftpipe (--no-opt + cached wasm-opt) → vite bundle → deno tests + check
 #   bin    the pinned riftpipe release binary (deploy/riftpipe.sh bin), checked to run
+#   tui    Rust workspace tests (riftboard-core + riftboard-tui), wasm32 check on riftboard-core, clippy -D warnings
 #   smoke  the smoke e2e specs (e2e/run-suite.sh smoke) against the web lane's bundle, under deploy/ci/hermetic-net.sh
 #          with that binary as the local relay
-# web and bin run in parallel; smoke starts once both passed. SMOKE_JOBS (run-suite.sh, default 6) sets spec
+# web, bin, and tui run in parallel; smoke starts once web and bin passed. SMOKE_JOBS (run-suite.sh, default 6) sets spec
 # parallelism. A spec that passes only on retry is printed: quarantine it (deploy/ci/quarantine.txt).
 # --artifacts: after a pass, a tar on stdout for deploy/riftboard.Dockerfile: riftpipe (the binary the smoke specs
 # used), riftboard-layout.sh, web/ (the bundle they tested). Exit 0 = every lane passed.
@@ -31,6 +32,11 @@ lane_bin() {
   deploy/riftpipe.sh bin >"$LOGS/riftpipe-bin"
   "$(cat "$LOGS/riftpipe-bin")" device-id /tmp/gate-device-id >/dev/null
   rm -rf /tmp/gate-device-id
+}
+lane_tui() {
+  cargo test --workspace --locked
+  cargo check --target wasm32-unknown-unknown -p riftboard-core --locked
+  cargo clippy --workspace --all-targets --locked -- -D warnings
 }
 lane_smoke() {
   RIFTPIPE_BIN="$(cat "$LOGS/riftpipe-bin")"; export RIFTPIPE_BIN
@@ -59,14 +65,15 @@ run_lane() {
 }
 run_lane web & WEB_PID=$!
 run_lane bin & BIN_PID=$!
-wait "$WEB_PID" "$BIN_PID"
+run_lane tui & TUI_PID=$!
+wait "$WEB_PID" "$BIN_PID" "$TUI_PID"
 rc=1; [ -f "$LOGS/web.status" ] && read -r rc _ <"$LOGS/web.status"
 brc=1; [ -f "$LOGS/bin.status" ] && read -r brc _ <"$LOGS/bin.status"
 if [ "$rc" = 0 ] && [ "$brc" = 0 ]; then run_lane smoke
 else echo "skip 0" >"$LOGS/smoke.status"; echo "[gate] smoke: skipped (web or bin failed)"; fi
 
 FAIL=0
-for name in web bin smoke; do
+for name in web bin tui smoke; do
   rc=1; secs='?'; [ -f "$LOGS/$name.status" ] && read -r rc secs <"$LOGS/$name.status"
   if [ "$rc" = skip ]; then printf '[gate] %-8s skipped (web or bin failed)\n' "$name"; continue; fi
   printf '[gate] %-8s %-6s %ss\n' "$name" "$([ "$rc" = 0 ] && echo ok || echo FAILED)" "$secs"

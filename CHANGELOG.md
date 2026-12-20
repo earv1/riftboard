@@ -5,6 +5,8 @@ All notable changes to riftboard are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
 ### Fixed
 - Asking for access ("Ask to edit") works when the owner
   isn't looking at the board at that moment: the request reaches the owner when it opens or reloads the board, and
@@ -35,6 +37,19 @@ All notable changes to riftboard are recorded here. The format follows
   the gate's smoke tier; riftpipe tk_a083285c, tk_a5966f64).
 
 ### Added
+- Native terminal UI (`riftboard-tui`) and shared sans-I/O Rust domain crate (`riftboard-core`,
+  wasm32-safe), built for narrow side panes (60–80 cols) alongside `riftpipe boards run`:
+  - Live file-watched board updates across all boards in `~/.config/riftpipe/boards.toml`, with
+    per-card incremental reload, header sync badge, and local unread tracking (`seen.json`).
+  - Default saved views (`Todo/Review`, `Decisions`, `Board`, `All`) configurable via
+    `~/.config/riftboard/tui.toml`.
+  - Structured `## Decision[: <slug>]` split view with 1-key answering (`y` recommended, `1`–`9`
+    options, `a` free-text), 10 s `u` undo, automatic `#owner-decision` untagging, and non-TTY
+    `riftboard-tui decisions [--json]` subcommand.
+  - Quick card actions (`c` comment, `Space` toggle done, `Tab` subtask, `[`/`]`/`m` move column,
+    `x` archive, `t` tags, `n` new card), card link copy/open (`o` OSC 52 / `O` browser), and
+    `$EDITOR` handoff (`e` card, `E` `tui.toml`).
+  - Prebuilt 4-target release archives (`riftboard-tui-<target>.tar.gz` + `.sha256`).
 - An **Unknown** column for cards whose `row.toml` doesn't place them on the board (no column, a column the
   board doesn't have, an unreadable row.toml, or none at all). It shows first, only while such a card exists,
   and each card says why. Drag one to a column, or click "Restore to <column>" (its last column from the
@@ -61,12 +76,13 @@ All notable changes to riftboard are recorded here. The format follows
   approves it once and the person reads and edits; while waiting it shows "asked to edit" with its safety code.
 - Share's button is "Copy invite link", and the dialog says the address bar's link opens the board only on your
   own devices.
-- Depends on riftpipe v0.1.9 (expiring invite links; v0.1.5: invite requests that reach a late owner; v0.1.6:
+- Depends on riftpipe v0.1.19 (expiring invite links; v0.1.5: invite requests that reach a late owner; v0.1.6:
   `lockBoard()` refuses with "Board still syncing" on a link-joined device until it has caught up with the host,
   riftpipe tk_b5b0eccc; v0.1.7: or with another member that has the board's full auth log, riftpipe tk_6c0785de;
   v0.1.8: an owner that reopens the board publishes its invite channel records within a few seconds, riftpipe
   tk_a5966f64; v0.1.9: a joined device's wait forgets what members told it when it loses messages and asks them
-  again, riftpipe tk_3956b458). v0.1.3's note stands: **after deploying it, reload every open tab of a board.**
+  again, riftpipe tk_3956b458; v0.1.18: event-driven auth; v0.1.19: native `riftpipe::sync::events` event-log
+  store used by `riftboard-tui`). v0.1.3's note stands: **after deploying it, reload every open tab of a board.**
   Until a tab still running the older build reloads, a tab on the new build can keep publishing a card's text that
   the older tab just replaced, for up to 30 s (riftpipe SECURITY.md, late edits).
 - `deploy/fastloop.sh` dispatches the GitHub Pages workflow for the commit it deployed to hal, so Pages no longer
