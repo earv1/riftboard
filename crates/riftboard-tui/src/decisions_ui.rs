@@ -2038,4 +2038,68 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn clicking_partially_visible_something_else_card_scrolls_editor_into_view() {
+        let dir = temp_dir("click-custom-scroll");
+        let card_md = concat!(
+            "# Custom editor mouse scroll regression\n\n",
+            "## Decision: custom-click\n",
+            "Pick an option or write a custom answer.\n\n",
+            "1. Alpha option with enough words to wrap onto a second line at narrow widths\n",
+            "2. Beta option with enough words to wrap onto a second line at narrow widths\n",
+        );
+        let row_toml = "column = \"Doing\"\nposition = 0\ntag-owner-decision = true\n";
+        let store = seed_store(&dir, card_md, row_toml);
+        let mut app = App::new_decisions(&store);
+
+        // Find a viewport height where the `[S]` card (opt_idx == 2) is clipped to just its top 1 row.
+        let mut target_h = None;
+        for h in 12u16..30 {
+            let _ = render_decisions(&app, &store, 55, h);
+            let hit = app
+                .decisions_mode
+                .as_ref()
+                .unwrap()
+                .hit_map
+                .borrow()
+                .option_cards
+                .iter()
+                .find(|(_, idx)| *idx == 2)
+                .map(|(rect, _)| *rect);
+            if let Some(rect) = hit {
+                if rect.height == 1 {
+                    target_h = Some((h, rect));
+                    break;
+                }
+            }
+        }
+        let (h, s_rect) = target_h.expect("expected a height where [S] card is 1 row tall at viewport bottom");
+
+        // Click the visible top border row of `[S]`.
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: s_rect.x + 2,
+            row: s_rect.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        app.handle_mouse(click, &store);
+        {
+            let dec = app.decisions_mode.as_ref().unwrap();
+            assert!(dec.custom_editor.is_some(), "expected custom editor to open");
+            assert!(
+                dec.scroll_to_highlight.get(),
+                "expected mouse click on [S] to enable scroll_to_highlight"
+            );
+        }
+
+        // Next render must auto-scroll so the `> ▏` input row is visible on screen.
+        let rendered = render_decisions(&app, &store, 55, h);
+        assert!(
+            rendered.contains("> ▏") && rendered.contains("Type your custom decision"),
+            "expected custom editor input row to be scrolled into view:\n{rendered}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

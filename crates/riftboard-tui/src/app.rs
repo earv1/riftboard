@@ -2507,6 +2507,7 @@ impl App {
                                 if dec.custom_editor.is_none() {
                                     dec.custom_editor = Some(CustomAnswerEditor::new());
                                 }
+                                dec.scroll_to_highlight.set(true);
                             }
                             self.status_message = None;
                             return AppEffect::None;
