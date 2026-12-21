@@ -5,6 +5,15 @@ All notable changes to riftboard are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-21
+
+### Fixed
+- Fixed UTF-8 char-boundary panic in `clean_option_label`, `parse_decision_heading`, and `comment_answers_decision` when multi-byte characters (`—`, `→`, emoji, CJK) straddle ASCII prefix lengths, and guarded custom decision editor cursor slicing (#63, `riftpipe/tk_1d9bfe48`).
+- Eliminated horizontal text cut-off on long option cards and dynamically wrapped detail header titles, decision slugs, and tags in `riftboard-tui --decisions` (#63, `riftpipe/tk_1d9bfe48`).
+
+### Changed
+- Raised `WIDE_BREAKPOINT` to 115 columns in `riftboard-tui --decisions` with a compact 1-line collapsible queue bar (`l` key or click) for narrow/split panes, and replaced the collapsed 1-line card fallback with true line-level virtual scrolling and a right-gutter scrollbar (#63, `riftpipe/tk_1d9bfe48`).
+
 ## [0.2.2] - 2026-12-21
 
 ### Added

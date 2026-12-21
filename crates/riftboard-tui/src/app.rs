@@ -3,7 +3,7 @@
 //! Structured so Phase 2 (Decisions 1-key answer/undo) and Phase 3 (mutations + `$EDITOR`)
 //! plug directly into [`AppEffect`] without refactoring.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -220,26 +220,46 @@ impl CustomAnswerEditor {
         Self::default()
     }
 
+    /// Return `cursor` clamped to a valid UTF-8 char boundary in `buffer`.
+    pub fn safe_cursor(&self) -> usize {
+        let mut idx = self.cursor.min(self.buffer.len());
+        while idx > 0 && !self.buffer.is_char_boundary(idx) {
+            idx -= 1;
+        }
+        idx
+    }
+
+    /// Split `buffer` cleanly at `safe_cursor()` without ever panicking on UTF-8 boundaries.
+    pub fn split_at_cursor(&self) -> (&str, &str) {
+        let idx = self.safe_cursor();
+        self.buffer.split_at(idx)
+    }
+
     pub fn insert_char(&mut self, ch: char) {
-        self.buffer.insert(self.cursor, ch);
-        self.cursor += ch.len_utf8();
+        let idx = self.safe_cursor();
+        self.buffer.insert(idx, ch);
+        self.cursor = idx + ch.len_utf8();
     }
 
     pub fn move_left(&mut self) {
-        if self.cursor == 0 {
+        let idx = self.safe_cursor();
+        if idx == 0 {
+            self.cursor = 0;
             return;
         }
-        if let Some(ch) = self.buffer[..self.cursor].chars().next_back() {
-            self.cursor -= ch.len_utf8();
+        if let Some(ch) = self.buffer[..idx].chars().next_back() {
+            self.cursor = idx - ch.len_utf8();
         }
     }
 
     pub fn move_right(&mut self) {
-        if self.cursor >= self.buffer.len() {
+        let idx = self.safe_cursor();
+        if idx >= self.buffer.len() {
+            self.cursor = self.buffer.len();
             return;
         }
-        if let Some(ch) = self.buffer[self.cursor..].chars().next() {
-            self.cursor += ch.len_utf8();
+        if let Some(ch) = self.buffer[idx..].chars().next() {
+            self.cursor = idx + ch.len_utf8();
         }
     }
 
@@ -252,45 +272,54 @@ impl CustomAnswerEditor {
     }
 
     pub fn backspace(&mut self) {
-        if self.cursor == 0 {
+        let idx = self.safe_cursor();
+        if idx == 0 {
+            self.cursor = 0;
             return;
         }
-        if let Some(ch) = self.buffer[..self.cursor].chars().next_back() {
-            let start = self.cursor - ch.len_utf8();
-            self.buffer.replace_range(start..self.cursor, "");
+        if let Some(ch) = self.buffer[..idx].chars().next_back() {
+            let start = idx - ch.len_utf8();
+            self.buffer.replace_range(start..idx, "");
             self.cursor = start;
         }
     }
 
     pub fn delete(&mut self) {
-        if self.cursor >= self.buffer.len() {
+        let idx = self.safe_cursor();
+        if idx >= self.buffer.len() {
+            self.cursor = self.buffer.len();
             return;
         }
-        if let Some(ch) = self.buffer[self.cursor..].chars().next() {
-            let end = self.cursor + ch.len_utf8();
-            self.buffer.replace_range(self.cursor..end, "");
+        if let Some(ch) = self.buffer[idx..].chars().next() {
+            let end = idx + ch.len_utf8();
+            self.buffer.replace_range(idx..end, "");
+            self.cursor = idx;
         }
     }
 
     pub fn clear_before_cursor(&mut self) {
-        if self.cursor == 0 {
+        let idx = self.safe_cursor();
+        if idx == 0 {
+            self.cursor = 0;
             return;
         }
-        self.buffer.replace_range(0..self.cursor, "");
+        self.buffer.replace_range(0..idx, "");
         self.cursor = 0;
     }
 
     pub fn delete_prev_word(&mut self) {
-        if self.cursor == 0 {
+        let idx = self.safe_cursor();
+        if idx == 0 {
+            self.cursor = 0;
             return;
         }
-        let prefix = &self.buffer[..self.cursor];
+        let prefix = &self.buffer[..idx];
         let trimmed_end = prefix.trim_end().len();
         let word_start = prefix[..trimmed_end]
             .rfind(char::is_whitespace)
             .map(|i| i + prefix[i..].chars().next().map_or(1, char::len_utf8))
             .unwrap_or(0);
-        self.buffer.replace_range(word_start..self.cursor, "");
+        self.buffer.replace_range(word_start..idx, "");
         self.cursor = word_start;
     }
 }
@@ -315,6 +344,14 @@ pub struct DecisionsHitMap {
     pub undo_toast: Option<Rect>,
     /// Card context modal rect (clicking outside closes it; wheel inside scrolls it).
     pub context_modal: Option<Rect>,
+    /// Compact narrow-mode queue toggle bar (clicking toggles expanded queue list).
+    pub queue_toggle_bar: Option<Rect>,
+    /// Viewport height of the question stage from the last render (0 before first render).
+    pub detail_viewport_h: u16,
+    /// Maximum vertical scroll offset of the question stage from the last render.
+    pub detail_max_scroll: u16,
+    /// Effective vertical scroll offset rendered on screen.
+    pub detail_effective_scroll: u16,
 }
 
 /// Dedicated state for `riftboard-tui --decisions` standalone full-screen mode.
@@ -332,6 +369,12 @@ pub struct DecisionsState {
     pub context_open: bool,
     pub context_scroll: u16,
     pub answered_session: usize,
+    /// Whether the stacked queue list is expanded in narrow/split panes (`< WIDE_BREAKPOINT`).
+    pub queue_expanded: bool,
+    /// When true, the renderer auto-scrolls the question stage to keep `highlighted_option` visible.
+    pub scroll_to_highlight: Cell<bool>,
+    /// Last effective vertical scroll offset rendered on screen.
+    pub rendered_scroll: Cell<u16>,
     pub hit_map: RefCell<DecisionsHitMap>,
 }
 
@@ -349,7 +392,57 @@ impl DecisionsState {
             context_open: false,
             context_scroll: 0,
             answered_session: 0,
+            queue_expanded: false,
+            scroll_to_highlight: Cell::new(false),
+            rendered_scroll: Cell::new(0),
             hit_map: RefCell::new(DecisionsHitMap::default()),
+        }
+    }
+
+    /// Scroll the detail question stage by `delta` lines (positive = down, negative = up),
+    /// clamping to the last rendered `detail_max_scroll` when known.
+    pub fn scroll_detail_by(&mut self, delta: i32) {
+        let hit = self.hit_map.borrow();
+        let base = if self.scroll_to_highlight.get() {
+            self.rendered_scroll.get()
+        } else if hit.detail_viewport_h > 0 {
+            self.detail_scroll.min(hit.detail_max_scroll)
+        } else {
+            self.detail_scroll
+        };
+        let next = if delta >= 0 {
+            let raw = base.saturating_add(delta as u16);
+            if hit.detail_viewport_h > 0 {
+                raw.min(hit.detail_max_scroll)
+            } else {
+                raw
+            }
+        } else {
+            base.saturating_sub(delta.unsigned_abs() as u16)
+        };
+        drop(hit);
+        self.detail_scroll = next;
+        self.rendered_scroll.set(next);
+        self.scroll_to_highlight.set(false);
+    }
+
+    /// Half-page scroll step for `Ctrl+u` / `Ctrl+d`.
+    pub fn detail_half_page(&self) -> u16 {
+        let vh = self.hit_map.borrow().detail_viewport_h;
+        if vh > 0 {
+            (vh / 2).max(3)
+        } else {
+            5
+        }
+    }
+
+    /// Full-page scroll step for `PgUp` / `PgDn`.
+    pub fn detail_full_page(&self) -> u16 {
+        let vh = self.hit_map.borrow().detail_viewport_h;
+        if vh > 0 {
+            vh.saturating_sub(2).max(5)
+        } else {
+            10
         }
     }
 
@@ -364,6 +457,8 @@ impl DecisionsState {
             self.highlighted_option = 0;
             self.custom_editor = None;
             self.detail_scroll = 0;
+            self.rendered_scroll.set(0);
+            self.scroll_to_highlight.set(false);
             self.context_open = false;
             self.context_scroll = 0;
             return;
@@ -373,6 +468,8 @@ impl DecisionsState {
         self.highlighted_option = self.items[target].default_highlight();
         self.custom_editor = None;
         self.detail_scroll = 0;
+        self.rendered_scroll.set(0);
+        self.scroll_to_highlight.set(false);
         self.context_open = false;
         self.context_scroll = 0;
     }
@@ -485,6 +582,8 @@ impl DecisionsState {
             self.highlighted_option = 0;
             self.custom_editor = None;
             self.detail_scroll = 0;
+            self.rendered_scroll.set(0);
+            self.scroll_to_highlight.set(false);
             self.context_open = false;
             self.context_scroll = 0;
         } else {
@@ -1824,7 +1923,7 @@ impl App {
                 self.status_message = Some("Reloading…".to_string());
                 return AppEffect::ForceRescan;
             }
-            KeyCode::Char('u') => {
+            KeyCode::Char('u') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 if let Some(undo) = self.undo_state.take() {
                     if now <= undo.expires_at {
                         self.status_message = None;
@@ -1892,6 +1991,7 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') => {
                 if let Some(ref mut dec) = self.decisions_mode {
                     dec.highlighted_option = dec.highlighted_option.saturating_sub(1);
+                    dec.scroll_to_highlight.set(true);
                 }
                 self.status_message = None;
             }
@@ -1900,18 +2000,51 @@ impl App {
                     if dec.highlighted_option < opt_count {
                         dec.highlighted_option += 1;
                     }
+                    dec.scroll_to_highlight.set(true);
                 }
                 self.status_message = None;
             }
+            // Smooth detail viewport scrolling (Shift+K/J, Ctrl+u/d, PgUp/PgDn).
+            KeyCode::Char('K') => {
+                if let Some(ref mut dec) = self.decisions_mode {
+                    dec.scroll_detail_by(-1);
+                }
+            }
+            KeyCode::Char('J') => {
+                if let Some(ref mut dec) = self.decisions_mode {
+                    dec.scroll_detail_by(1);
+                }
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                if let Some(ref mut dec) = self.decisions_mode {
+                    let step = dec.detail_half_page() as i32;
+                    dec.scroll_detail_by(-step);
+                }
+            }
+            KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                if let Some(ref mut dec) = self.decisions_mode {
+                    let step = dec.detail_half_page() as i32;
+                    dec.scroll_detail_by(step);
+                }
+            }
             KeyCode::PageUp => {
                 if let Some(ref mut dec) = self.decisions_mode {
-                    dec.detail_scroll = dec.detail_scroll.saturating_sub(5);
+                    let step = dec.detail_full_page() as i32;
+                    dec.scroll_detail_by(-step);
                 }
             }
             KeyCode::PageDown => {
                 if let Some(ref mut dec) = self.decisions_mode {
-                    dec.detail_scroll = dec.detail_scroll.saturating_add(5);
+                    let step = dec.detail_full_page() as i32;
+                    dec.scroll_detail_by(step);
                 }
+            }
+            // Toggle collapsible queue list in narrow/split panes.
+            KeyCode::Char('l') | KeyCode::Char('L') => {
+                if let Some(ref mut dec) = self.decisions_mode {
+                    dec.queue_expanded = !dec.queue_expanded;
+                }
+                self.status_message = None;
             }
             // Submit highlighted option or open inline custom editor on Something else….
             KeyCode::Enter => {
@@ -1936,6 +2069,7 @@ impl App {
                     if let Some(ref mut dec) = self.decisions_mode {
                         dec.highlighted_option = opt_count;
                         dec.custom_editor = Some(CustomAnswerEditor::new());
+                        dec.scroll_to_highlight.set(true);
                     }
                     self.status_message = None;
                 }
@@ -1945,6 +2079,7 @@ impl App {
                 if let Some(ref mut dec) = self.decisions_mode {
                     dec.highlighted_option = opt_count;
                     dec.custom_editor = Some(CustomAnswerEditor::new());
+                    dec.scroll_to_highlight.set(true);
                 }
                 self.status_message = None;
             }
@@ -2258,7 +2393,7 @@ impl App {
                     }
                 } else if rect_contains(hit_map.detail_area) {
                     if let Some(ref mut dec) = self.decisions_mode {
-                        dec.detail_scroll = dec.detail_scroll.saturating_sub(3);
+                        dec.scroll_detail_by(-3);
                     }
                 }
                 AppEffect::None
@@ -2272,7 +2407,7 @@ impl App {
                     }
                 } else if rect_contains(hit_map.detail_area) {
                     if let Some(ref mut dec) = self.decisions_mode {
-                        dec.detail_scroll = dec.detail_scroll.saturating_add(3);
+                        dec.scroll_detail_by(3);
                     }
                 }
                 AppEffect::None
@@ -2311,6 +2446,15 @@ impl App {
                             dec.context_open = true;
                             dec.context_scroll = 0;
                         }
+                    }
+                    self.status_message = None;
+                    return AppEffect::None;
+                }
+
+                // Click narrow-mode queue toggle bar.
+                if hit_map.queue_toggle_bar.is_some_and(rect_contains) {
+                    if let Some(ref mut dec) = self.decisions_mode {
+                        dec.queue_expanded = !dec.queue_expanded;
                     }
                     self.status_message = None;
                     return AppEffect::None;
@@ -2363,6 +2507,7 @@ impl App {
                                 if dec.custom_editor.is_none() {
                                     dec.custom_editor = Some(CustomAnswerEditor::new());
                                 }
+                                dec.scroll_to_highlight.set(true);
                             }
                             self.status_message = None;
                             return AppEffect::None;

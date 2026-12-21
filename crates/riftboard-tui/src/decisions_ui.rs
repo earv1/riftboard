@@ -1,9 +1,9 @@
 //! Dedicated full-screen `ratatui` GUI for `riftboard-tui --decisions`.
 //!
-//! Two-pane responsive layout (wide >= 88 cols: left per-question queue + right question stage;
-//! narrow < 88 cols: stacked queue + stage) with rounded `[A]`/`[B]`/`[C]`/`[S] Something else…`
-//! option cards, inline cursor-aware custom editor, clickable board filter pills, live sync badge,
-//! 10-second undo toast, and scrollable card-context overlay.
+//! Two-pane responsive layout (wide >= 115 cols: left per-question queue + right question stage;
+//! narrow < 115 cols: compact 1-line collapsible queue bar + full-width question stage) with
+//! rounded `[A]`/`[B]`/`[C]`/`[S] Something else…` option cards, inline cursor-aware custom editor,
+//! clickable board filter pills, live sync badge, 10-second undo toast, and scrollable card-context overlay.
 
 use std::time::Instant;
 
@@ -21,7 +21,14 @@ use crate::app::{
 use crate::store::{BoardStore, SyncBadge};
 use crate::ui::{single_line, sync_badge_style, truncate_width};
 
-const WIDE_BREAKPOINT: u16 = 88;
+const WIDE_BREAKPOINT: u16 = 115;
+const CONTINUATION_INDENT: &str = "   ";
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ScrollOverflow {
+    can_up: bool,
+    can_down: bool,
+}
 const BG_HEADER: Color = Color::Rgb(22, 26, 36);
 const BG_PILLBAR: Color = Color::Rgb(16, 19, 27);
 const BG_PILL_INACTIVE: Color = Color::Rgb(34, 40, 54);
@@ -74,17 +81,20 @@ pub fn render_standalone(frame: &mut Frame, app: &App, store: &BoardStore) {
     render_top_header(frame, chunks[0], state, store);
     render_board_pills(frame, chunks[1], state, &mut hit_map);
 
+    let is_wide = chunks[2].width >= WIDE_BREAKPOINT;
+    let mut overflow = ScrollOverflow::default();
+
     if state.items.is_empty() {
         render_empty_state(frame, chunks[2], app, state, store);
-    } else if chunks[2].width >= WIDE_BREAKPOINT {
+    } else if is_wide {
         let queue_w = (chunks[2].width * 32 / 100).clamp(28, 42);
         let panes = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Length(queue_w), Constraint::Min(40)])
             .split(chunks[2]);
         render_queue_pane(frame, panes[0], state, true, &mut hit_map);
-        render_detail_pane(frame, panes[1], state, store, &mut hit_map);
-    } else {
+        overflow = render_detail_pane(frame, panes[1], state, store, &mut hit_map);
+    } else if state.queue_expanded {
         let queue_h = (state.items.len() as u16 + 2)
             .clamp(3, 6)
             .min((chunks[2].height / 3).max(3));
@@ -93,13 +103,21 @@ pub fn render_standalone(frame: &mut Frame, app: &App, store: &BoardStore) {
             .constraints([Constraint::Length(queue_h), Constraint::Min(4)])
             .split(chunks[2]);
         render_queue_pane(frame, panes[0], state, false, &mut hit_map);
-        render_detail_pane(frame, panes[1], state, store, &mut hit_map);
+        hit_map.queue_toggle_bar = Some(Rect::new(panes[0].x, panes[0].y, panes[0].width, 1));
+        overflow = render_detail_pane(frame, panes[1], state, store, &mut hit_map);
+    } else {
+        let panes = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(1), Constraint::Min(4)])
+            .split(chunks[2]);
+        render_compact_queue_bar(frame, panes[0], state, &mut hit_map);
+        overflow = render_detail_pane(frame, panes[1], state, store, &mut hit_map);
     }
 
     if has_toast && chunks[3].height > 0 {
         render_toast_bar(frame, chunks[3], app, &mut hit_map);
     }
-    render_footer(frame, chunks[4], app, state);
+    render_footer(frame, chunks[4], app, state, is_wide, overflow);
 
     if state.context_open {
         if let Some(item) = state.selected_item() {
@@ -323,11 +341,19 @@ fn render_queue_pane(
 ) {
     hit_map.queue_area = area;
 
-    let title = format!(
-        " Queue ({}/{}) ",
-        state.selected_index.saturating_add(1).min(state.items.len()),
-        state.items.len()
-    );
+    let title = if wide {
+        format!(
+            " Queue ({}/{}) ",
+            state.selected_index.saturating_add(1).min(state.items.len()),
+            state.items.len()
+        )
+    } else {
+        format!(
+            " Queue ({}/{}) · [l] hide ",
+            state.selected_index.saturating_add(1).min(state.items.len()),
+            state.items.len()
+        )
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -490,38 +516,254 @@ fn render_queue_pane(
     }
 }
 
+fn render_compact_queue_bar(
+    frame: &mut Frame,
+    area: Rect,
+    state: &DecisionsState,
+    hit_map: &mut DecisionsHitMap,
+) {
+    hit_map.queue_area = area;
+    hit_map.queue_toggle_bar = Some(area);
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let width = area.width as usize;
+    let idx = state.selected_index.saturating_add(1).min(state.items.len());
+    let total = state.items.len();
+
+    let right_hint = " [l] queue ▾ ";
+    let right_w = UnicodeWidthStr::width(right_hint);
+
+    let left_prefix = format!(" Queue {idx}/{total}");
+    let item_summary = state
+        .selected_item()
+        .map(|item| match item.slug.as_deref() {
+            Some(s) => format!(" · {}/{} [{s}]", item.board, item.card_id),
+            None => format!(" · {}/{}", item.board, item.card_id),
+        })
+        .unwrap_or_default();
+
+    let left_raw = format!("{left_prefix}{item_summary}");
+    let show_right = width > right_w + 10;
+    let left_budget = if show_right {
+        width.saturating_sub(right_w + 1)
+    } else {
+        width
+    };
+    let left_trunc = truncate_width(&left_raw, left_budget);
+    let left_w = UnicodeWidthStr::width(left_trunc.as_str());
+
+    let mut spans = vec![Span::styled(
+        left_trunc,
+        Style::default()
+            .fg(Color::Cyan)
+            .bg(BG_SELECTED_ROW)
+            .add_modifier(Modifier::BOLD),
+    )];
+    if show_right {
+        let pad = width.saturating_sub(left_w + right_w);
+        if pad > 0 {
+            spans.push(Span::styled(" ".repeat(pad), Style::default().bg(BG_SELECTED_ROW)));
+        }
+        spans.push(Span::styled(
+            right_hint,
+            Style::default()
+                .fg(Color::Gray)
+                .bg(BG_PILL_INACTIVE)
+                .add_modifier(Modifier::BOLD),
+        ));
+    } else {
+        let pad = width.saturating_sub(left_w);
+        if pad > 0 {
+            spans.push(Span::styled(" ".repeat(pad), Style::default().bg(BG_SELECTED_ROW)));
+        }
+    }
+
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(BG_SELECTED_ROW)),
+        area,
+    );
+}
+
 fn render_detail_pane(
     frame: &mut Frame,
     area: Rect,
     state: &DecisionsState,
     store: &BoardStore,
     hit_map: &mut DecisionsHitMap,
-) {
+) -> ScrollOverflow {
     hit_map.detail_area = area;
     if area.width < 6 || area.height < 5 {
-        return;
+        return ScrollOverflow::default();
     }
 
     let Some(item) = state.selected_item() else {
-        return;
+        return ScrollOverflow::default();
     };
 
-    // Split right stage into rounded card header (4 lines) + scrollable question & options stage.
-    let header_h = 4u16.min(area.height.saturating_sub(2));
+    let header_inner_w = area.width.saturating_sub(2) as usize;
+    let (header_lines, ctx_btn_pos) = build_card_header_lines(item, store, header_inner_w);
+    let max_header_h = area.height.saturating_sub(4).max(3);
+    let header_h = ((header_lines.len() as u16).saturating_add(2)).min(max_header_h);
+
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(header_h), Constraint::Min(2)])
         .split(area);
 
-    render_card_header(frame, chunks[0], item, store, hit_map);
-    render_question_stage(frame, chunks[1], item, state, hit_map);
+    render_card_header(frame, chunks[0], header_lines, ctx_btn_pos, hit_map);
+    render_question_stage(frame, chunks[1], item, state, hit_map)
+}
+
+/// Build dynamically wrapped header lines so card title, decision slug, and tags never truncate
+/// mid-word with `…`. Returns `(lines, Option<(rel_x, width)>)` for the `[v] Card context` button
+/// on line 0.
+fn build_card_header_lines(
+    item: &DecisionItem,
+    store: &BoardStore,
+    width: usize,
+) -> (Vec<Line<'static>>, Option<(u16, u16)>) {
+    if width == 0 {
+        return (Vec::new(), None);
+    }
+
+    let ctx_btn = " [v] Card context ";
+    let ctx_w = UnicodeWidthStr::width(ctx_btn);
+    let id_text = format!("{}/{}", item.board, item.card_id);
+    let col_text = format!(" [{}]", item.column);
+    let title_clean = single_line(&item.card_title);
+
+    let id_w = UnicodeWidthStr::width(id_text.as_str());
+    let col_w = UnicodeWidthStr::width(col_text.as_str());
+    let title_w = UnicodeWidthStr::width(title_clean.as_str());
+
+    let show_btn = width > id_w + col_w + ctx_w;
+    let inline_title_fits = if show_btn {
+        id_w + col_w + 2 + title_w + 2 + ctx_w <= width
+    } else {
+        id_w + col_w + 2 + title_w <= width
+    };
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut ctx_btn_pos: Option<(u16, u16)> = None;
+
+    // Line 0: board/card_id [column] (+ full title if it fits cleanly) + right-aligned [v] Card context.
+    let mut line0_spans = vec![
+        Span::styled(
+            id_text,
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(col_text, Style::default().fg(Color::Yellow)),
+    ];
+    let mut left_used = id_w + col_w;
+
+    if inline_title_fits && !title_clean.is_empty() {
+        line0_spans.push(Span::raw("  "));
+        line0_spans.push(Span::styled(
+            title_clean.clone(),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ));
+        left_used += 2 + title_w;
+    }
+
+    if show_btn {
+        let pad = width.saturating_sub(left_used + ctx_w);
+        if pad > 0 {
+            line0_spans.push(Span::raw(" ".repeat(pad)));
+        }
+        ctx_btn_pos = Some(((left_used + pad) as u16, ctx_w as u16));
+        line0_spans.push(Span::styled(
+            ctx_btn,
+            Style::default()
+                .fg(Color::Cyan)
+                .bg(BG_PILL_INACTIVE)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    lines.push(Line::from(line0_spans));
+
+    // Wrapped card title on subsequent lines when it did not fit inline on line 0.
+    if !inline_title_fits && !title_clean.is_empty() {
+        for tl in wrap_text(&title_clean, width) {
+            lines.push(Line::from(Span::styled(
+                tl,
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            )));
+        }
+    }
+
+    // Metadata tokens: decision slug + optional (i of N on card) + tags, wrapped cleanly by token.
+    let slug_label = match item.slug.as_deref() {
+        Some(s) => format!("Decision: {s}"),
+        None if item.fallback => "#owner-decision (free-text)".to_string(),
+        None => "Decision".to_string(),
+    };
+
+    let mut meta_tokens: Vec<(String, Style)> = vec![(
+        slug_label,
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    )];
+    if item.total_on_card > 1 {
+        meta_tokens.push((
+            format!("({} of {} on card)", item.index_on_card, item.total_on_card),
+            Style::default().fg(Color::Yellow),
+        ));
+    }
+    if let Some(stored) = store.get_card(&item.board, &item.card_id) {
+        for tag in &stored.card.tags {
+            meta_tokens.push((format!("#{tag}"), Style::default().fg(Color::DarkGray)));
+        }
+    }
+
+    let mut cur_spans: Vec<Span<'static>> = Vec::new();
+    let mut cur_w = 0usize;
+    for (tok, style) in meta_tokens {
+        let tok_w = UnicodeWidthStr::width(tok.as_str());
+        let sep = if cur_spans.is_empty() { "" } else { "  " };
+        let sep_w = sep.len();
+        if !cur_spans.is_empty() && cur_w + sep_w + tok_w > width {
+            lines.push(Line::from(cur_spans));
+            cur_spans = Vec::new();
+            cur_w = 0;
+        }
+        if tok_w <= width {
+            if !cur_spans.is_empty() {
+                cur_spans.push(Span::raw("  "));
+                cur_w += 2;
+            }
+            cur_spans.push(Span::styled(tok, style));
+            cur_w += tok_w;
+        } else {
+            if !cur_spans.is_empty() {
+                lines.push(Line::from(cur_spans));
+                cur_spans = Vec::new();
+                cur_w = 0;
+            }
+            for piece in wrap_text(&tok, width) {
+                lines.push(Line::from(Span::styled(piece, style)));
+            }
+        }
+    }
+    if !cur_spans.is_empty() {
+        lines.push(Line::from(cur_spans));
+    }
+
+    (lines, ctx_btn_pos)
 }
 
 fn render_card_header(
     frame: &mut Frame,
     area: Rect,
-    item: &DecisionItem,
-    store: &BoardStore,
+    lines: Vec<Line<'static>>,
+    ctx_btn_pos: Option<(u16, u16)>,
     hit_map: &mut DecisionsHitMap,
 ) {
     let block = Block::default()
@@ -534,103 +776,14 @@ fn render_card_header(
     if inner.width == 0 || inner.height == 0 {
         return;
     }
-    let width = inner.width as usize;
 
-    // Line 1: board/card_id · Column · Title     [v] Card context
-    let ctx_btn = " [v] Card context ";
-    let ctx_w = UnicodeWidthStr::width(ctx_btn);
-    let show_btn = width > ctx_w + 12;
-
-    let id_text = format!("{}/{}", item.board, item.card_id);
-    let col_text = format!(" [{}]", item.column);
-    let title_clean = single_line(&item.card_title);
-
-    let left_budget = if show_btn {
-        width.saturating_sub(ctx_w + 2)
-    } else {
-        width
-    };
-    let prefix_w = UnicodeWidthStr::width(id_text.as_str())
-        + UnicodeWidthStr::width(col_text.as_str())
-        + 2;
-    let title_budget = left_budget.saturating_sub(prefix_w);
-    let title_trunc = truncate_width(&title_clean, title_budget);
-
-    let mut line1_spans = vec![
-        Span::styled(
-            id_text.clone(),
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(col_text.clone(), Style::default().fg(Color::Yellow)),
-        Span::raw("  "),
-        Span::styled(
-            title_trunc.clone(),
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        ),
-    ];
-
-    if show_btn {
-        let left_used = UnicodeWidthStr::width(id_text.as_str())
-            + UnicodeWidthStr::width(col_text.as_str())
-            + 2
-            + UnicodeWidthStr::width(title_trunc.as_str());
-        let pad = width.saturating_sub(left_used + ctx_w);
-        if pad > 0 {
-            line1_spans.push(Span::raw(" ".repeat(pad)));
-        }
-        let btn_x = inner.x.saturating_add((left_used + pad) as u16);
-        hit_map.context_toggle = Some(Rect::new(btn_x, inner.y, ctx_w as u16, 1));
-        line1_spans.push(Span::styled(
-            ctx_btn,
-            Style::default()
-                .fg(Color::Cyan)
-                .bg(BG_PILL_INACTIVE)
-                .add_modifier(Modifier::BOLD),
+    if let Some((rel_x, btn_w)) = ctx_btn_pos {
+        hit_map.context_toggle = Some(Rect::new(
+            inner.x.saturating_add(rel_x),
+            inner.y,
+            btn_w,
+            1,
         ));
-    }
-
-    let mut lines = vec![Line::from(line1_spans)];
-
-    // Line 2: decision slug + (Question i of N on card) + tags
-    if inner.height >= 2 {
-        let mut line2_spans: Vec<Span> = Vec::new();
-        let slug_label = match item.slug.as_deref() {
-            Some(s) => format!("Decision: {s}"),
-            None if item.fallback => "#owner-decision (free-text)".to_string(),
-            None => "Decision".to_string(),
-        };
-        line2_spans.push(Span::styled(
-            slug_label,
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ));
-        if item.total_on_card > 1 {
-            line2_spans.push(Span::styled(
-                format!("  ({} of {} on card)", item.index_on_card, item.total_on_card),
-                Style::default().fg(Color::Yellow),
-            ));
-        }
-        if let Some(stored) = store.get_card(&item.board, &item.card_id) {
-            if !stored.card.tags.is_empty() {
-                let tags_str = stored
-                    .card
-                    .tags
-                    .iter()
-                    .map(|t| format!("#{t}"))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                line2_spans.push(Span::styled(
-                    format!("  {tags_str}"),
-                    Style::default().fg(Color::DarkGray),
-                ));
-            }
-        }
-        lines.push(Line::from(line2_spans));
     }
 
     frame.render_widget(Paragraph::new(lines), inner);
@@ -642,19 +795,31 @@ fn render_question_stage(
     item: &DecisionItem,
     state: &DecisionsState,
     hit_map: &mut DecisionsHitMap,
-) {
+) -> ScrollOverflow {
     if area.width < 6 || area.height < 2 {
-        return;
+        return ScrollOverflow::default();
     }
 
     let pad_x: u16 = if area.width >= 44 { 1 } else { 0 };
+    // Reserve 1 right column for a slim scrollbar / clean right breathing room.
+    let right_gutter: u16 = 1;
     let content_x = area.x.saturating_add(pad_x);
-    let content_w = area.width.saturating_sub(pad_x * 2);
+    let content_w = area.width.saturating_sub(pad_x + right_gutter);
     if content_w < 4 {
-        return;
+        return ScrollOverflow::default();
     }
 
-    // 1. Prepare wrapped question prompt lines.
+    let card_inner_w = content_w.saturating_sub(2).max(1) as usize;
+    let cont_indent_w = CONTINUATION_INDENT.len();
+
+    // Virtual line buffer for true line-level scrolling (zero collapsed fallbacks).
+    let mut vlines: Vec<Line<'static>> = Vec::new();
+    let mut card_ranges: Vec<(usize, usize, usize)> = Vec::new(); // (v_start, v_end, opt_idx)
+
+    // Top breathing room (1 line).
+    vlines.push(Line::from(""));
+
+    // 1. Wrapped question prompt.
     let prompt_text = if !item.question.trim().is_empty() {
         item.question.trim().to_string()
     } else if item.fallback {
@@ -663,26 +828,23 @@ fn render_question_stage(
     } else {
         "Choose an option below or press [S] to write a custom answer:".to_string()
     };
-    let prompt_lines = wrap_text(&prompt_text, content_w.saturating_sub(2) as usize);
-
-    // Build virtual blocks with (virtual_y, height).
-    let mut cursor_y: i32 = 1; // 1 line top breathing room
-    let prompt_start = cursor_y;
-    let prompt_h = prompt_lines.len().max(1) as i32;
-    cursor_y += prompt_h + 1; // 1 blank line after prompt
-
-    // 2. Option cards (`0..item.options.len()`).
-    struct CardLayout {
-        opt_idx: usize,
-        v_y: i32,
-        height: i32,
-        wrapped_body: Vec<String>,
-        badge: String,
-        is_recommended: bool,
+    let prompt_wrap_w = content_w.saturating_sub(2).max(1) as usize;
+    for pl in wrap_text(&prompt_text, prompt_wrap_w) {
+        vlines.push(Line::from(vec![
+            Span::raw(" "),
+            Span::styled(
+                pl,
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
     }
+    vlines.push(Line::from("")); // 1 blank line after prompt
 
-    let mut card_layouts: Vec<CardLayout> = Vec::with_capacity(item.options.len());
-    let inner_card_w = content_w.saturating_sub(4).max(1) as usize;
+    // 2. Bordered rounded option cards (`0..item.options.len()`).
+    let rec_pill = " ★ Recommended ";
+    let rec_pill_w = UnicodeWidthStr::width(rec_pill);
 
     for (idx, opt) in item.options.iter().enumerate() {
         let badge = match option_letter(idx) {
@@ -697,92 +859,21 @@ fn render_question_stage(
             cleaned
         };
 
-        let prefix_w = UnicodeWidthStr::width(badge.as_str())
-            + 2
-            + if is_rec {
-                UnicodeWidthStr::width(" ★ Recommended ") + 1
-            } else {
-                0
-            };
-        let first_w = inner_card_w.saturating_sub(prefix_w).max(12);
-        let wrapped = wrap_text_with_first_width(&body_text, first_w, inner_card_w);
-        let h = (wrapped.len().max(1) as i32) + 2; // top + bottom rounded border
-        card_layouts.push(CardLayout {
-            opt_idx: idx,
-            v_y: cursor_y,
-            height: h,
-            wrapped_body: wrapped,
-            badge,
-            is_recommended: is_rec,
-        });
-        cursor_y += h;
-    }
-
-    // 3. `[S] Something else…` card at bottom.
-    let something_idx = item.options.len();
-    let something_v_y = cursor_y;
-    let something_h: i32 = if state.custom_editor.is_some() { 4 } else { 3 };
-    cursor_y += something_h;
-
-    let total_virtual_h = cursor_y.max(1) as u16;
-    let max_scroll = total_virtual_h.saturating_sub(area.height);
-    let scroll = state.detail_scroll.min(max_scroll) as i32;
-
-    // Helper: clip a virtual vertical band into `area` screen coordinates.
-    let clip_rect = |v_y: i32, h: i32| -> Option<(Rect, usize)> {
-        let screen_y_start = v_y - scroll;
-        let screen_y_end = screen_y_start + h;
-        if screen_y_end <= 0 || screen_y_start >= area.height as i32 {
-            return None;
-        }
-        let clipped_top = screen_y_start.max(0) as u16;
-        let clipped_bot = screen_y_end.min(area.height as i32) as u16;
-        let skip_lines = (-screen_y_start).max(0) as usize;
-        Some((
-            Rect::new(
-                content_x,
-                area.y.saturating_add(clipped_top),
-                content_w,
-                clipped_bot.saturating_sub(clipped_top),
-            ),
-            skip_lines,
-        ))
-    };
-
-    // Render wrapped question prompt.
-    if let Some((rect, skip)) = clip_rect(prompt_start, prompt_h) {
-        let lines: Vec<Line> = prompt_lines
-            .iter()
-            .skip(skip)
-            .take(rect.height as usize)
-            .map(|l| {
-                Line::from(vec![
-                    Span::raw(" "),
-                    Span::styled(
-                        l.clone(),
-                        Style::default()
-                            .fg(Color::White)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                ])
-            })
-            .collect();
-        frame.render_widget(Paragraph::new(lines), rect);
-    }
-
-    // Render each `[A]`/`[B]`/`[C]` option card.
-    for card in &card_layouts {
-        let Some((rect, skip)) = clip_rect(card.v_y, card.height) else {
-            continue;
-        };
-        hit_map.option_cards.push((rect, card.opt_idx));
+        // Exact prefix width on line 0: " " + badge + " " + optional(" ★ Recommended " + " ").
+        let prefix_w = 1
+            + UnicodeWidthStr::width(badge.as_str())
+            + 1
+            + if is_rec { rec_pill_w + 1 } else { 0 };
+        // Reserve 1-col right margin inside the card so text never touches or clips at `│`.
+        let first_w = card_inner_w.saturating_sub(prefix_w + 1).max(1);
+        let rest_w = card_inner_w.saturating_sub(cont_indent_w + 1).max(1);
+        let wrapped = wrap_text_with_first_width(&body_text, first_w, rest_w);
 
         let is_highlighted =
-            state.highlighted_option == card.opt_idx && state.custom_editor.is_none();
-
+            state.highlighted_option == idx && state.custom_editor.is_none();
         let border_color = if is_highlighted {
             Color::Cyan
-        } else if card.is_recommended {
+        } else if is_rec {
             EMERALD
         } else {
             BORDER_NORMAL
@@ -792,230 +883,267 @@ fn render_question_stage(
         } else {
             Color::Reset
         };
+        let border_style = Style::default()
+            .fg(border_color)
+            .bg(bg)
+            .add_modifier(if is_highlighted {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            });
+        let bg_style = Style::default().bg(bg);
+        let badge_style = if is_highlighted {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+                .fg(Color::Cyan)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD)
+        };
 
-        // Full card fits vertically (no clipping) -> render bordered rounded widget cleanly.
-        if skip == 0 && rect.height == card.height as u16 {
-            let block = Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(
+        let v_start = vlines.len();
+        vlines.push(Line::from(Span::styled(
+            format!("╭{}╮", "─".repeat(card_inner_w)),
+            border_style,
+        )));
+
+        for (li, text_line) in wrapped.iter().enumerate() {
+            let mut spans: Vec<Span<'static>> = Vec::new();
+            spans.push(Span::styled("│", border_style));
+            let used_w = if li == 0 {
+                spans.push(Span::styled(" ", bg_style));
+                spans.push(Span::styled(badge.clone(), badge_style));
+                spans.push(Span::styled(" ", bg_style));
+                if is_rec {
+                    spans.push(Span::styled(
+                        rec_pill,
+                        Style::default()
+                            .fg(Color::Black)
+                            .bg(EMERALD)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    spans.push(Span::styled(" ", bg_style));
+                }
+                spans.push(Span::styled(
+                    text_line.clone(),
                     Style::default()
-                        .fg(border_color)
+                        .fg(if is_highlighted {
+                            Color::White
+                        } else {
+                            Color::Gray
+                        })
+                        .bg(bg)
                         .add_modifier(if is_highlighted {
                             Modifier::BOLD
                         } else {
                             Modifier::empty()
                         }),
-                )
-                .style(Style::default().bg(bg));
-            let inner = block.inner(rect);
-            frame.render_widget(block, rect);
-
-            let badge_style = if is_highlighted {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD)
+                ));
+                prefix_w + UnicodeWidthStr::width(text_line.as_str())
             } else {
-                Style::default()
-                    .fg(Color::Cyan)
-                    .bg(bg)
-                    .add_modifier(Modifier::BOLD)
-            };
-
-            let mut lines: Vec<Line> = Vec::with_capacity(card.wrapped_body.len());
-            for (li, text_line) in card.wrapped_body.iter().enumerate() {
-                if li == 0 {
-                    let mut spans = vec![
-                        Span::styled(" ", Style::default().bg(bg)),
-                        Span::styled(card.badge.clone(), badge_style),
-                        Span::styled(" ", Style::default().bg(bg)),
-                    ];
-                    if card.is_recommended {
-                        spans.push(Span::styled(
-                            " ★ Recommended ",
-                            Style::default()
-                                .fg(Color::Black)
-                                .bg(EMERALD)
-                                .add_modifier(Modifier::BOLD),
-                        ));
-                        spans.push(Span::styled(" ", Style::default().bg(bg)));
-                    }
-                    spans.push(Span::styled(
-                        text_line.clone(),
-                        Style::default()
-                            .fg(if is_highlighted {
-                                Color::White
-                            } else {
-                                Color::Gray
-                            })
-                            .bg(bg)
-                            .add_modifier(if is_highlighted {
-                                Modifier::BOLD
-                            } else {
-                                Modifier::empty()
-                            }),
-                    ));
-                    lines.push(Line::from(spans));
-                } else {
-                    lines.push(Line::from(vec![
-                        Span::styled("     ", Style::default().bg(bg)),
-                        Span::styled(
-                            text_line.clone(),
-                            Style::default()
-                                .fg(if is_highlighted {
-                                    Color::White
-                                } else {
-                                    Color::Gray
-                                })
-                                .bg(bg),
-                        ),
-                    ]));
-                }
-            }
-            frame.render_widget(Paragraph::new(lines).style(Style::default().bg(bg)), inner);
-        } else {
-            // Partially clipped at top/bottom edge while scrolling: render compact visible lines.
-            let line = Line::from(vec![
-                Span::styled(" ", Style::default().bg(bg)),
-                Span::styled(
-                    card.badge.clone(),
+                spans.push(Span::styled(CONTINUATION_INDENT, bg_style));
+                spans.push(Span::styled(
+                    text_line.clone(),
                     Style::default()
-                        .fg(Color::Cyan)
-                        .bg(bg)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(" ", Style::default().bg(bg)),
-                Span::styled(
-                    card.wrapped_body.first().cloned().unwrap_or_default(),
-                    Style::default().fg(Color::White).bg(bg),
-                ),
-            ]);
-            frame.render_widget(Paragraph::new(line).style(Style::default().bg(bg)), rect);
+                        .fg(if is_highlighted {
+                            Color::White
+                        } else {
+                            Color::Gray
+                        })
+                        .bg(bg),
+                ));
+                cont_indent_w + UnicodeWidthStr::width(text_line.as_str())
+            };
+            let right_pad = card_inner_w.saturating_sub(used_w);
+            if right_pad > 0 {
+                spans.push(Span::styled(" ".repeat(right_pad), bg_style));
+            }
+            spans.push(Span::styled("│", border_style));
+            vlines.push(Line::from(spans));
+        }
+
+        vlines.push(Line::from(Span::styled(
+            format!("╰{}╯", "─".repeat(card_inner_w)),
+            border_style,
+        )));
+        let v_end = vlines.len();
+        card_ranges.push((v_start, v_end, idx));
+    }
+
+    // 3. `[S] Something else…` card (or active inline custom editor).
+    let something_idx = item.options.len();
+    let s_start = vlines.len();
+    append_something_else_lines(
+        &mut vlines,
+        card_inner_w,
+        state.highlighted_option == something_idx,
+        state.custom_editor.as_ref(),
+    );
+    let s_end = vlines.len();
+    card_ranges.push((s_start, s_end, something_idx));
+
+    // 4. Compute vertical scroll offset (smooth auto-scroll when highlight moves).
+    let viewport_h = area.height as usize;
+    let total_lines = vlines.len();
+    let max_scroll = total_lines.saturating_sub(viewport_h);
+
+    let scroll = if state.scroll_to_highlight.get() {
+        let mut s = (state.rendered_scroll.get() as usize).min(max_scroll);
+        if let Some(&(v_start, v_end, _)) = card_ranges
+            .iter()
+            .find(|&&(_, _, idx)| idx == state.highlighted_option)
+        {
+            let card_h = v_end.saturating_sub(v_start);
+            if card_h <= viewport_h {
+                if v_start < s {
+                    s = v_start;
+                } else if v_end > s + viewport_h {
+                    s = v_end.saturating_sub(viewport_h);
+                }
+            } else {
+                // Card taller than viewport: align its top so the user can scroll through it.
+                s = v_start;
+            }
+        }
+        s.min(max_scroll)
+    } else {
+        (state.detail_scroll as usize).min(max_scroll)
+    };
+
+    state.rendered_scroll.set(scroll as u16);
+    hit_map.detail_viewport_h = area.height;
+    hit_map.detail_max_scroll = max_scroll as u16;
+    hit_map.detail_effective_scroll = scroll as u16;
+
+    // 5. Record visible hit-test rects for all cards intersecting `[scroll..scroll + viewport_h)`.
+    let view_end = scroll + viewport_h;
+    for (v_start, v_end, opt_idx) in card_ranges {
+        let vis_start = v_start.max(scroll);
+        let vis_end = v_end.min(view_end);
+        if vis_start < vis_end {
+            let rect = Rect::new(
+                content_x,
+                area.y.saturating_add((vis_start - scroll) as u16),
+                content_w,
+                (vis_end - vis_start) as u16,
+            );
+            hit_map.option_cards.push((rect, opt_idx));
         }
     }
 
-    // Render `[S] Something else…` card (or active inline custom editor).
-    if let Some((rect, skip)) = clip_rect(something_v_y, something_h) {
-        hit_map.option_cards.push((rect, something_idx));
-        render_something_else_card(
+    // 6. Render visible slice of virtual lines.
+    let visible_lines: Vec<Line<'static>> = vlines
+        .into_iter()
+        .skip(scroll)
+        .take(viewport_h)
+        .collect();
+    frame.render_widget(
+        Paragraph::new(visible_lines),
+        Rect::new(content_x, area.y, content_w, area.height),
+    );
+
+    // 7. Render slim vertical scrollbar in the right gutter when content overflows.
+    let overflow = ScrollOverflow {
+        can_up: scroll > 0,
+        can_down: scroll < max_scroll,
+    };
+    if max_scroll > 0 && area.height >= 2 {
+        render_scrollbar(
             frame,
-            rect,
-            skip == 0 && rect.height == something_h as u16,
-            state.highlighted_option == something_idx,
-            state.custom_editor.as_ref(),
+            Rect::new(area.x + area.width - 1, area.y, 1, area.height),
+            scroll,
+            max_scroll,
+            viewport_h,
+            total_lines,
         );
     }
+
+    overflow
 }
 
-fn render_something_else_card(
-    frame: &mut Frame,
-    rect: Rect,
-    full_fit: bool,
+fn append_something_else_lines(
+    vlines: &mut Vec<Line<'static>>,
+    card_inner_w: usize,
     is_highlighted: bool,
     editor: Option<&CustomAnswerEditor>,
 ) {
     if let Some(ed) = editor {
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .title(Span::styled(
-                " [S] Custom answer — Enter to submit · Esc to cancel ",
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            ))
-            .style(Style::default().bg(BG_CARD_EDITOR));
+        let border_style = Style::default()
+            .fg(Color::Yellow)
+            .bg(BG_CARD_EDITOR)
+            .add_modifier(Modifier::BOLD);
+        let bg_style = Style::default().bg(BG_CARD_EDITOR);
 
-        if !full_fit {
-            let line = Line::from(Span::styled(
-                format!(" > {}▏", ed.buffer),
-                Style::default().fg(Color::White).bg(BG_CARD_EDITOR),
-            ));
-            frame.render_widget(Paragraph::new(line), rect);
-            return;
-        }
+        // Top border with title.
+        let title_raw = " [S] Custom answer — Enter to submit · Esc to cancel ";
+        let title_budget = card_inner_w.saturating_sub(2);
+        let title = truncate_width(title_raw, title_budget);
+        let title_w = UnicodeWidthStr::width(title.as_str());
+        let trailing_dashes = card_inner_w.saturating_sub(1 + title_w);
+        vlines.push(Line::from(vec![
+            Span::styled("╭─", border_style),
+            Span::styled(title, border_style),
+            Span::styled(format!("{}╮", "─".repeat(trailing_dashes)), border_style),
+        ]));
 
-        let inner = block.inner(rect);
-        frame.render_widget(block, rect);
-        if inner.width == 0 || inner.height == 0 {
-            return;
-        }
-
+        // Input line with cursor.
         let prompt = " > ";
-        let avail = inner.width as usize;
-        let text_budget = avail.saturating_sub(UnicodeWidthStr::width(prompt) + 1).max(1);
-
-        let before = &ed.buffer[..ed.cursor];
-        let after = &ed.buffer[ed.cursor..];
+        let prompt_w = UnicodeWidthStr::width(prompt);
+        let text_budget = card_inner_w.saturating_sub(prompt_w + 2).max(1);
+        let (before, after) = ed.split_at_cursor();
         let before_w = UnicodeWidthStr::width(before);
-
-        // Horizontal scroll window so cursor is always visible.
         let (vis_before, vis_after) = if before_w <= text_budget {
             let rem = text_budget.saturating_sub(before_w);
             (before.to_string(), take_prefix_width(after, rem))
         } else {
-            let tail = take_suffix_width(before, text_budget);
-            (tail, String::new())
+            (take_suffix_width(before, text_budget), String::new())
         };
 
-        let input_line = if ed.buffer.is_empty() {
-            Line::from(vec![
-                Span::styled(
-                    prompt,
-                    Style::default()
-                        .fg(Color::Yellow)
-                        .bg(BG_CARD_EDITOR)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "▏",
-                    Style::default()
-                        .fg(Color::Yellow)
-                        .bg(BG_CARD_EDITOR)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "Type your custom decision…",
-                    Style::default().fg(Color::DarkGray).bg(BG_CARD_EDITOR),
-                ),
-            ])
+        let mut spans = vec![
+            Span::styled("│", border_style),
+            Span::styled(prompt, border_style),
+        ];
+        let used_w = if ed.buffer.is_empty() {
+            let placeholder = truncate_width(
+                "Type your custom decision…",
+                card_inner_w.saturating_sub(prompt_w + 2),
+            );
+            let ph_w = UnicodeWidthStr::width(placeholder.as_str());
+            spans.push(Span::styled("▏", border_style));
+            spans.push(Span::styled(
+                placeholder,
+                Style::default().fg(Color::DarkGray).bg(BG_CARD_EDITOR),
+            ));
+            prompt_w + 1 + ph_w
         } else {
-            Line::from(vec![
-                Span::styled(
-                    prompt,
-                    Style::default()
-                        .fg(Color::Yellow)
-                        .bg(BG_CARD_EDITOR)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    vis_before,
-                    Style::default().fg(Color::White).bg(BG_CARD_EDITOR),
-                ),
-                Span::styled(
-                    "▏",
-                    Style::default()
-                        .fg(Color::Yellow)
-                        .bg(BG_CARD_EDITOR)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    vis_after,
-                    Style::default().fg(Color::White).bg(BG_CARD_EDITOR),
-                ),
-            ])
+            let vb_w = UnicodeWidthStr::width(vis_before.as_str());
+            let va_w = UnicodeWidthStr::width(vis_after.as_str());
+            spans.push(Span::styled(
+                vis_before,
+                Style::default().fg(Color::White).bg(BG_CARD_EDITOR),
+            ));
+            spans.push(Span::styled("▏", border_style));
+            spans.push(Span::styled(
+                vis_after,
+                Style::default().fg(Color::White).bg(BG_CARD_EDITOR),
+            ));
+            prompt_w + vb_w + 1 + va_w
         };
+        let right_pad = card_inner_w.saturating_sub(used_w);
+        if right_pad > 0 {
+            spans.push(Span::styled(" ".repeat(right_pad), bg_style));
+        }
+        spans.push(Span::styled("│", border_style));
+        vlines.push(Line::from(spans));
 
-        frame.render_widget(
-            Paragraph::new(input_line).style(Style::default().bg(BG_CARD_EDITOR)),
-            inner,
-        );
+        // Bottom border.
+        vlines.push(Line::from(Span::styled(
+            format!("╰{}╯", "─".repeat(card_inner_w)),
+            border_style,
+        )));
         return;
     }
 
@@ -1029,32 +1157,15 @@ fn render_something_else_card(
     } else {
         BORDER_NORMAL
     };
-
-    if !full_fit {
-        let line = Line::from(vec![
-            Span::styled(" [S] ", Style::default().fg(Color::Yellow).bg(bg)),
-            Span::styled("Something else…", Style::default().fg(Color::Gray).bg(bg)),
-        ]);
-        frame.render_widget(Paragraph::new(line), rect);
-        return;
-    }
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(
-            Style::default()
-                .fg(border_color)
-                .add_modifier(if is_highlighted {
-                    Modifier::BOLD
-                } else {
-                    Modifier::empty()
-                }),
-        )
-        .style(Style::default().bg(bg));
-    let inner = block.inner(rect);
-    frame.render_widget(block, rect);
-
+    let border_style = Style::default()
+        .fg(border_color)
+        .bg(bg)
+        .add_modifier(if is_highlighted {
+            Modifier::BOLD
+        } else {
+            Modifier::empty()
+        });
+    let bg_style = Style::default().bg(bg);
     let badge_style = if is_highlighted {
         Style::default()
             .fg(Color::Black)
@@ -1067,12 +1178,24 @@ fn render_something_else_card(
             .add_modifier(Modifier::BOLD)
     };
 
-    let line = Line::from(vec![
-        Span::styled(" ", Style::default().bg(bg)),
+    vlines.push(Line::from(Span::styled(
+        format!("╭{}╮", "─".repeat(card_inner_w)),
+        border_style,
+    )));
+
+    let label = "Something else…";
+    let hint = "  (write a custom answer)";
+    let base_w = 1 + 3 + 1; // " [S] "
+    let label_trunc = truncate_width(label, card_inner_w.saturating_sub(base_w + 1));
+    let label_w = UnicodeWidthStr::width(label_trunc.as_str());
+    let mut used_w = base_w + label_w;
+    let mut spans = vec![
+        Span::styled("│", border_style),
+        Span::styled(" ", bg_style),
         Span::styled("[S]", badge_style),
-        Span::styled(" ", Style::default().bg(bg)),
+        Span::styled(" ", bg_style),
         Span::styled(
-            "Something else…",
+            label_trunc,
             Style::default()
                 .fg(if is_highlighted {
                     Color::White
@@ -1086,12 +1209,77 @@ fn render_something_else_card(
                     Modifier::empty()
                 }),
         ),
-        Span::styled(
-            "  (write a custom answer)",
+    ];
+    let hint_w = UnicodeWidthStr::width(hint);
+    if used_w + hint_w < card_inner_w {
+        spans.push(Span::styled(
+            hint,
             Style::default().fg(Color::DarkGray).bg(bg),
-        ),
-    ]);
-    frame.render_widget(Paragraph::new(line).style(Style::default().bg(bg)), inner);
+        ));
+        used_w += hint_w;
+    }
+    let right_pad = card_inner_w.saturating_sub(used_w);
+    if right_pad > 0 {
+        spans.push(Span::styled(" ".repeat(right_pad), bg_style));
+    }
+    spans.push(Span::styled("│", border_style));
+    vlines.push(Line::from(spans));
+
+    vlines.push(Line::from(Span::styled(
+        format!("╰{}╯", "─".repeat(card_inner_w)),
+        border_style,
+    )));
+}
+
+fn render_scrollbar(
+    frame: &mut Frame,
+    area: Rect,
+    scroll: usize,
+    max_scroll: usize,
+    viewport_h: usize,
+    total_lines: usize,
+) {
+    let h = area.height as usize;
+    if h == 0 || max_scroll == 0 {
+        return;
+    }
+    let track_h = h.saturating_sub(2);
+    let thumb_h = if track_h == 0 {
+        0
+    } else {
+        ((viewport_h * track_h) / total_lines.max(1)).clamp(1, track_h)
+    };
+    let thumb_top = if track_h <= thumb_h {
+        0
+    } else {
+        (scroll * (track_h - thumb_h) + max_scroll / 2) / max_scroll
+    };
+
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(h);
+    for row in 0..h {
+        let (glyph, color) = if row == 0 {
+            if scroll > 0 {
+                ("▲", Color::Cyan)
+            } else {
+                ("│", BORDER_NORMAL)
+            }
+        } else if row == h - 1 {
+            if scroll < max_scroll {
+                ("▼", Color::Cyan)
+            } else {
+                ("│", BORDER_NORMAL)
+            }
+        } else {
+            let track_row = row - 1;
+            if track_row >= thumb_top && track_row < thumb_top + thumb_h {
+                ("┃", Color::Cyan)
+            } else {
+                ("│", BORDER_NORMAL)
+            }
+        };
+        lines.push(Line::from(Span::styled(glyph, Style::default().fg(color))));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn render_toast_bar(
@@ -1160,7 +1348,14 @@ fn render_toast_bar(
     }
 }
 
-fn render_footer(frame: &mut Frame, area: Rect, app: &App, state: &DecisionsState) {
+fn render_footer(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    state: &DecisionsState,
+    is_wide: bool,
+    overflow: ScrollOverflow,
+) {
     let width = area.width as usize;
     let hints = if state.context_open {
         " ↑↓/j/k/PgUp/PgDn scroll · v/Space/Esc close context "
@@ -1170,16 +1365,59 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App, state: &DecisionsStat
         " y/Enter confirm · n/Esc cancel "
     } else if state.items.is_empty() {
         " u undo · r rescan · click board pills · q quit "
+    } else if is_wide {
+        " a-c/1-9 pick · ↑↓+Enter · J/K/PgDn scroll · y rec · s custom · ←→/Tab next · v ctx · u undo · q quit "
     } else {
-        " a-c/1-9 pick · ↑↓+Enter · y rec · s custom · ←→/Tab switch · v context · u undo · q quit "
+        " a-c/1-9 · ↑↓+Enter · J/K scroll · l queue · y rec · s custom · ←→ next · v ctx · u undo · q quit "
     };
 
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
+    let badge = match (overflow.can_up, overflow.can_down) {
+        (true, true) => Some(" ↑↓ more "),
+        (true, false) => Some(" ↑ more "),
+        (false, true) => Some(" ↓ more "),
+        (false, false) => None,
+    };
+
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    if let Some(badge_text) = badge {
+        let badge_w = UnicodeWidthStr::width(badge_text);
+        if width > badge_w + 4 {
+            let hints_budget = width.saturating_sub(badge_w);
+            let left = truncate_width(hints, hints_budget);
+            let left_w = UnicodeWidthStr::width(left.as_str());
+            let pad = width.saturating_sub(left_w + badge_w);
+            spans.push(Span::styled(
+                left,
+                Style::default().fg(Color::Gray).bg(BG_HEADER),
+            ));
+            if pad > 0 {
+                spans.push(Span::styled(" ".repeat(pad), Style::default().bg(BG_HEADER)));
+            }
+            spans.push(Span::styled(
+                badge_text,
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            spans.push(Span::styled(
+                truncate_width(badge_text, width),
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+    } else {
+        spans.push(Span::styled(
             truncate_width(hints, width),
             Style::default().fg(Color::Gray).bg(BG_HEADER),
-        )))
-        .style(Style::default().bg(BG_HEADER)),
+        ));
+    }
+
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(BG_HEADER)),
         area,
     );
 }
@@ -1449,4 +1687,419 @@ fn take_suffix_width(s: &str, max_width: usize) -> String {
     }
     chars.reverse();
     chars.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind,
+    };
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    use super::WIDE_BREAKPOINT;
+    use crate::app::{App, AppEffect};
+    use crate::config::ResolvedConfig;
+    use crate::store::{BoardStore, DecisionAnswerInput};
+
+    static DEC_UI_TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+    fn temp_dir(label: &str) -> std::path::PathBuf {
+        let n = DEC_UI_TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "riftboard-tui-dec-ui-{label}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_file(path: &Path, content: &str) {
+        if let Some(p) = path.parent() {
+            fs::create_dir_all(p).unwrap();
+        }
+        fs::write(path, content).unwrap();
+    }
+
+    fn seed_store(root: &Path, card_md: &str, row_toml: &str) -> BoardStore {
+        let boards_dir = root.join("boards");
+        let b1 = boards_dir.join("riftpipe");
+        write_file(
+            &b1.join("board.md"),
+            "# Riftpipe\n\n- Todo\n- Doing\n- Done\n",
+        );
+        write_file(&b1.join("tickets/tk_dec1/card.md"), card_md);
+        write_file(&b1.join("tickets/tk_dec1/row.toml"), row_toml);
+
+        // Second card so queue bar/list shows >1 item.
+        write_file(
+            &b1.join("tickets/tk_dec2/card.md"),
+            "# Second decision card\n\n## Decision: second\nPick one?\n\n1. Alpha\n2. Beta\n",
+        );
+        write_file(
+            &b1.join("tickets/tk_dec2/row.toml"),
+            "column = \"Todo\"\nposition = 1\ntag-owner-decision = true\n",
+        );
+
+        let cfg = ResolvedConfig {
+            boards_dir,
+            author: Some("tester".to_string()),
+            web_url: "https://example.test/".to_string(),
+            config_path: root.join("config/config.toml"),
+            riftboard_config_dir: root.join("config"),
+            seen_path: root.join("config/seen.json"),
+            tui_config_path: root.join("config/tui.toml"),
+            riftpipe_config_dir: root.join("riftpipe"),
+            initial_board: None,
+            initial_view: None,
+        };
+        BoardStore::load(cfg)
+    }
+
+    fn render_decisions(app: &App, store: &BoardStore, w: u16, h: u16) -> String {
+        let backend = TestBackend::new(w, h);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| crate::ui::render(f, app, store))
+            .expect("draw succeeds");
+        let buf = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..h {
+            for x in 0..w {
+                out.push_str(buf[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    #[test]
+    fn renders_and_answers_multibyte_utf8_options_without_panicking() {
+        let dir = temp_dir("utf8");
+        let card_md = concat!(
+            "# UTF-8 option crash regression 🚀\n\n",
+            "## Decision: utf8-ui\n",
+            "How should we handle multi-byte UTF-8 labels?\n\n",
+            "1. Keep current UI — no change\n",
+            "2. **(Recommended)** Switch route → fast path with 日本語 support\n",
+            "3. Deploy binary 🚀 immediately\n",
+        );
+        let row_toml = "column = \"Doing\"\nposition = 0\ntag-owner-decision = true\n";
+        let store = seed_store(&dir, card_md, row_toml);
+        let mut app = App::new_decisions(&store);
+
+        let rendered = render_decisions(&app, &store, 90, 30);
+        assert!(rendered.contains("Keep current UI — no change"));
+        assert!(rendered.contains("Switch route → fast path"));
+        // Ratatui stores a placeholder space cell after double-width emoji like '🚀'.
+        assert!(rendered.contains("Deploy binary 🚀") && rendered.contains("immediately"));
+
+        // Press 'a' to answer option 1 (whose '—' straddles byte 17) — must not panic.
+        let eff = app.handle_key(key(KeyCode::Char('a')), &store);
+        match eff {
+            AppEffect::AnswerDecision {
+                slug,
+                answer: DecisionAnswerInput::Option { number, label },
+                ..
+            } => {
+                assert_eq!(number, 1);
+                assert_eq!(label, "Keep current UI — no change");
+                let formatted = riftboard_core::decisions::format_decision_option(
+                    slug.as_deref(),
+                    number,
+                    &label,
+                    None,
+                );
+                assert_eq!(
+                    formatted,
+                    "Decision [utf8-ui]: 1 (Keep current UI — no change)"
+                );
+            }
+            other => panic!("expected AnswerDecision::Option, got {other:?}"),
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn long_options_and_headers_wrap_without_horizontal_cutoff_at_55_90_130_cols() {
+        let dir = temp_dir("wrap");
+        let card_md = concat!(
+            "# Refactor decisions TUI responsive layout with full multi-line header wrapping\n\n",
+            "## Decision: responsive-layout-architecture\n",
+            "Which wrapping strategy should we adopt across narrow and wide terminals?\n\n",
+            "1. **(Recommended)** Use virtual line-level wrapping with exact prefix accounting so long continuation lines never clip against the right card border\n",
+            "2. Keep narrow terminals compact by collapsing the queue into a one-line toggleable bar while dedicating full width to the question stage\n",
+        );
+        let row_toml = "column = \"Doing\"\nposition = 0\ntag-owner-decision = true\ntag-tui = true\ntag-layout = true\ntag-ux = true\n";
+        let store = seed_store(&dir, card_md, row_toml);
+        let mut app = App::new_decisions(&store);
+
+        for width in [55u16, 90u16, 130u16] {
+            let rendered = render_decisions(&app, &store, width, 40);
+
+            // Header title, slug, and tags must wrap rather than truncate.
+            assert!(
+                rendered.contains("Refactor decisions TUI"),
+                "width {width}: missing title start:\n{rendered}"
+            );
+            assert!(
+                rendered.contains("header wrapping"),
+                "width {width}: missing wrapped title tail:\n{rendered}"
+            );
+            assert!(
+                rendered.contains("Decision: responsive-layout-architecture"),
+                "width {width}: missing full decision slug:\n{rendered}"
+            );
+            assert!(
+                rendered.contains("#ux"),
+                "width {width}: missing wrapped tag #ux:\n{rendered}"
+            );
+
+            // Every key word of both long option labels must appear unbroken.
+            for expected in [
+                "virtual",
+                "prefix",
+                "accounting",
+                "continuation",
+                "never",
+                "border",
+                "toggleable",
+                "dedicating",
+                "question",
+                "stage",
+            ] {
+                assert!(
+                    rendered.contains(expected),
+                    "width {width}: missing option word `{expected}`:\n{rendered}"
+                );
+            }
+
+            // Option cards must retain intact rounded borders (no clipped right border).
+            for line in rendered.lines() {
+                if line.contains('╭') {
+                    assert!(
+                        line.contains('╮'),
+                        "width {width}: clipped card top border: {line}"
+                    );
+                }
+                if line.contains('╰') {
+                    assert!(
+                        line.contains('╯'),
+                        "width {width}: clipped card bottom border: {line}"
+                    );
+                }
+            }
+
+            if width < WIDE_BREAKPOINT {
+                // Narrow mode: compact 1-line queue bar with [l] toggle hint.
+                assert!(
+                    rendered.contains("[l] queue ▾"),
+                    "width {width}: expected compact queue bar with [l] queue ▾:\n{rendered}"
+                );
+            } else {
+                // Wide mode (>= 115 cols): side-by-side Queue pane always visible.
+                assert!(
+                    rendered.contains("Queue ("),
+                    "width {width}: expected side-by-side Queue pane:\n{rendered}"
+                );
+            }
+        }
+
+        // Toggle narrow queue list open and closed with 'l' at 90 cols.
+        let collapsed = render_decisions(&app, &store, 90, 30);
+        assert!(collapsed.contains("[l] queue ▾"));
+        app.handle_key(key(KeyCode::Char('l')), &store);
+        let expanded = render_decisions(&app, &store, 90, 30);
+        assert!(
+            expanded.contains("Queue (") && expanded.contains("Second decision card"),
+            "expected expanded queue list after pressing 'l':\n{expanded}"
+        );
+        app.handle_key(key(KeyCode::Char('l')), &store);
+        let collapsed_again = render_decisions(&app, &store, 90, 30);
+        assert!(collapsed_again.contains("[l] queue ▾"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn line_level_scrolling_reveals_tall_option_cards_via_keys_and_mouse() {
+        let dir = temp_dir("scroll");
+        let card_md = concat!(
+            "# Tall options scroll test\n\n",
+            "## Decision: tall-scroll\n",
+            "Choose an option with extensive explanatory text that overflows a short viewport.\n\n",
+            "1. **(Recommended)** FIRST_MARKER alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega FIRST_END_MARKER\n",
+            "2. SECOND_MARKER one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty SECOND_END_MARKER\n",
+            "3. THIRD_MARKER red orange yellow green blue indigo violet cyan magenta amber emerald crimson cobalt THIRD_END_MARKER\n",
+        );
+        let row_toml = "column = \"Doing\"\nposition = 0\ntag-owner-decision = true\n";
+        let store = seed_store(&dir, card_md, row_toml);
+        let mut app = App::new_decisions(&store);
+
+        // Short terminal (55x16) so option cards definitely overflow vertically.
+        let initial = render_decisions(&app, &store, 55, 16);
+        assert!(
+            initial.contains("FIRST_MARKER"),
+            "expected first option visible initially:\n{initial}"
+        );
+        assert!(
+            initial.contains("▼"),
+            "expected downward scroll overflow indicator:\n{initial}"
+        );
+        assert!(
+            !initial.contains("THIRD_END_MARKER"),
+            "expected bottom of third option to be below viewport initially:\n{initial}"
+        );
+
+        let initial_scroll = app.decisions_mode.as_ref().unwrap().rendered_scroll.get();
+        assert_eq!(initial_scroll, 0);
+
+        // Shift+J scrolls down line-by-line (1 line at a time).
+        app.handle_key(key(KeyCode::Char('J')), &store);
+        let _ = render_decisions(&app, &store, 55, 16);
+        let after_j = app.decisions_mode.as_ref().unwrap().rendered_scroll.get();
+        assert_eq!(after_j, 1, "expected Shift+J to scroll down by 1 line");
+
+        // Shift+K scrolls back up by 1 line.
+        app.handle_key(key(KeyCode::Char('K')), &store);
+        let _ = render_decisions(&app, &store, 55, 16);
+        let after_k = app.decisions_mode.as_ref().unwrap().rendered_scroll.get();
+        assert_eq!(after_k, 0, "expected Shift+K to scroll back up to 0");
+
+        // PgDn / Ctrl+d scrolls down smoothly and reveals lower options.
+        app.handle_key(key(KeyCode::PageDown), &store);
+        let _ = render_decisions(&app, &store, 55, 16);
+        let after_pgdn = app.decisions_mode.as_ref().unwrap().rendered_scroll.get();
+        assert!(after_pgdn > 0, "expected PageDown to advance scroll");
+
+        app.handle_key(ctrl('d'), &store);
+        let _ = render_decisions(&app, &store, 55, 16);
+        let after_ctrld = app.decisions_mode.as_ref().unwrap().rendered_scroll.get();
+        assert!(
+            after_ctrld >= after_pgdn,
+            "expected Ctrl+d to advance scroll"
+        );
+
+        // Mouse wheel down over detail pane scrolls further.
+        let detail_area = app
+            .decisions_mode
+            .as_ref()
+            .unwrap()
+            .hit_map
+            .borrow()
+            .detail_area;
+        let wheel_down = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: detail_area.x + 2,
+            row: detail_area.y + 2,
+            modifiers: KeyModifiers::NONE,
+        };
+        for _ in 0..10 {
+            app.handle_mouse(wheel_down, &store);
+            let _ = render_decisions(&app, &store, 55, 16);
+        }
+        let scrolled_bottom = render_decisions(&app, &store, 55, 16);
+        assert!(
+            scrolled_bottom.contains("THIRD_END_MARKER"),
+            "expected scrolling down to reveal THIRD_END_MARKER:\n{scrolled_bottom}"
+        );
+        assert!(
+            scrolled_bottom.contains("▲"),
+            "expected upward scroll indicator when scrolled down:\n{scrolled_bottom}"
+        );
+
+        // Pressing Down/Up auto-scrolls smoothly to keep the highlighted option visible.
+        app.handle_key(ctrl('u'), &store);
+        app.handle_key(key(KeyCode::PageUp), &store);
+        app.handle_key(key(KeyCode::PageUp), &store);
+        let _ = render_decisions(&app, &store, 55, 16);
+        // Move highlight down to option 3 (index 2).
+        app.handle_key(key(KeyCode::Down), &store);
+        app.handle_key(key(KeyCode::Down), &store);
+        let focused_third = render_decisions(&app, &store, 55, 16);
+        assert!(
+            focused_third.contains("THIRD_MARKER"),
+            "expected Down arrow auto-scroll to bring option 3 into view:\n{focused_third}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clicking_partially_visible_something_else_card_scrolls_editor_into_view() {
+        let dir = temp_dir("click-custom-scroll");
+        let card_md = concat!(
+            "# Custom editor mouse scroll regression\n\n",
+            "## Decision: custom-click\n",
+            "Pick an option or write a custom answer.\n\n",
+            "1. Alpha option with enough words to wrap onto a second line at narrow widths\n",
+            "2. Beta option with enough words to wrap onto a second line at narrow widths\n",
+        );
+        let row_toml = "column = \"Doing\"\nposition = 0\ntag-owner-decision = true\n";
+        let store = seed_store(&dir, card_md, row_toml);
+        let mut app = App::new_decisions(&store);
+
+        // Find a viewport height where the `[S]` card (opt_idx == 2) is clipped to just its top 1 row.
+        let mut target_h = None;
+        for h in 12u16..30 {
+            let _ = render_decisions(&app, &store, 55, h);
+            let hit = app
+                .decisions_mode
+                .as_ref()
+                .unwrap()
+                .hit_map
+                .borrow()
+                .option_cards
+                .iter()
+                .find(|(_, idx)| *idx == 2)
+                .map(|(rect, _)| *rect);
+            if let Some(rect) = hit {
+                if rect.height == 1 {
+                    target_h = Some((h, rect));
+                    break;
+                }
+            }
+        }
+        let (h, s_rect) = target_h.expect("expected a height where [S] card is 1 row tall at viewport bottom");
+
+        // Click the visible top border row of `[S]`.
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: s_rect.x + 2,
+            row: s_rect.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        app.handle_mouse(click, &store);
+        {
+            let dec = app.decisions_mode.as_ref().unwrap();
+            assert!(dec.custom_editor.is_some(), "expected custom editor to open");
+            assert!(
+                dec.scroll_to_highlight.get(),
+                "expected mouse click on [S] to enable scroll_to_highlight"
+            );
+        }
+
+        // Next render must auto-scroll so the `> ▏` input row is visible on screen.
+        let rendered = render_decisions(&app, &store, 55, h);
+        assert!(
+            rendered.contains("> ▏") && rendered.contains("Type your custom decision"),
+            "expected custom editor input row to be scrolled into view:\n{rendered}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
