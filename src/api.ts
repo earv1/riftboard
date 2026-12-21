@@ -46,8 +46,12 @@ import {
   parseInviteLink,
   boardIdOf,
   acceptClaimDelegation,
+  addServer,
+  removeServer,
+  serverStatus,
 } from "../wasm/pkg/kanban_wasm.js";
 import type { BoardInvite, InviteAskState, InviteRequest, InviteTarget } from "./invites/invite.ts";
+import type { ServerHeadCheck } from "./server.ts";
 import { isDeleted, list, listQuarantine, read, ready, remove, restoreQuarantine, walAppend, walEntries, watch, write } from "./fs.ts";
 import { logEvent, readEvents } from "./history/events.ts";
 import { parseSiteConfig, type SiteConfig } from "./siteConfig.ts";
@@ -59,6 +63,7 @@ export * from "./projects.ts";
 export * from "./tags.ts";
 export * from "./assignee.ts";
 export * from "./invites/invite.ts";
+export * from "./server.ts";
 // The file-tree change subscription: fires on local writes, remote merges, and
 // sibling-tab edits. The app calls `watch(() => refresh())` once.
 export { watch, read as readFile, write as writeFile, list as listDir, remove as deleteFile, listQuarantine, restoreQuarantine, boardId, readBytes, writeBytes, isFile, linkTopic, ready } from "./fs.ts";
@@ -125,6 +130,34 @@ import { sanitizeMarkdownHtml } from "./markdown/index.tsx";
 //   riftpipe.walEntries(path)          → a *.wal log's entries [{writer,seq,payload}] in agreed order
 /** The general-access dial: who can open the board with just its link. */
 export type AccessMode = "restricted" | "viewer" | "editor";
+export type ServerSummary = {
+  wakeUrl: string;
+  headBaseUrl: string | null;
+  endpointId: string;
+  deviceId: string | null;
+  trusted: boolean;
+};
+export type ServerStatus = {
+  configured: boolean;
+  trusted: boolean;
+  wakeUrl: string | null;
+  headBaseUrl: string | null;
+  endpointId: string | null;
+  deviceId: string | null;
+  lastServerSyncMs: number | null;
+  headCheck: ServerHeadCheck;
+};
+export type ServerAddResult = {
+  wakeUrl: string;
+  headBaseUrl: string | null;
+  endpointId: string;
+  deviceId: string;
+  topic: string;
+  headId: string;
+  headUrl: string | null;
+  ticket?: string;
+  saved?: boolean;
+};
 export type AuthState = {
   locked: boolean;
   device: string;
@@ -144,6 +177,9 @@ export type AuthState = {
   canClaim: boolean;
   creator: string;
   delegated: boolean;
+  inboxOverflow: boolean;
+  server: ServerSummary | null;
+  lastServerSyncMs: number | null;
 };
 export type PendingRequest = { device: string; name: string; safety: string };
 export type Member = { device: string; role: "admin" | "member"; founder: boolean; me: boolean };
@@ -156,11 +192,45 @@ export const auth = {
   revokeDevice: (id: string): Promise<boolean> => revokeDevice(id),
   setAccess: (m: AccessMode): Promise<boolean> => setBoardAccess(m),
   members: (): Member[] => JSON.parse(boardMembers()),
-  state: (): AuthState => JSON.parse(authState()),
+  state: (): AuthState => {
+    const raw = JSON.parse(authState()) as Partial<AuthState>;
+    return {
+      locked: false,
+      device: "",
+      authorized: false,
+      isAuthor: false,
+      author: "",
+      requested: false,
+      myRequest: null,
+      canRead: true,
+      access: "editor",
+      canWrite: true,
+      epoch: 0,
+      isAdmin: false,
+      passkeys: 0,
+      passkeyHere: false,
+      canClaim: false,
+      creator: "",
+      delegated: false,
+      ...raw,
+      inboxOverflow: Boolean(raw.inboxOverflow),
+      server: raw.server ?? null,
+      lastServerSyncMs: typeof raw.lastServerSyncMs === "number" ? raw.lastServerSyncMs : null,
+    };
+  },
   passkeySupported: (): boolean => passkeySupported(),
   claimWithPasskey: (): Promise<boolean> => claimWithPasskey(),
   linkWithPasskey: (): Promise<boolean> => linkWithPasskey(),
   acceptClaimDelegation: (token: string): Promise<boolean> => Promise.resolve(acceptClaimDelegation(token)),
+};
+/** On-demand board server enrollment, head-check status (zero wake), and revocation. */
+export const boardServer = {
+  add: async (wakeUrl: string, token: string): Promise<ServerAddResult> =>
+    JSON.parse(await addServer(wakeUrl, token)),
+  remove: (token?: string): Promise<boolean> =>
+    removeServer(token && token.trim() ? token.trim() : undefined),
+  status: async (): Promise<ServerStatus> =>
+    JSON.parse(await serverStatus()),
 };
 export type InviteLabel = { target: string | null; title: string; byName: string };
 /** Expiring invite links (riftpipe `web/src/invite.rs`; `invite.ts` has the shapes). Owner side: the open
@@ -220,6 +290,9 @@ export function onAuthChange(cb: () => void): void {
   claimWithPasskey: () => claimWithPasskey(),
   linkWithPasskey: () => linkWithPasskey(),
   acceptClaimDelegation: (token: string) => Promise.resolve(acceptClaimDelegation(token)),
+  addServer: (wakeUrl: string, token: string) => boardServer.add(wakeUrl, token),
+  removeServer: (token?: string) => boardServer.remove(token),
+  serverStatus: () => boardServer.status(),
   meshStatus: () => meshStatus(),
   meshCaughtUpTopic,
   // Whether this browser has a board secret (hosts a board of its own).

@@ -1172,6 +1172,47 @@ dialog.shortcuts-dialog::backdrop { background: var(--backdrop); }
 .invite-approved-dismiss { flex: none; padding: 0 0.5rem; font-size: 1.1rem; line-height: 1.5; background: transparent; color: inherit; border: 1px solid transparent; border-radius: 4px; cursor: pointer; }
 .invite-approved-dismiss:hover, .invite-approved-dismiss:focus-visible { border-color: currentColor; }
 .share-access { display: flex; flex-direction: column; gap: 4px; }
+.share-server {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.share-server h4 { margin: 0; font-size: 0.9rem; }
+.server-empty { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.server-empty .auth-hint { margin: 0; }
+.server-add-form { display: flex; flex-direction: column; gap: 8px; }
+.server-add-form label { display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; }
+.server-add-form .auth-hint { margin: 0; font-size: 0.8rem; }
+.server-form-actions,
+.server-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.server-configured { display: flex; flex-direction: column; gap: 8px; }
+.server-summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.85rem; }
+.server-host { font-family: ui-monospace, monospace; font-weight: 600; }
+.server-status-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--info-bg);
+  color: var(--info);
+  font-size: 0.8rem;
+}
+.server-remove-btn { color: var(--danger); border-color: var(--danger); }
+.server-remove-btn:hover { background: var(--danger-bg); }
+.server-error { margin: 0; color: var(--danger); }
+.inbox-overflow-warning {
+  flex-basis: 100%;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: var(--warning-bg);
+  color: var(--warning);
+  border: 1px solid var(--warning-border);
+  font-size: 0.82rem;
+  font-weight: 500;
+}
+.req-full-device { font-family: ui-monospace, monospace; font-size: 0.78rem; word-break: break-all; }
+.overflow-approve-form { display: flex; gap: 6px; align-items: center; flex-basis: 100%; flex-wrap: wrap; }
+.overflow-device-input { flex: 1; min-width: 16rem; font-family: ui-monospace, monospace; font-size: 0.8rem; }
 .share-close { align-self: flex-end; }
 .auth-bar .auth-status.view-only,
 .auth-bar .auth-status.link-editor { color: var(--info); }
