@@ -47,10 +47,13 @@ fn is_valid_slug(s: &str) -> bool {
 fn parse_decision_heading(line: &str) -> Option<Option<String>> {
     let trimmed = line.trim_end();
     let rest = trimmed.strip_prefix("## ")?;
-    if rest.len() < "decision".len() || !rest[.."decision".len()].eq_ignore_ascii_case("decision") {
+    if !rest
+        .get(.."decision".len())
+        .is_some_and(|p| p.eq_ignore_ascii_case("decision"))
+    {
         return None;
     }
-    let tail = &rest["decision".len()..];
+    let tail = rest.get("decision".len()..).unwrap_or("");
     if tail.is_empty() {
         return Some(None);
     }
@@ -215,8 +218,10 @@ pub fn parse_decisions(description: &str) -> Vec<DecisionBlock> {
 pub fn clean_option_label(text: &str) -> String {
     let mut s = text.trim();
     for prefix in ["**(recommended)**", "*(recommended)*", "(recommended)"] {
-        if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
-            s = s[prefix.len()..].trim_start();
+        if s.get(..prefix.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+        {
+            s = s.get(prefix.len()..).unwrap_or("").trim_start();
             break;
         }
     }
@@ -268,12 +273,13 @@ pub fn comment_answers_decision(comment_text: &str, slug: Option<&str>) -> bool 
     let Some(first_line) = comment_text.lines().map(str::trim).find(|l| !l.is_empty()) else {
         return false;
     };
-    if first_line.len() < "decision".len()
-        || !first_line[.."decision".len()].eq_ignore_ascii_case("decision")
+    if !first_line
+        .get(.."decision".len())
+        .is_some_and(|p| p.eq_ignore_ascii_case("decision"))
     {
         return false;
     }
-    let rest = &first_line["decision".len()..];
+    let rest = first_line.get("decision".len()..).unwrap_or("");
     match slug {
         None => rest.starts_with(':'),
         Some(expected_slug) => {
@@ -361,4 +367,77 @@ pub fn resolves_last_open_decision<S: AsRef<str>>(
         !answered_now
     });
     remaining_open.count() == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_option_label_handles_multibyte_utf8_across_prefix_boundaries() {
+        // Reproduces the exact crash: '—' (3 bytes: 15..18) straddling "**(recommended)**" (17 bytes).
+        let em_dash = "Keep current UI — no change";
+        assert!(!em_dash.is_char_boundary(17));
+        assert_eq!(clean_option_label(em_dash), em_dash);
+
+        // Multi-byte chars straddling offsets 12..19 (prefix lengths 13, 15, 17).
+        let cases = [
+            "123456789012—after",          // '—' at 12..15 (straddles 13)
+            "12345678901234—after",        // '—' at 14..17 (straddles 15)
+            "1234567890123456—after",      // '—' at 16..19 (straddles 17)
+            "Move card → archive",         // '→' at 10..13
+            "Switch route → fast path",    // '→' at 13..16 (straddles 15)
+            "Deploy binary 🚀 immediately", // '🚀' (4 bytes) at 14..18 (straddles 15 & 17)
+            "日本語のオプション説明テキスト", // CJK (3 bytes each) straddling 13, 15, 17
+        ];
+        for label in cases {
+            assert_eq!(clean_option_label(label), label);
+        }
+
+        // Still strips leading recommended markers cleanly even when followed by multi-byte UTF-8.
+        assert_eq!(
+            clean_option_label("**(Recommended)** Ship it — now"),
+            "Ship it — now"
+        );
+        assert_eq!(
+            clean_option_label("*(recommended)* 移行 → 完了"),
+            "移行 → 完了"
+        );
+        assert_eq!(
+            clean_option_label("(Recommended) 🚀 Launch"),
+            "🚀 Launch"
+        );
+    }
+
+    #[test]
+    fn format_decision_option_handles_multibyte_utf8_labels() {
+        let label = "Keep current UI — no change";
+        assert_eq!(
+            format_decision_option(Some("ui"), 1, label, None),
+            "Decision [ui]: 1 (Keep current UI — no change)"
+        );
+        assert_eq!(
+            format_decision_option(None, 2, "Deploy binary 🚀 immediately", None),
+            "Decision: 2 (Deploy binary 🚀 immediately)"
+        );
+        assert_eq!(
+            format_decision_option(Some("lang"), 3, "日本語のオプション → 採用", None),
+            "Decision [lang]: 3 (日本語のオプション → 採用)"
+        );
+    }
+
+    #[test]
+    fn heading_and_comment_parsers_handle_multibyte_utf8_at_byte_8() {
+        // '—' at bytes 7..10 straddles "decision".len() == 8.
+        let desc = "## Notes — overview\n\n## Decision: ok\nPick?\n\n1. Yes\n";
+        let blocks = parse_decisions(desc);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].slug.as_deref(), Some("ok"));
+
+        // Comments with multi-byte UTF-8 straddling byte 8 must not panic.
+        assert!(!comment_answers_decision("Option — yes", None));
+        assert!(!comment_answers_decision("🚀✨🎉 comment", Some("ok")));
+        assert!(!comment_answers_decision("日本語コメント", None));
+        assert!(comment_answers_decision("Decision [ok]: 1", Some("ok")));
+    }
 }
