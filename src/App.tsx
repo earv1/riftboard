@@ -121,6 +121,7 @@ import {
 import { isChanged, lastChangeByOthers, loadSeen, markSeen, readSeen, reviewCount, saveSeen, seenKey, tabTitle, type SeenState } from "./seen.ts";
 import { authLogSeen, endAuthWait, isAuthWaiting, startAuthWait } from "./authWait.ts";
 import { isDoingColumn, lastActivity, notAfter } from "./worker.ts";
+import { isPeerNewer, isPeerOlder, startVersionCheck, type ProtocolMismatch } from "./versionCheck.ts";
 import {
   findPos,
   isDir,
@@ -739,7 +740,14 @@ export function App() {
 
   // A mesh peer announced a different riftpipe protocol version (or predates
   // versioning). Detection lives in the library; we only render its event.
-  const [versionMismatch, setVersionMismatch] = createSignal<{ theirs: number; ours: number } | null>(null);
+  const [versionMismatch, setVersionMismatch] = createSignal<ProtocolMismatch | null>(null);
+  // True once `version.json` reports a newer buildId than the bundle running in this tab.
+  const [updateAvailable, setUpdateAvailable] = createSignal(false);
+  const reloadBarReason = (): "peer-newer" | "new-version" | null => {
+    if (isPeerNewer(versionMismatch())) return "peer-newer";
+    if (updateAvailable()) return "new-version";
+    return null;
+  };
   // Drag-and-drop: which card is being dragged (by key), and which column is hovered.
   const [draggedId, setDraggedId] = createSignal<string | null>(null);
   const [dragOverCol, setDragOverCol] = createSignal<string | null>(null);
@@ -1594,6 +1602,9 @@ export function App() {
       }
     });
 
+    // Notice when a newer riftboard build is deployed (never auto-reloads).
+    onCleanup(startVersionCheck(() => setUpdateAvailable(true)));
+
     // Escape closes a dialog, else the Activity panel (not while a card drawer is on top).
     window.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
@@ -2017,13 +2028,38 @@ export function App() {
           won't be saved or synced.
         </div>
       </Show>
-      <Show when={versionMismatch()}>
+      <Show when={reloadBarReason()}>
+        {(reason) => (
+          <div class="reload-bar" role="status">
+            <span>
+              {reason() === "peer-newer"
+                ? "A newer riftboard version is live — a connected peer uses a newer sync protocol."
+                : "New version available."}
+            </span>
+            <button type="button" class="reload-bar-btn" onClick={() => window.location.reload()}>
+              Reload
+            </button>
+          </div>
+        )}
+      </Show>
+      <Show when={versionMismatch() && !isPeerNewer(versionMismatch()) ? versionMismatch() : null}>
         {(m) => (
           <div class="version-warning">
-            A connected peer runs a different riftpipe version
-            {m().theirs >= 0 ? ` (theirs v${m().theirs}, yours v${m().ours})` : ""} —
-            sync with it may be incomplete. Everyone should reload or update to
-            the same version.
+            <Show
+              when={isPeerOlder(m())}
+              fallback={
+                <>
+                  A connected peer runs a different riftpipe version
+                  {m().theirs >= 0 ? ` (theirs v${m().theirs}, yours v${m().ours})` : ""} —
+                  sync with it may be incomplete. Everyone should reload or update to
+                  the same version.
+                </>
+              }
+            >
+              Another connected peer is on an older version
+              {` (theirs v${m().theirs}, yours v${m().ours})`} — sync with it may be
+              incomplete until that peer reloads or updates.
+            </Show>
           </div>
         )}
       </Show>
