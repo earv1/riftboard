@@ -46,7 +46,7 @@ pub fn truncate_width(s: &str, max_width: usize) -> String {
 }
 
 /// Sanitize a single-line display string (collapse newlines/tabs to spaces).
-fn single_line(s: &str) -> String {
+pub(crate) fn single_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -54,6 +54,10 @@ fn single_line(s: &str) -> String {
 pub fn render(frame: &mut Frame, app: &App, store: &BoardStore) {
     let area = frame.area();
     if area.width == 0 || area.height == 0 {
+        return;
+    }
+    if app.is_standalone_decisions() {
+        crate::decisions_ui::render_standalone(frame, app, store);
         return;
     }
 
@@ -109,7 +113,7 @@ pub fn render(frame: &mut Frame, app: &App, store: &BoardStore) {
     }
 }
 
-fn sync_badge_style(badge: &SyncBadge) -> Style {
+pub(crate) fn sync_badge_style(badge: &SyncBadge) -> Style {
     match badge {
         SyncBadge::Synced { .. } => Style::default().fg(Color::Green),
         SyncBadge::Offline => Style::default().fg(Color::Yellow),

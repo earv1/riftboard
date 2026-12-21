@@ -572,3 +572,466 @@ fn phase3_quick_actions_links_and_editor_handoff() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+fn seed_multi_decisions_store(root: &Path, initial_board: Option<&str>) -> BoardStore {
+    let boards = root.join("boards");
+
+    let alpha = boards.join("alpha");
+    write_file(&alpha.join("board.md"), "# Alpha\n\n- Todo\n- Doing\n- Done\n");
+    write_file(
+        &alpha.join("tickets/tk_multi/card.md"),
+        "# Multi-decision architecture\n\nBackground context for the card.\n\n\
+         ## Decision: old\n\nAlready settled?\n\n1. Yes\n2. No\n\n\
+         ## Decision: stack\n\nWhich TUI stack should we ship?\n\n\
+         1. **(Recommended)** Rust ratatui\n\
+         2. Deno Ink\n\
+         3. Web-only\n\n\
+         ## Decision: deploy\n\nWhere should builds run?\n\n\
+         1. Hal container\n\
+         2. GitHub Actions\n",
+    );
+    write_file(
+        &alpha.join("tickets/tk_multi/row.toml"),
+        "column = \"Doing\"\nposition = 10\ntag-owner-decision = true\n",
+    );
+    // Mark `old` as already answered.
+    write_file(
+        &alpha.join("tickets/tk_multi/comments/2026-12-20T00-00-00Z__owner.md"),
+        "Decision [old]: 1 (Yes)\n",
+    );
+
+    // Done card with open decision should be excluded.
+    write_file(
+        &alpha.join("tickets/tk_done/card.md"),
+        "# Finished card\n\n## Decision\n\nIgnored?\n\n1. Yes\n",
+    );
+    write_file(
+        &alpha.join("tickets/tk_done/row.toml"),
+        "column = \"Done\"\ndone = true\nposition = 20\ntag-owner-decision = true\n",
+    );
+
+    let beta = boards.join("beta");
+    write_file(&beta.join("board.md"), "# Beta\n\n- Todo\n- Done\n");
+    write_file(
+        &beta.join("tickets/tk_fb/card.md"),
+        "# Fallback decision card\n\nNeed your call on rollout timing for Q1.\n",
+    );
+    write_file(
+        &beta.join("tickets/tk_fb/row.toml"),
+        "column = \"Todo\"\nposition = 10\ntag-owner-decision = true\n",
+    );
+
+    let mut cfg = make_config(root);
+    cfg.initial_board = initial_board.map(str::to_string);
+    BoardStore::load(cfg)
+}
+
+fn mouse_click(col: u16, row: u16) -> crossterm::event::MouseEvent {
+    crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        column: col,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+fn mouse_scroll(down: bool, col: u16, row: u16) -> crossterm::event::MouseEvent {
+    crossterm::event::MouseEvent {
+        kind: if down {
+            crossterm::event::MouseEventKind::ScrollDown
+        } else {
+            crossterm::event::MouseEventKind::ScrollUp
+        },
+        column: col,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+#[test]
+fn standalone_decisions_flattens_multi_decision_cards_and_board_filter() {
+    let root = temp_dir("dec-flatten");
+    let store = seed_multi_decisions_store(&root, None);
+    let app = App::new_decisions(&store);
+    assert!(app.is_standalone_decisions());
+
+    let state = app.decisions_mode.as_ref().unwrap();
+    assert_eq!(state.total_open_all_boards, 3);
+    assert_eq!(
+        state.board_counts,
+        vec![("alpha".to_string(), 2), ("beta".to_string(), 1)]
+    );
+    assert_eq!(state.items.len(), 3);
+
+    // Card `tk_multi` flattened into 2 separate items (`stack` 1/2, `deploy` 2/2); `old` skipped.
+    assert_eq!(state.items[0].board, "alpha");
+    assert_eq!(state.items[0].card_id, "tk_multi");
+    assert_eq!(state.items[0].slug.as_deref(), Some("stack"));
+    assert_eq!(state.items[0].index_on_card, 1);
+    assert_eq!(state.items[0].total_on_card, 2);
+    assert_eq!(state.items[0].recommended, Some(1));
+    assert_eq!(state.highlighted_option, 0);
+
+    assert_eq!(state.items[1].board, "alpha");
+    assert_eq!(state.items[1].card_id, "tk_multi");
+    assert_eq!(state.items[1].slug.as_deref(), Some("deploy"));
+    assert_eq!(state.items[1].index_on_card, 2);
+    assert_eq!(state.items[1].total_on_card, 2);
+    assert_eq!(state.items[1].recommended, None);
+
+    // Card `tk_fb` on `beta` is a fallback decision.
+    assert_eq!(state.items[2].board, "beta");
+    assert_eq!(state.items[2].card_id, "tk_fb");
+    assert!(state.items[2].fallback);
+    assert!(state.items[2].options.is_empty());
+
+    // `--board beta` initial filter starts filtered to beta.
+    let store_beta = seed_multi_decisions_store(&root, Some("beta"));
+    let app_beta = App::new_decisions(&store_beta);
+    let state_beta = app_beta.decisions_mode.as_ref().unwrap();
+    assert_eq!(state_beta.board_filter.as_deref(), Some("beta"));
+    assert_eq!(state_beta.items.len(), 1);
+    assert_eq!(state_beta.items[0].card_id, "tk_fb");
+    assert_eq!(state_beta.total_open_all_boards, 3);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn standalone_decisions_keyboard_abc_arrows_custom_editor_context_undo_and_empty_state() {
+    let root = temp_dir("dec-keys");
+    let mut store = seed_multi_decisions_store(&root, None);
+    let mut app = App::new_decisions(&store);
+    let t0 = Instant::now();
+
+    // Render wide (120x36) and narrow (72x24) views.
+    let wide = render_text(&app, &store, 120, 36);
+    assert!(wide.contains("Decisions"));
+    assert!(wide.contains("Queue (1/3)"));
+    assert!(wide.contains("[A]"));
+    assert!(wide.contains("[B]"));
+    assert!(wide.contains("[C]"));
+    assert!(wide.contains("Recommended"));
+    assert!(wide.contains("[S]"));
+    assert!(wide.contains("Something else"));
+    assert!(wide.contains("(1 of 2 on card)"));
+    assert!(wide.contains("[v] Card context"));
+    assert!(wide.contains("All (3)"));
+    assert!(wide.contains("alpha (2)"));
+    assert!(wide.contains("beta (1)"));
+
+    let narrow = render_text(&app, &store, 72, 24);
+    assert!(narrow.contains("Decisions"));
+    assert!(narrow.contains("[A]"));
+
+    // Arrow down through options: 0 (A) -> 1 (B) -> 2 (C) -> 3 (Something else).
+    app.handle_key_at(key(KeyCode::Down), &store, t0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().highlighted_option, 1);
+    app.handle_key_at(key(KeyCode::Char('j')), &store, t0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().highlighted_option, 2);
+    app.handle_key_at(key(KeyCode::Down), &store, t0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().highlighted_option, 3);
+    // Clamped at Something else.
+    app.handle_key_at(key(KeyCode::Down), &store, t0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().highlighted_option, 3);
+
+    // Enter on Something else opens cursor-aware inline editor.
+    assert_eq!(
+        app.handle_key_at(key(KeyCode::Enter), &store, t0),
+        AppEffect::None
+    );
+    assert!(app.decisions_mode.as_ref().unwrap().custom_editor.is_some());
+
+    // Type text, move cursor left/home/end, backspace/delete, then Esc to cancel.
+    for ch in "abXcd".chars() {
+        app.handle_key_at(key(KeyCode::Char(ch)), &store, t0);
+    }
+    app.handle_key_at(key(KeyCode::Left), &store, t0);
+    app.handle_key_at(key(KeyCode::Left), &store, t0);
+    app.handle_key_at(key(KeyCode::Backspace), &store, t0); // removes 'X' -> "abcd"
+    app.handle_key_at(key(KeyCode::Home), &store, t0);
+    app.handle_key_at(key(KeyCode::Delete), &store, t0); // removes 'a' -> "bcd"
+    app.handle_key_at(key(KeyCode::End), &store, t0);
+    app.handle_key_at(key(KeyCode::Char('!')), &store, t0); // "bcd!"
+    assert_eq!(
+        app.decisions_mode
+            .as_ref()
+            .unwrap()
+            .custom_editor
+            .as_ref()
+            .unwrap()
+            .buffer,
+        "bcd!"
+    );
+    let editor_view = render_text(&app, &store, 120, 36);
+    assert!(editor_view.contains("bcd!"));
+
+    // Esc cancels editor.
+    app.handle_key_at(key(KeyCode::Esc), &store, t0);
+    assert!(app.decisions_mode.as_ref().unwrap().custom_editor.is_none());
+
+    // `v` opens scrollable card-context overlay; `Down` scrolls; `Space` closes.
+    app.handle_key_at(key(KeyCode::Char('v')), &store, t0);
+    assert!(app.decisions_mode.as_ref().unwrap().context_open);
+    let ctx_view = render_text(&app, &store, 120, 36);
+    assert!(ctx_view.contains("Card Context:"));
+    assert!(ctx_view.contains("Background context for the card."));
+    app.handle_key_at(key(KeyCode::Down), &store, t0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().context_scroll, 1);
+    app.handle_key_at(key(KeyCode::Char(' ')), &store, t0);
+    assert!(!app.decisions_mode.as_ref().unwrap().context_open);
+
+    // Switch questions with `Right`, `Tab`, `BackTab`, `Left`.
+    app.handle_key_at(key(KeyCode::Right), &store, t0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().selected_index, 1);
+    app.handle_key_at(key(KeyCode::Tab), &store, t0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().selected_index, 2);
+    app.handle_key_at(key(KeyCode::Tab), &store, t0); // wraps to 0
+    assert_eq!(app.decisions_mode.as_ref().unwrap().selected_index, 0);
+    app.handle_key_at(key(KeyCode::BackTab), &store, t0); // wraps to 2
+    assert_eq!(app.decisions_mode.as_ref().unwrap().selected_index, 2);
+    app.handle_key_at(key(KeyCode::Left), &store, t0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().selected_index, 1);
+    app.handle_key_at(key(KeyCode::Char('[')), &store, t0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().selected_index, 0);
+
+    // Answer #1 (`stack`) with `y` (accept recommended #1).
+    let eff1 = app.handle_key_at(key(KeyCode::Char('y')), &store, t0);
+    match eff1 {
+        AppEffect::AnswerDecision {
+            board,
+            card_id,
+            slug,
+            answer,
+        } => {
+            assert_eq!(board, "alpha");
+            assert_eq!(card_id, "tk_multi");
+            assert_eq!(slug.as_deref(), Some("stack"));
+            let posted = store
+                .answer_decision(&board, &card_id, slug.as_deref(), &answer)
+                .unwrap();
+            assert!(!posted.auto_untagged, "one open decision still remains on card");
+            app.record_posted_decision(posted, t0);
+            app.rebuild(&store);
+        }
+        other => panic!("expected AnswerDecision, got {other:?}"),
+    }
+    assert_eq!(app.decisions_mode.as_ref().unwrap().items.len(), 2);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().answered_session, 1);
+
+    // Answer #2 (`deploy`) with direct key `b` (option #2).
+    let eff2 = app.handle_key_at(key(KeyCode::Char('b')), &store, t0);
+    match eff2 {
+        AppEffect::AnswerDecision {
+            board,
+            card_id,
+            slug,
+            answer,
+        } => {
+            assert_eq!(slug.as_deref(), Some("deploy"));
+            let posted = store
+                .answer_decision(&board, &card_id, slug.as_deref(), &answer)
+                .unwrap();
+            assert!(posted.auto_untagged, "last open decision on card auto-removes #owner-decision");
+            app.record_posted_decision(posted, t0);
+            app.rebuild(&store);
+        }
+        other => panic!("expected AnswerDecision, got {other:?}"),
+    }
+    assert_eq!(app.decisions_mode.as_ref().unwrap().items.len(), 1);
+
+    // Answer #3 (fallback `tk_fb`) using `s` custom editor.
+    app.handle_key_at(key(KeyCode::Char('s')), &store, t0);
+    for ch in "Ship in Q1".chars() {
+        app.handle_key_at(key(KeyCode::Char(ch)), &store, t0);
+    }
+    let eff3 = app.handle_key_at(key(KeyCode::Enter), &store, t0);
+    match eff3 {
+        AppEffect::AnswerDecision {
+            board,
+            card_id,
+            slug,
+            answer,
+        } => {
+            assert_eq!(board, "beta");
+            assert_eq!(card_id, "tk_fb");
+            assert_eq!(slug, None);
+            let posted = store
+                .answer_decision(&board, &card_id, slug.as_deref(), &answer)
+                .unwrap();
+            assert!(posted.auto_untagged);
+            app.record_posted_decision(posted, t0);
+            app.rebuild(&store);
+        }
+        other => panic!("expected AnswerDecision, got {other:?}"),
+    }
+
+    // Queue is now empty -> renders "All caught up!" while staying alive with undo toast.
+    assert!(app.decisions_mode.as_ref().unwrap().items.is_empty());
+    let empty_view = render_text(&app, &store, 120, 36);
+    assert!(empty_view.contains("All caught up!"));
+    assert!(empty_view.contains("Answered 3 decisions this session."));
+    assert!(empty_view.contains("[u] Undo"));
+
+    // Undo from empty state within 10s brings `beta/tk_fb` right back!
+    let undo_eff = app.handle_key_at(key(KeyCode::Char('u')), &store, t0 + Duration::from_secs(2));
+    match undo_eff {
+        AppEffect::UndoDecision(posted) => {
+            store.undo_decision(&posted).unwrap();
+            app.record_undone_decision();
+            app.rebuild(&store);
+        }
+        other => panic!("expected UndoDecision, got {other:?}"),
+    }
+    assert_eq!(app.decisions_mode.as_ref().unwrap().items.len(), 1);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().answered_session, 2);
+
+    // `q` quits cleanly.
+    assert_eq!(
+        app.handle_key_at(key(KeyCode::Char('q')), &store, t0),
+        AppEffect::Quit
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn standalone_decisions_mouse_clicks_and_scroll() {
+    let root = temp_dir("dec-mouse");
+    let mut store = seed_multi_decisions_store(&root, None);
+    let mut app = App::new_decisions(&store);
+    let t0 = Instant::now();
+
+    // Initial render populates hit_map with exact screen rects.
+    let _ = render_text(&app, &store, 120, 36);
+    let hit = app.decisions_mode.as_ref().unwrap().hit_map.borrow().clone();
+    assert_eq!(hit.queue_items.len(), 3);
+    assert_eq!(hit.option_cards.len(), 4); // A, B, C, Something else
+    assert!(hit.context_toggle.is_some());
+    assert_eq!(hit.board_pills.len(), 3); // All, alpha, beta
+
+    // 1. Click second queue item (`deploy`).
+    let q1 = hit.queue_items[1].0;
+    app.handle_mouse_at(mouse_click(q1.x + 1, q1.y), &store, t0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().selected_index, 1);
+
+    // Re-render for `deploy` (2 options + Something else = 3 option cards).
+    let _ = render_text(&app, &store, 120, 36);
+    let hit = app.decisions_mode.as_ref().unwrap().hit_map.borrow().clone();
+    assert_eq!(hit.option_cards.len(), 3);
+
+    // 2. Click `[S] Something else…` card -> opens inline custom editor.
+    let s_rect = hit.option_cards[2].0;
+    assert_eq!(
+        app.handle_mouse_at(mouse_click(s_rect.x + 2, s_rect.y + 1), &store, t0),
+        AppEffect::None
+    );
+    assert!(app.decisions_mode.as_ref().unwrap().custom_editor.is_some());
+
+    // 3. Click option card `[B]` -> directly submits option #2 and closes editor.
+    let b_rect = hit.option_cards[1].0;
+    let eff = app.handle_mouse_at(mouse_click(b_rect.x + 2, b_rect.y + 1), &store, t0);
+    match eff {
+        AppEffect::AnswerDecision {
+            board,
+            card_id,
+            slug,
+            answer,
+        } => {
+            assert_eq!(slug.as_deref(), Some("deploy"));
+            let posted = store
+                .answer_decision(&board, &card_id, slug.as_deref(), &answer)
+                .unwrap();
+            app.record_posted_decision(posted, t0);
+            app.rebuild(&store);
+        }
+        other => panic!("expected AnswerDecision from option card click, got {other:?}"),
+    }
+
+    // 4. Render with undo toast visible, then click undo toast -> emits UndoDecision.
+    let _ = render_text(&app, &store, 120, 36);
+    let undo_rect = app
+        .decisions_mode
+        .as_ref()
+        .unwrap()
+        .hit_map
+        .borrow()
+        .undo_toast
+        .expect("undo toast rect should be recorded");
+    let undo_eff = app.handle_mouse_at(
+        mouse_click(undo_rect.x + 3, undo_rect.y),
+        &store,
+        t0 + Duration::from_secs(1),
+    );
+    match undo_eff {
+        AppEffect::UndoDecision(posted) => {
+            store.undo_decision(&posted).unwrap();
+            app.record_undone_decision();
+            app.rebuild(&store);
+        }
+        other => panic!("expected UndoDecision from clicking undo toast, got {other:?}"),
+    }
+    assert_eq!(app.decisions_mode.as_ref().unwrap().items.len(), 3);
+
+    // 5. Click `[v] Card context` button -> opens overlay; wheel scrolls; click outside closes.
+    let _ = render_text(&app, &store, 120, 36);
+    let ctx_btn = app
+        .decisions_mode
+        .as_ref()
+        .unwrap()
+        .hit_map
+        .borrow()
+        .context_toggle
+        .unwrap();
+    app.handle_mouse_at(mouse_click(ctx_btn.x + 1, ctx_btn.y), &store, t0);
+    assert!(app.decisions_mode.as_ref().unwrap().context_open);
+    let _ = render_text(&app, &store, 120, 36);
+    app.handle_mouse_at(mouse_scroll(true, 60, 18), &store, t0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().context_scroll, 3);
+    app.handle_mouse_at(mouse_scroll(false, 60, 18), &store, t0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().context_scroll, 0);
+    // Click outside modal (top-left corner 0,0) closes it.
+    app.handle_mouse_at(mouse_click(0, 0), &store, t0);
+    assert!(!app.decisions_mode.as_ref().unwrap().context_open);
+
+    // 6. Click board filter pill `beta (1)` -> filters to 1 item; click `All (3)` -> restores 3.
+    let _ = render_text(&app, &store, 120, 36);
+    let pills = app
+        .decisions_mode
+        .as_ref()
+        .unwrap()
+        .hit_map
+        .borrow()
+        .board_pills
+        .clone();
+    let beta_pill = pills
+        .iter()
+        .find(|(_, slug)| slug.as_deref() == Some("beta"))
+        .unwrap()
+        .0;
+    app.handle_mouse_at(mouse_click(beta_pill.x + 1, beta_pill.y), &store, t0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().items.len(), 1);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().items[0].board, "beta");
+
+    let all_pill = pills.iter().find(|(_, slug)| slug.is_none()).unwrap().0;
+    app.handle_mouse_at(mouse_click(all_pill.x + 1, all_pill.y), &store, t0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().items.len(), 3);
+
+    // 7. Mouse wheel down/up over queue pane switches questions.
+    let _ = render_text(&app, &store, 120, 36);
+    let q_area = app
+        .decisions_mode
+        .as_ref()
+        .unwrap()
+        .hit_map
+        .borrow()
+        .queue_area;
+    // Selection was preserved on `beta/tk_fb` (index 2) when unfiltering back to `All`.
+    assert_eq!(app.decisions_mode.as_ref().unwrap().selected_index, 2);
+    app.handle_mouse_at(mouse_scroll(false, q_area.x + 2, q_area.y + 2), &store, t0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().selected_index, 1);
+    app.handle_mouse_at(mouse_scroll(true, q_area.x + 2, q_area.y + 2), &store, t0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().selected_index, 2);
+
+    let _ = fs::remove_dir_all(&root);
+}
