@@ -5,6 +5,15 @@ All notable changes to riftboard are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-21
+
+### Added
+- Standalone `--decisions` full-screen A/B/C/Something-else decision GUI in `riftboard-tui` (#60, `riftpipe/tk_e446336e`).
+- Reload bar in the web app for newer web builds and newer-peer protocol mismatches (#59).
+
+### Changed
+- Upgraded `riftpipe` dependency to `v0.1.22` (#58).
+
 ## [0.2.1] - 2026-12-20
 
 ### Added
