@@ -14,6 +14,17 @@ import {
   watch,
   storageSupported,
   auth,
+  boardServer,
+  findMatchingOverflowRequest,
+  formatServerSynced,
+  isLocalDevHost,
+  loadSavedServerConfig,
+  normalizeWakeUrl,
+  resolveRemoveAdminToken,
+  saveServerConfig,
+  serverDisplayHost,
+  validateServerForm,
+  type ServerStatus,
   meshStatus,
   onMeshStatus,
   meshCaughtUpTopic,
@@ -361,7 +372,7 @@ export function App() {
     {
       locked: false, device: "", authorized: false, isAuthor: false, author: "", requested: false, myRequest: null, canRead: true,
       access: "editor", canWrite: true, epoch: 0, isAdmin: false, passkeys: 0, passkeyHere: false,
-      canClaim: false, creator: "", delegated: false,
+      canClaim: false, creator: "", delegated: false, inboxOverflow: false, server: null, lastServerSyncMs: null,
     },
   );
   // The author's inbox: who has asked to edit (device id + safety code), one entry per device.
@@ -536,6 +547,138 @@ export function App() {
   // The Share dialog: the invite link, the live invites, and (Admins) the general-access dial.
   const [showShare, setShowShare] = createSignal(false);
 
+  // ── On-demand board server (Share dialog) & inbox overflow approval ──
+  const [serverStatus, setServerStatus] = createSignal<ServerStatus | null>(null);
+  const [serverBusy, setServerBusy] = createSignal(false);
+  const [serverError, setServerError] = createSignal("");
+  const [showServerForm, setShowServerForm] = createSignal(false);
+  const [serverUrlInput, setServerUrlInput] = createSignal("");
+  const [serverTokenInput, setServerTokenInput] = createSignal("");
+  const [serverClock, setServerClock] = createSignal(Date.now());
+  const [overflowApproveId, setOverflowApproveId] = createSignal("");
+  const canManageServer = () => !wsMode && liveBoard() !== null && (!authState().locked || authState().isAdmin);
+  const activeServerSummary = () => authState().server;
+  let serverStatusSeq = 0;
+  const refreshServerStatus = async () => {
+    if (wsMode || liveBoard() === null) return;
+    const seq = ++serverStatusSeq;
+    try {
+      const st = await boardServer.status();
+      if (seq !== serverStatusSeq) return;
+      setServerStatus(st);
+      setServerClock(Date.now());
+    } catch {
+      // Head check is best-effort and never wakes the server.
+    }
+  };
+  const openServerForm = () => {
+    const saved = loadSavedServerConfig(typeof localStorage === "undefined" ? null : localStorage);
+    if (!serverUrlInput() && saved.wakeUrl) setServerUrlInput(saved.wakeUrl);
+    if (!serverTokenInput() && saved.adminToken) setServerTokenInput(saved.adminToken);
+    setServerError("");
+    setShowServerForm(true);
+  };
+  const submitAddServer = async (e: SubmitEvent) => {
+    e.preventDefault();
+    if (serverBusy()) return;
+    const allowDev = isLocalDevHost(location.hostname);
+    const err = validateServerForm(serverUrlInput(), serverTokenInput(), allowDev);
+    if (err) {
+      setServerError(err);
+      return;
+    }
+    const startTopic = liveBoard()?.topic ?? "";
+    const wakeUrl = normalizeWakeUrl(serverUrlInput());
+    const adminToken = serverTokenInput().trim();
+    setServerBusy(true);
+    setServerError("");
+    try {
+      await boardServer.add(wakeUrl, adminToken);
+      saveServerConfig(typeof localStorage === "undefined" ? null : localStorage, { wakeUrl, adminToken });
+      refreshAuth();
+      if ((liveBoard()?.topic ?? "") === startTopic) {
+        setShowServerForm(false);
+        void refreshServerStatus();
+      }
+    } catch (error) {
+      refreshAuth();
+      if ((liveBoard()?.topic ?? "") === startTopic) {
+        setServerError(error instanceof Error ? error.message : String(error));
+      }
+    } finally {
+      setServerBusy(false);
+    }
+  };
+  const handleRemoveServer = async () => {
+    if (serverBusy()) return;
+    const startTopic = liveBoard()?.topic ?? "";
+    const saved = loadSavedServerConfig(typeof localStorage === "undefined" ? null : localStorage);
+    const token = resolveRemoveAdminToken(
+      activeServerSummary()?.wakeUrl,
+      serverUrlInput(),
+      serverTokenInput(),
+      saved,
+    );
+    setServerBusy(true);
+    setServerError("");
+    try {
+      const ok = await boardServer.remove(token);
+      refreshAuth();
+      if ((liveBoard()?.topic ?? "") === startTopic) {
+        if (ok) {
+          setServerStatus(null);
+        } else {
+          setServerError("Could not remove the board server.");
+        }
+      }
+    } catch (error) {
+      refreshAuth();
+      if ((liveBoard()?.topic ?? "") === startTopic) {
+        setServerError(error instanceof Error ? error.message : String(error));
+      }
+    } finally {
+      setServerBusy(false);
+    }
+  };
+  const approveOverflow = async (e: SubmitEvent) => {
+    e.preventDefault();
+    const match = findMatchingOverflowRequest(pending(), overflowApproveId());
+    if (!match) return;
+    if (await approve(match.device)) setOverflowApproveId("");
+  };
+  createEffect(() => {
+    if (!showShare() || wsMode || !activeServerSummary()) return;
+    setServerClock(Date.now());
+    const timer = setInterval(() => setServerClock(Date.now()), 30_000);
+    onCleanup(() => clearInterval(timer));
+  });
+  createEffect(
+    on(
+      () => liveBoard()?.topic ?? "",
+      () => {
+        serverStatusSeq++;
+        setServerStatus(null);
+        setShowServerForm(false);
+        setServerError("");
+        setServerUrlInput("");
+        setServerTokenInput("");
+        setOverflowApproveId("");
+      },
+    ),
+  );
+  createEffect(
+    on(
+      () => [showShare(), authState().server?.wakeUrl ?? ""] as const,
+      ([open, wakeUrl]) => {
+        if (!wakeUrl) {
+          setServerStatus(null);
+          return;
+        }
+        if (open && !wsMode) void refreshServerStatus();
+      },
+    ),
+  );
+
   // ── Expiring invite links (riftpipe `invite.rs`; `invite.ts`) ──
   // Owner side: the open board's live invites, and the requests on them this device may answer.
   const [inviteRequests, setInviteRequests] = createSignal<InviteRequest[]>([]);
@@ -632,7 +775,9 @@ export function App() {
   };
   const openShare = () => {
     setShowShare(true);
+    setServerError("");
     makeShareInvite();
+    if (!wsMode && authState().server) void refreshServerStatus();
   };
   /** The shown invite's fragment (`#inv1.…` of its link). */
   const fragmentOf = (link: string) => link.slice(link.indexOf("#") + 1);
@@ -2229,6 +2374,97 @@ export function App() {
             <Show when={authState().locked && authState().isAdmin && authState().access === "restricted"}>
               <p class="auth-hint">People with the link see nothing until you approve them.</p>
             </Show>
+            <Show when={!wsMode && (activeServerSummary() !== null || canManageServer())}>
+              <div class="share-server">
+                <h4>Board server</h4>
+                <Show
+                  when={activeServerSummary()}
+                  fallback={
+                    <Show
+                      when={showServerForm()}
+                      fallback={
+                        <div class="server-empty">
+                          <p class="auth-hint">Add an on-demand board server so teammates can catch up while you're offline.</p>
+                          <button type="button" class="server-add-toggle" disabled={serverBusy()} onClick={openServerForm}>
+                            {serverBusy() ? "Removing…" : "Add server…"}
+                          </button>
+                        </div>
+                      }
+                    >
+                      <form class="server-add-form" onSubmit={(e) => void submitAddServer(e)}>
+                        <label>
+                          Wake URL
+                          <input
+                            type="url"
+                            name="wakeUrl"
+                            class="server-url-input"
+                            placeholder="https://server.example.com/wake"
+                            value={serverUrlInput()}
+                            onInput={(e) => { setServerUrlInput(e.currentTarget.value); setServerError(""); }}
+                            disabled={serverBusy()}
+                            required
+                          />
+                        </label>
+                        <label>
+                          Admin token
+                          <input
+                            type="password"
+                            name="adminToken"
+                            class="server-token-input"
+                            placeholder="Paste server ADMIN_TOKEN"
+                            value={serverTokenInput()}
+                            onInput={(e) => { setServerTokenInput(e.currentTarget.value); setServerError(""); }}
+                            disabled={serverBusy()}
+                            required
+                          />
+                        </label>
+                        <p class="auth-hint">Saved in this browser only (never synced to the board).</p>
+                        <div class="server-form-actions">
+                          <button type="submit" class="server-add-submit" disabled={serverBusy()}>
+                            {serverBusy() ? "Adding server…" : "Add server"}
+                          </button>
+                          <button type="button" class="server-add-cancel" disabled={serverBusy()} onClick={() => { setShowServerForm(false); setServerError(""); }}>
+                            Cancel
+                          </button>
+                        </div>
+                      </form>
+                    </Show>
+                  }
+                >
+                  {(srv) => (
+                    <div class="server-configured">
+                      <div class="server-summary">
+                        <span class="server-host" title={srv().wakeUrl}>{serverDisplayHost(srv().wakeUrl)}</span>
+                        <span class="server-status-badge" role="status">
+                          {formatServerSynced(
+                            serverStatus()?.lastServerSyncMs ?? authState().lastServerSyncMs,
+                            serverClock(),
+                            serverStatus()?.headCheck,
+                          )}
+                        </span>
+                      </div>
+                      <div class="server-actions">
+                        <button type="button" class="server-refresh-btn" disabled={serverBusy()} onClick={() => void refreshServerStatus()}>
+                          Check status
+                        </button>
+                        <Show when={canManageServer()}>
+                          <button
+                            type="button"
+                            class="server-remove-btn"
+                            title="Revoke the board server, rotate the board read key, and unenroll this board"
+                            disabled={serverBusy()}
+                            onClick={() => void handleRemoveServer()}
+                          >
+                            {serverBusy() ? "Removing…" : "Remove server"}
+                          </button>
+                        </Show>
+                      </div>
+                    </div>
+                  )}
+                </Show>
+                <Show when={serverError()}><p class="auth-hint server-error" role="alert">{serverError()}</p></Show>
+              </div>
+            </Show>
             <button class="share-close" onClick={() => setShowShare(false)}>Done</button>
           </div>
         </>
@@ -2327,6 +2563,11 @@ export function App() {
             <Show when={authState().passkeys > 0} fallback={<Show when={canPasskey()}><button class="passkey-add-btn" title="Register a passkey so your other devices can join with it" onClick={claimPasskey}>🔑 Add passkey</button></Show>}>
               <span class="auth-hint passkey-on">🔑 passkey on — your other devices can join with it</span>
             </Show>
+            <Show when={authState().inboxOverflow}>
+              <span class="inbox-overflow-warning" role="alert">
+                ⚠ Request inbox overflowed — 32-bit safety codes are disabled. Verify and paste the full 64-character device ID to approve.
+              </span>
+            </Show>
             <Show
               when={pending().length > 0}
               fallback={<span class="auth-hint">no access requests — people who ask will show up here</span>}
@@ -2335,13 +2576,50 @@ export function App() {
               <For each={pending()}>
                 {(req) => (
                   <span class="req">
-                    <span class="req-id" title={`device ${req.device}\nsafety code ${req.safety}`}>
-                      {req.name || "someone"} · {req.device.slice(0, 8)}… · {req.safety}
-                    </span>
-                    <button class="approve-btn" onClick={() => approve(req.device)}>Approve</button>
+                    <Show
+                      when={authState().inboxOverflow}
+                      fallback={
+                        <>
+                          <span class="req-id" title={`device ${req.device}\nsafety code ${req.safety}`}>
+                            {req.name || "someone"} · {req.device.slice(0, 8)}… · {req.safety}
+                          </span>
+                          <button class="approve-btn" onClick={() => approve(req.device)}>Approve</button>
+                        </>
+                      }
+                    >
+                      <span class="req-id req-id-overflow" title={`full device id ${req.device}`}>
+                        {req.name || "someone"} · <code class="req-full-device">{req.device}</code>
+                      </span>
+                      <button
+                        class="approve-btn"
+                        disabled
+                        title="Disabled while inbox overflowed — verify and paste the full device ID below"
+                      >
+                        Approve
+                      </button>
+                    </Show>
                   </span>
                 )}
               </For>
+              <Show when={authState().inboxOverflow}>
+                <form class="overflow-approve-form" onSubmit={(e) => void approveOverflow(e)}>
+                  <input
+                    type="text"
+                    class="overflow-device-input"
+                    aria-label="Full 64-character device ID to approve"
+                    placeholder="Paste full 64-hex device ID to approve"
+                    value={overflowApproveId()}
+                    onInput={(e) => setOverflowApproveId(e.currentTarget.value)}
+                  />
+                  <button
+                    type="submit"
+                    class="overflow-approve-btn"
+                    disabled={findMatchingOverflowRequest(pending(), overflowApproveId()) === null}
+                  >
+                    Approve full ID
+                  </button>
+                </form>
+              </Show>
             </Show>
             <Show when={members().some((m) => !m.me)}>
               <span class="auth-hint">members:</span>
