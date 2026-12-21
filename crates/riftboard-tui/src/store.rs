@@ -603,13 +603,14 @@ impl BoardStore {
             }
         };
 
-        let filename = comment_filename(now_iso, &self.author);
+        let card_dir = board_dir.join("tickets").join(card_id);
+        let comments_dir = card_dir.join("comments");
+        let base_filename = comment_filename(now_iso, &self.author);
+        let filename = unique_comment_filename(&comments_dir, &base_filename);
         let comment_id = filename
             .strip_suffix(".md")
             .unwrap_or(&filename)
             .to_string();
-        let card_dir = board_dir.join("tickets").join(card_id);
-        let comments_dir = card_dir.join("comments");
         let comment_path = comments_dir.join(&filename);
 
         atomic_write_text(&comment_path, &format!("{comment_text}\n"))
@@ -779,16 +780,14 @@ impl BoardStore {
             board.dir.clone()
         };
 
-        let filename = comment_filename(now_iso, &self.author);
+        let comments_dir = board_dir.join("tickets").join(card_id).join("comments");
+        let base_filename = comment_filename(now_iso, &self.author);
+        let filename = unique_comment_filename(&comments_dir, &base_filename);
         let comment_id = filename
             .strip_suffix(".md")
             .unwrap_or(&filename)
             .to_string();
-        let comment_path = board_dir
-            .join("tickets")
-            .join(card_id)
-            .join("comments")
-            .join(&filename);
+        let comment_path = comments_dir.join(&filename);
         atomic_write_text(&comment_path, &format!("{trimmed}\n"))
             .map_err(|e| format!("failed to write comment: {e}"))?;
 
@@ -2073,6 +2072,26 @@ fn latest_event_by_card(events: &[CardEvent]) -> BTreeMap<String, String> {
     best.into_iter().map(|(k, (_, ts))| (k, ts)).collect()
 }
 
+/// Pick a non-colliding comment filename inside `comments_dir`.
+///
+/// If `<stem>.md` does not exist yet, returns `<stem>.md`. Otherwise appends `-2`, `-3`, …
+/// before `.md` so back-to-back writes within the same millisecond never overwrite an earlier
+/// comment file.
+fn unique_comment_filename(comments_dir: &Path, base_filename: &str) -> String {
+    if !comments_dir.join(base_filename).exists() {
+        return base_filename.to_string();
+    }
+    let stem = base_filename.strip_suffix(".md").unwrap_or(base_filename);
+    let mut suffix = 2u32;
+    loop {
+        let candidate = format!("{stem}-{suffix}.md");
+        if !comments_dir.join(&candidate).exists() {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2471,6 +2490,89 @@ mod tests {
         assert!(done.open_decisions.is_empty());
         assert!(!done.has_open_decision);
         assert!(!done.card.tags.iter().any(|t| t == OWNER_DECISION));
+    }
+
+    #[test]
+    fn same_millisecond_decision_answers_do_not_collide_and_undo_cleanly() {
+        let tmp = TempDir::new("same-ms-decision");
+        let cfg = make_test_config(tmp.path());
+        let alpha_dir = cfg.boards_dir.join("alpha");
+        write_board(&alpha_dir, "Alpha", &["Todo", "Done"]);
+        let desc = "## Decision: first\n\nPick A or B?\n\n1. A (recommended)\n2. B\n\n## Decision: second\n\nPick C or D?\n\n1. C\n2. D";
+        write_card(
+            &alpha_dir,
+            "tk_02",
+            "Two decisions",
+            desc,
+            "column = \"Todo\"\ndone = false\nposition = 0\ntag-owner-decision = true\n",
+        );
+
+        let mut store = BoardStore::load(cfg);
+        let ts = "2026-12-20T14:01:00.000Z";
+
+        let p1 = store
+            .answer_decision_at(
+                "alpha",
+                "tk_02",
+                Some("first"),
+                &DecisionAnswerInput::Option {
+                    number: 1,
+                    label: "A (recommended)".to_string(),
+                },
+                ts,
+            )
+            .unwrap();
+        let p2 = store
+            .answer_decision_at(
+                "alpha",
+                "tk_02",
+                Some("second"),
+                &DecisionAnswerInput::Option {
+                    number: 2,
+                    label: "D".to_string(),
+                },
+                ts,
+            )
+            .unwrap();
+
+        assert_ne!(p1.comment_path, p2.comment_path);
+        assert_ne!(p1.comment_id, p2.comment_id);
+        assert!(p2.comment_id.ends_with("-2"));
+        assert!(p1.comment_path.exists());
+        assert!(p2.comment_path.exists());
+        assert!(!p1.auto_untagged);
+        assert!(p2.auto_untagged);
+
+        let done = store.get_card("alpha", "tk_02").unwrap();
+        assert!(done.open_decisions.is_empty());
+        assert!(!done.has_open_decision);
+        assert!(!done.card.tags.iter().any(|t| t == OWNER_DECISION));
+        assert_eq!(done.comments.len(), 2);
+
+        // Undoing the second answer removes only the `-2` file and keeps the first answered.
+        store.undo_decision_at(&p2, ts).unwrap();
+        assert!(p1.comment_path.exists());
+        assert!(!p2.comment_path.exists());
+        let after_undo = store.get_card("alpha", "tk_02").unwrap();
+        assert_eq!(after_undo.open_decisions.len(), 1);
+        assert_eq!(after_undo.open_decisions[0].slug.as_deref(), Some("second"));
+        assert!(after_undo.card.tags.iter().any(|t| t == OWNER_DECISION));
+        assert_eq!(after_undo.comments.len(), 1);
+
+        // Verify event log recorded exact comment IDs for both adds and the delete.
+        let events = read_events(&alpha_dir, None).unwrap();
+        let add_ids: Vec<&str> = events
+            .iter()
+            .filter(|e| e.get("kind").and_then(|v| v.as_str()) == Some("comment.add"))
+            .filter_map(|e| e.get("comment").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(add_ids, vec![p1.comment_id.as_str(), p2.comment_id.as_str()]);
+        let del_ids: Vec<&str> = events
+            .iter()
+            .filter(|e| e.get("kind").and_then(|v| v.as_str()) == Some("comment.delete"))
+            .filter_map(|e| e.get("comment").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(del_ids, vec![p2.comment_id.as_str()]);
     }
 
     #[test]
