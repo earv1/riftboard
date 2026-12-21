@@ -724,24 +724,27 @@ fn standalone_decisions_keyboard_abc_arrows_custom_editor_context_undo_and_empty
     assert!(narrow.contains("Decisions"));
     assert!(narrow.contains("[A]"));
 
-    // Arrow down through options: 0 (A) -> 1 (B) -> 2 (C) -> 3 (Something else).
+    // Down/j and Up/k scroll the decision viewport without mutating highlighted_option.
+    let _ = render_text(&app, &store, 72, 14);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().rendered_scroll.get(), 0);
     app.handle_key_at(key(KeyCode::Down), &store, t0);
-    assert_eq!(app.decisions_mode.as_ref().unwrap().highlighted_option, 1);
+    let _ = render_text(&app, &store, 72, 14);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().rendered_scroll.get(), 1);
     app.handle_key_at(key(KeyCode::Char('j')), &store, t0);
-    assert_eq!(app.decisions_mode.as_ref().unwrap().highlighted_option, 2);
-    app.handle_key_at(key(KeyCode::Down), &store, t0);
-    assert_eq!(app.decisions_mode.as_ref().unwrap().highlighted_option, 3);
-    // Clamped at Something else.
-    app.handle_key_at(key(KeyCode::Down), &store, t0);
-    assert_eq!(app.decisions_mode.as_ref().unwrap().highlighted_option, 3);
+    let _ = render_text(&app, &store, 72, 14);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().rendered_scroll.get(), 2);
+    app.handle_key_at(key(KeyCode::Up), &store, t0);
+    app.handle_key_at(key(KeyCode::Char('k')), &store, t0);
+    let _ = render_text(&app, &store, 72, 14);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().rendered_scroll.get(), 0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().highlighted_option, 0);
 
-    // Enter on Something else opens cursor-aware inline editor.
+    // `s` opens the cursor-aware inline custom editor.
     assert_eq!(
-        app.handle_key_at(key(KeyCode::Enter), &store, t0),
+        app.handle_key_at(key(KeyCode::Char('s')), &store, t0),
         AppEffect::None
     );
     assert!(app.decisions_mode.as_ref().unwrap().custom_editor.is_some());
-
     // Type text, move cursor left/home/end, backspace/delete, then Esc to cancel.
     for ch in "abXcd".chars() {
         app.handle_key_at(key(KeyCode::Char(ch)), &store, t0);

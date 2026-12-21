@@ -426,6 +426,27 @@ impl DecisionsState {
         self.scroll_to_highlight.set(false);
     }
 
+    /// Jump the detail question stage to the top.
+    pub fn scroll_detail_to_top(&mut self) {
+        self.detail_scroll = 0;
+        self.rendered_scroll.set(0);
+        self.scroll_to_highlight.set(false);
+    }
+
+    /// Jump the detail question stage to the bottom.
+    pub fn scroll_detail_to_bottom(&mut self) {
+        let hit = self.hit_map.borrow();
+        let target = if hit.detail_viewport_h > 0 {
+            hit.detail_max_scroll
+        } else {
+            u16::MAX
+        };
+        drop(hit);
+        self.detail_scroll = target;
+        self.rendered_scroll.set(target);
+        self.scroll_to_highlight.set(false);
+    }
+
     /// Half-page scroll step for `Ctrl+u` / `Ctrl+d`.
     pub fn detail_half_page(&self) -> u16 {
         let vh = self.hit_map.borrow().detail_viewport_h;
@@ -1980,33 +2001,30 @@ impl App {
                 }
                 self.status_message = None;
             }
-            // Highlight option cards (A → B → C → Something else…).
-            KeyCode::Up | KeyCode::Char('k') => {
-                if let Some(ref mut dec) = self.decisions_mode {
-                    dec.highlighted_option = dec.highlighted_option.saturating_sub(1);
-                    dec.scroll_to_highlight.set(true);
-                }
-                self.status_message = None;
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                if let Some(ref mut dec) = self.decisions_mode {
-                    if dec.highlighted_option < opt_count {
-                        dec.highlighted_option += 1;
-                    }
-                    dec.scroll_to_highlight.set(true);
-                }
-                self.status_message = None;
-            }
-            // Smooth detail viewport scrolling (Shift+K/J, Ctrl+u/d, PgUp/PgDn).
-            KeyCode::Char('K') => {
+            // Smooth detail viewport scrolling (↑/↓, j/k, Shift+K/J, Home/End, Ctrl+u/d, PgUp/PgDn).
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('K') => {
                 if let Some(ref mut dec) = self.decisions_mode {
                     dec.scroll_detail_by(-1);
                 }
+                self.status_message = None;
             }
-            KeyCode::Char('J') => {
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('J') => {
                 if let Some(ref mut dec) = self.decisions_mode {
                     dec.scroll_detail_by(1);
                 }
+                self.status_message = None;
+            }
+            KeyCode::Home => {
+                if let Some(ref mut dec) = self.decisions_mode {
+                    dec.scroll_detail_to_top();
+                }
+                self.status_message = None;
+            }
+            KeyCode::End => {
+                if let Some(ref mut dec) = self.decisions_mode {
+                    dec.scroll_detail_to_bottom();
+                }
+                self.status_message = None;
             }
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 if let Some(ref mut dec) = self.decisions_mode {
