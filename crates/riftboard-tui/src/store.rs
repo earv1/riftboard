@@ -103,6 +103,7 @@ pub struct StoredCard {
     pub card: Card,
     pub archived: bool,
     pub comments: Vec<Comment>,
+    pub attachments: Vec<String>,
     pub open_decisions: Vec<DecisionBlock>,
     pub has_open_decision: bool,
     pub updated: Option<String>,
@@ -1964,6 +1965,7 @@ fn load_single_card(
     };
 
     let comments = load_comments(&card_dir.join("comments"));
+    let attachments = load_attachments(&card_dir.join("attachments"));
     let comment_texts: Vec<&str> = comments.iter().map(|c| c.text.as_str()).collect();
     let open_dec = open_decisions(&card.description, &comment_texts);
     let has_open_dec = card_has_open_decision(&card.description, &card.tags, &comment_texts);
@@ -1979,6 +1981,7 @@ fn load_single_card(
         card,
         archived,
         comments,
+        attachments,
         open_decisions: open_dec,
         has_open_decision: has_open_dec,
         updated,
@@ -2015,6 +2018,30 @@ fn load_comments(dir: &Path) -> Vec<Comment> {
     comments.sort_by(|a, b| a.ts.cmp(&b.ts).then_with(|| a.id.cmp(&b.id)));
     comments
 }
+fn load_attachments(dir: &Path) -> Vec<String> {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut attachments = Vec::new();
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_file() {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        attachments.push(name);
+    }
+    attachments.sort();
+    attachments
+}
+
 
 fn latest_comment_ts(comments: &[Comment]) -> Option<String> {
     comments.last().map(|c| {

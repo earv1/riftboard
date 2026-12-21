@@ -515,15 +515,8 @@ impl DecisionsState {
                     }
                 } else if stored.has_open_decision {
                     board_open += 1;
-                    let excerpt = stored
-                        .card
-                        .description
-                        .lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .take(3)
-                        .collect::<Vec<_>>()
-                        .join(" ");
+                    let excerpt =
+                        crate::decisions_cmd::fallback_excerpt(&stored.card.description);
                     all_items.push(DecisionItem {
                         board: slug.clone(),
                         card_id: stored.card.id.clone(),

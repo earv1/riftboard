@@ -6,5 +6,6 @@ pub mod config;
 pub mod decisions_cmd;
 pub mod decisions_ui;
 pub mod diag_log;
+pub mod markdown;
 pub mod store;
 pub mod ui;

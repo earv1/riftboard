@@ -18,6 +18,10 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::app::{
     option_letter, App, CustomAnswerEditor, DecisionItem, DecisionsHitMap, DecisionsState,
 };
+use crate::markdown::{
+    line_display_width, render_inline_markdown_wrapped, render_markdown_wrapped,
+    render_markdown_wrapped_with_base,
+};
 use crate::store::{BoardStore, SyncBadge};
 use crate::ui::{single_line, sync_badge_style, truncate_width};
 
@@ -612,7 +616,7 @@ fn render_detail_pane(
         .split(area);
 
     render_card_header(frame, chunks[0], header_lines, ctx_btn_pos, hit_map);
-    render_question_stage(frame, chunks[1], item, state, hit_map)
+    render_question_stage(frame, chunks[1], item, state, store, hit_map)
 }
 
 /// Build dynamically wrapped header lines so card title, decision slug, and tags never truncate
@@ -794,6 +798,7 @@ fn render_question_stage(
     area: Rect,
     item: &DecisionItem,
     state: &DecisionsState,
+    store: &BoardStore,
     hit_map: &mut DecisionsHitMap,
 ) -> ScrollOverflow {
     if area.width < 6 || area.height < 2 {
@@ -819,28 +824,126 @@ fn render_question_stage(
     // Top breathing room (1 line).
     vlines.push(Line::from(""));
 
-    // 1. Wrapped question prompt.
-    let prompt_text = if !item.question.trim().is_empty() {
-        item.question.trim().to_string()
-    } else if item.fallback {
-        "No structured options on this card. Press [v] for full card context or [S] to write your decision."
-            .to_string()
-    } else {
-        "Choose an option below or press [S] to write a custom answer:".to_string()
-    };
     let prompt_wrap_w = content_w.saturating_sub(2).max(1) as usize;
-    for pl in wrap_text(&prompt_text, prompt_wrap_w) {
-        vlines.push(Line::from(vec![
-            Span::raw(" "),
-            Span::styled(
-                pl,
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]));
+
+    // 1. Question prompt (structured) OR full scrollable card body + attachments + comments (fallback).
+    if item.fallback {
+        if let Some(stored) = store.get_card(&item.board, &item.card_id) {
+            if stored.card.description.trim().is_empty() {
+                for pl in wrap_text(
+                    "No structured options or description on this card. Press [S] to write your decision.",
+                    prompt_wrap_w,
+                ) {
+                    vlines.push(Line::from(vec![
+                        Span::raw(" "),
+                        Span::styled(pl, Style::default().fg(Color::DarkGray)),
+                    ]));
+                }
+            } else {
+                for ml in render_markdown_wrapped(&stored.card.description, prompt_wrap_w) {
+                    vlines.push(prefix_line(" ", Style::default(), ml));
+                }
+            }
+
+            if !stored.attachments.is_empty() {
+                vlines.push(Line::from(""));
+                vlines.push(Line::from(vec![
+                    Span::raw(" "),
+                    Span::styled(
+                        format!("Attachments ({})", stored.attachments.len()),
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]));
+                vlines.push(Line::from(vec![
+                    Span::raw(" "),
+                    Span::styled(
+                        "─".repeat(prompt_wrap_w),
+                        Style::default().fg(BORDER_NORMAL),
+                    ),
+                ]));
+                for att in &stored.attachments {
+                    vlines.push(Line::from(vec![
+                        Span::styled("   • ", Style::default().fg(Color::DarkGray)),
+                        Span::styled(att.clone(), Style::default().fg(Color::White)),
+                    ]));
+                }
+            }
+
+            if !stored.comments.is_empty() {
+                vlines.push(Line::from(""));
+                vlines.push(Line::from(vec![
+                    Span::raw(" "),
+                    Span::styled(
+                        format!("Comments ({})", stored.comments.len()),
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]));
+                vlines.push(Line::from(vec![
+                    Span::raw(" "),
+                    Span::styled(
+                        "─".repeat(prompt_wrap_w),
+                        Style::default().fg(BORDER_NORMAL),
+                    ),
+                ]));
+                let comment_w = prompt_wrap_w.saturating_sub(2).max(1);
+                for comment in &stored.comments {
+                    let author = if comment.author.is_empty() {
+                        "comment".to_string()
+                    } else {
+                        comment.author.clone()
+                    };
+                    let mut header_spans = vec![
+                        Span::raw("  "),
+                        Span::styled(
+                            author,
+                            Style::default()
+                                .fg(Color::Cyan)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    ];
+                    if !comment.ts.is_empty() {
+                        header_spans.push(Span::styled(
+                            format!("  {}", comment.ts),
+                            Style::default().fg(Color::DarkGray),
+                        ));
+                    }
+                    vlines.push(Line::from(header_spans));
+                    for cl in render_markdown_wrapped(&comment.text, comment_w) {
+                        vlines.push(prefix_line("   ", Style::default(), cl));
+                    }
+                    vlines.push(Line::from(""));
+                }
+            } else {
+                vlines.push(Line::from(""));
+            }
+        } else {
+            let prompt_text = if !item.question.trim().is_empty() {
+                item.question.trim().to_string()
+            } else {
+                "No structured options on this card. Press [v] for full card context or [S] to write your decision."
+                    .to_string()
+            };
+            for ml in render_markdown_wrapped(&prompt_text, prompt_wrap_w) {
+                vlines.push(prefix_line(" ", Style::default(), ml));
+            }
+            vlines.push(Line::from(""));
+        }
+    } else {
+        let prompt_text = if !item.question.trim().is_empty() {
+            item.question.trim().to_string()
+        } else {
+            "Choose an option below or press [S] to write a custom answer:".to_string()
+        };
+        let prompt_base = Style::default().fg(Color::White);
+        for ml in render_markdown_wrapped_with_base(&prompt_text, prompt_wrap_w, prompt_base) {
+            vlines.push(prefix_line(" ", Style::default(), ml));
+        }
+        vlines.push(Line::from("")); // 1 blank line after prompt
     }
-    vlines.push(Line::from("")); // 1 blank line after prompt
 
     // 2. Bordered rounded option cards (`0..item.options.len()`).
     let rec_pill = " ★ Recommended ";
@@ -867,8 +970,6 @@ fn render_question_stage(
         // Reserve 1-col right margin inside the card so text never touches or clips at `│`.
         let first_w = card_inner_w.saturating_sub(prefix_w + 1).max(1);
         let rest_w = card_inner_w.saturating_sub(cont_indent_w + 1).max(1);
-        let wrapped = wrap_text_with_first_width(&body_text, first_w, rest_w);
-
         let is_highlighted =
             state.highlighted_option == idx && state.custom_editor.is_none();
         let border_color = if is_highlighted {
@@ -903,6 +1004,14 @@ fn render_question_stage(
                 .bg(bg)
                 .add_modifier(Modifier::BOLD)
         };
+        let opt_base_style = Style::default()
+            .fg(if is_highlighted {
+                Color::White
+            } else {
+                Color::Gray
+            })
+            .bg(bg);
+        let wrapped = render_inline_markdown_wrapped(&body_text, first_w, rest_w, opt_base_style);
 
         let v_start = vlines.len();
         vlines.push(Line::from(Span::styled(
@@ -910,7 +1019,8 @@ fn render_question_stage(
             border_style,
         )));
 
-        for (li, text_line) in wrapped.iter().enumerate() {
+        for (li, text_line) in wrapped.into_iter().enumerate() {
+            let line_w = line_display_width(&text_line);
             let mut spans: Vec<Span<'static>> = Vec::new();
             spans.push(Span::styled("│", border_style));
             let used_w = if li == 0 {
@@ -927,35 +1037,12 @@ fn render_question_stage(
                     ));
                     spans.push(Span::styled(" ", bg_style));
                 }
-                spans.push(Span::styled(
-                    text_line.clone(),
-                    Style::default()
-                        .fg(if is_highlighted {
-                            Color::White
-                        } else {
-                            Color::Gray
-                        })
-                        .bg(bg)
-                        .add_modifier(if is_highlighted {
-                            Modifier::BOLD
-                        } else {
-                            Modifier::empty()
-                        }),
-                ));
-                prefix_w + UnicodeWidthStr::width(text_line.as_str())
+                spans.extend(text_line.spans);
+                prefix_w + line_w
             } else {
                 spans.push(Span::styled(CONTINUATION_INDENT, bg_style));
-                spans.push(Span::styled(
-                    text_line.clone(),
-                    Style::default()
-                        .fg(if is_highlighted {
-                            Color::White
-                        } else {
-                            Color::Gray
-                        })
-                        .bg(bg),
-                ));
-                cont_indent_w + UnicodeWidthStr::width(text_line.as_str())
+                spans.extend(text_line.spans);
+                cont_indent_w + line_w
             };
             let right_pad = card_inner_w.saturating_sub(used_w);
             if right_pad > 0 {
@@ -1507,21 +1594,33 @@ fn render_context_overlay(
             Style::default().fg(BORDER_NORMAL),
         )));
 
+        let body_w = inner.width.max(1) as usize;
         if stored.card.description.trim().is_empty() {
             lines.push(Line::from(Span::styled(
                 "(no card description)",
                 Style::default().fg(Color::DarkGray),
             )));
         } else {
-            for raw in stored.card.description.lines() {
-                let style = if raw.starts_with("## ") || raw.starts_with("# ") {
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(Color::White)
-                };
-                lines.push(Line::from(Span::styled(raw.to_string(), style)));
+            lines.extend(render_markdown_wrapped(&stored.card.description, body_w));
+        }
+
+        if !stored.attachments.is_empty() {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                format!("Attachments ({})", stored.attachments.len()),
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            )));
+            lines.push(Line::from(Span::styled(
+                "─".repeat(body_w),
+                Style::default().fg(BORDER_NORMAL),
+            )));
+            for att in &stored.attachments {
+                lines.push(Line::from(vec![
+                    Span::styled("  • ", Style::default().fg(Color::DarkGray)),
+                    Span::styled(att.clone(), Style::default().fg(Color::White)),
+                ]));
             }
         }
 
@@ -1533,7 +1632,7 @@ fn render_context_overlay(
                 .add_modifier(Modifier::BOLD),
         )));
         lines.push(Line::from(Span::styled(
-            "─".repeat(inner.width as usize),
+            "─".repeat(body_w),
             Style::default().fg(BORDER_NORMAL),
         )));
 
@@ -1543,24 +1642,28 @@ fn render_context_overlay(
                 Style::default().fg(Color::DarkGray),
             )));
         } else {
+            let comment_w = body_w.saturating_sub(2).max(1);
             for comment in &stored.comments {
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        comment.author.clone(),
-                        Style::default()
-                            .fg(Color::Cyan)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
+                let author = if comment.author.is_empty() {
+                    "comment".to_string()
+                } else {
+                    comment.author.clone()
+                };
+                let mut header_spans = vec![Span::styled(
+                    author,
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                )];
+                if !comment.ts.is_empty() {
+                    header_spans.push(Span::styled(
                         format!("  {}", comment.ts),
                         Style::default().fg(Color::DarkGray),
-                    ),
-                ]));
-                for cl in comment.text.lines() {
-                    lines.push(Line::from(Span::styled(
-                        format!("  {cl}"),
-                        Style::default().fg(Color::Gray),
-                    )));
+                    ));
+                }
+                lines.push(Line::from(header_spans));
+                for cl in render_markdown_wrapped(&comment.text, comment_w) {
+                    lines.push(prefix_line("  ", Style::default(), cl));
                 }
                 lines.push(Line::from(""));
             }
@@ -1578,6 +1681,18 @@ fn render_context_overlay(
             .scroll((scroll, 0)),
         inner,
     );
+}
+
+/// Prepend a styled prefix span to an owned `Line`.
+fn prefix_line(prefix: &str, style: Style, line: Line<'static>) -> Line<'static> {
+    let mut spans = Vec::with_capacity(line.spans.len() + 1);
+    spans.push(Span::styled(prefix.to_string(), style));
+    spans.extend(line.spans);
+    let mut out = Line::from(spans);
+    if let Some(align) = line.alignment {
+        out = out.alignment(align);
+    }
+    out
 }
 
 /// Word-wrap `text` into display lines of at most `max_width` columns.
@@ -1701,9 +1816,11 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
+    use unicode_width::UnicodeWidthStr;
+
     use super::WIDE_BREAKPOINT;
     use crate::app::{App, AppEffect};
-    use crate::config::ResolvedConfig;
+    use crate::config::{ResolvedConfig, DEFAULT_WEB_URL};
     use crate::store::{BoardStore, DecisionAnswerInput};
 
     static DEC_UI_TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -2099,6 +2216,173 @@ mod tests {
             rendered.contains("> ▏") && rendered.contains("Type your custom decision"),
             "expected custom editor input row to be scrolled into view:\n{rendered}"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fallback_owner_decision_renders_full_markdown_attachments_and_comments_without_cutoff() {
+        let dir = temp_dir("fallback-tk-23d5fe80");
+        let card_md = concat!(
+            "# Removed devices, part 2\n\n",
+            "## Why\n",
+            "Removed devices still show up with **stale provenance** in `riftpipe` sync state.\n\n",
+            "## What\n",
+            "Choose between **hard-delete** and *tombstone* retention for revoked device keys.\n\n",
+            "## How\n",
+            "Follow the two-phase revocation protocol in `plan-provenance-v2.md`.\n\n",
+            "## Subtasks\n",
+            "- [ ] Confirm retention window\n",
+            "- [x] Draft provenance spec\n\n",
+            "## Notes\n",
+            "FINAL_NOTES_MARKER: needs owner sign-off before v0.2.4.\n",
+        );
+        let row_toml = "column = \"Doing\"\nposition = 0\ntag-owner-decision = true\n";
+        let boards_dir = dir.join("boards");
+        let board = boards_dir.join("riftpipe");
+        write_file(&board.join("board.md"), "# Riftpipe\n\n- Todo\n- Doing\n- Done\n");
+        write_file(&board.join("tickets/tk_23d5fe80/card.md"), card_md);
+        write_file(&board.join("tickets/tk_23d5fe80/row.toml"), row_toml);
+        write_file(
+            &board.join("tickets/tk_23d5fe80/attachments/plan-provenance-v2.md"),
+            "# Provenance v2\n",
+        );
+        write_file(
+            &board.join("tickets/tk_23d5fe80/attachments/.DS_Store"),
+            "hidden",
+        );
+        write_file(
+            &board.join("tickets/tk_23d5fe80/comments/2026-12-21T14-00-00.000Z__alice.md"),
+            "Recommend **tombstone** with `30d` TTL — COMMENT_BODY_MARKER.\n",
+        );
+        let rb_cfg = dir.join("config/riftboard");
+        let rp_cfg = dir.join("config/riftpipe");
+        fs::create_dir_all(&rb_cfg).unwrap();
+        fs::create_dir_all(&rp_cfg).unwrap();
+        let store = BoardStore::load(ResolvedConfig {
+            boards_dir,
+            author: Some("tester".to_string()),
+            web_url: DEFAULT_WEB_URL.to_string(),
+            config_path: rb_cfg.join("config.toml"),
+            riftboard_config_dir: rb_cfg.clone(),
+            tui_config_path: rb_cfg.join("tui.toml"),
+            riftpipe_config_dir: rp_cfg,
+            seen_path: rb_cfg.join("seen.json"),
+            initial_board: None,
+            initial_view: None,
+        });
+
+        let stored = store.get_card("riftpipe", "tk_23d5fe80").unwrap();
+        assert_eq!(stored.attachments, vec!["plan-provenance-v2.md"]);
+
+        let mut app = App::new_decisions(&store);
+        let top = render_decisions(&app, &store, 74, 20);
+        // Must render markdown (stripping raw ** and ` markers) and NOT flatten
+        // the headings into one crushed 3-line paragraph.
+        assert!(
+            !top.contains("**stale provenance**") && !top.contains("`riftpipe`"),
+            "expected rendered markdown without raw ** or `:\n{top}"
+        );
+        assert!(
+            !top.lines().any(|l| l.contains("Why") && l.contains("What")),
+            "expected headings to remain separate lines rather than flattened:\n{top}"
+        );
+        assert!(
+            top.contains("stale provenance"),
+            "expected top of card description visible at scroll=0:\n{top}"
+        );
+
+        // Scroll through the entire fallback card to verify all sections, attachments, comments, and [S].
+        let mut all_frames = top;
+        for _ in 0..8 {
+            app.handle_key(key(KeyCode::PageDown), &store);
+            all_frames.push('\n');
+            all_frames.push_str(&render_decisions(&app, &store, 74, 20));
+        }
+        for needle in [
+            "Why",
+            "What",
+            "How",
+            "FINAL_NOTES_MARKER",
+            "Attachments (1)",
+            "plan-provenance-v2.md",
+            "Comments (1)",
+            "alice",
+            "COMMENT_BODY_MARKER",
+            "Something else",
+        ] {
+            assert!(
+                all_frames.contains(needle),
+                "expected fallback stage to contain `{needle}` across scrolled frames:\n{all_frames}"
+            );
+        }
+        assert!(
+            !all_frames.contains(".DS_Store"),
+            "hidden dotfile attachment should not be shown:\n{all_frames}"
+        );
+
+        // Open `[v] Card context` overlay and verify attachments + markdown render cleanly.
+        app.handle_key(key(KeyCode::Char('v')), &store);
+        let ctx = render_decisions(&app, &store, 80, 32);
+        assert!(
+            ctx.contains("plan-provenance-v2.md") && ctx.contains("stale provenance"),
+            "expected context overlay to show attachment and markdown description:\n{ctx}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn structured_option_cards_render_inline_markdown_with_intact_borders_at_50_cols() {
+        let dir = temp_dir("opt-md-50");
+        let card_md = concat!(
+            "# Markdown option cards\n\n",
+            "## Decision: md-renderer\n",
+            "Should we use **`tui-markdown`** with *pure Rust* wrapping?\n\n",
+            "1. **(Recommended)** Use `tui-markdown` — **bold** and *italic* with zero C deps\n",
+            "2. Keep plain text with `Wrap` only\n",
+        );
+        let row_toml = "column = \"Doing\"\nposition = 0\ntag-owner-decision = true\n";
+        let store = seed_store(&dir, card_md, row_toml);
+        let app = App::new_decisions(&store);
+        let rendered = render_decisions(&app, &store, 50, 24);
+
+        assert!(
+            !rendered.contains("**bold**") && !rendered.contains("`tui-markdown`"),
+            "expected raw markdown delimiters to be formatted:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("tui-markdown") && rendered.contains("bold") && rendered.contains("italic"),
+            "expected formatted inline text to be visible:\n{rendered}"
+        );
+
+        // Verify every rounded option-card border row has balanced borders and identical width.
+        let mut expected_border_w: Option<usize> = None;
+        let mut saw_card_rows = 0usize;
+        for line in rendered.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('╭') && trimmed.ends_with('╮') {
+                let w = UnicodeWidthStr::width(trimmed);
+                if w > 10 {
+                    expected_border_w = Some(w);
+                }
+            }
+            if trimmed.starts_with('│') && (trimmed.contains("[A]") || trimmed.contains("[B]") || trimmed.contains("tui-markdown")) {
+                saw_card_rows += 1;
+                assert!(
+                    trimmed.ends_with('│'),
+                    "option card row lost right border `│` at 50 cols: `{line}`\nfull:\n{rendered}"
+                );
+                if let Some(exp_w) = expected_border_w {
+                    let row_w = UnicodeWidthStr::width(trimmed);
+                    assert_eq!(
+                        row_w, exp_w,
+                        "option card row width ({row_w}) diverged from border width ({exp_w}): `{line}`"
+                    );
+                }
+            }
+        }
+        assert!(saw_card_rows >= 2, "expected option card rows in render:\n{rendered}");
 
         let _ = fs::remove_dir_all(&dir);
     }
