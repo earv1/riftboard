@@ -63,7 +63,9 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/fastloop.XXXXXX")"; trap 'rm -rf "$WORK"' EXI
 
 echo "[fastloop] gate on hal (commit $COMMIT)" >&2
 GATE_ARGS=""; [ "$IMAGE_STAGE" = 1 ] && GATE_ARGS=--artifacts
-if ! HAL_SLOT=riftboard-fastloop deploy/hal-check.sh -- "deploy/ci/gate.sh $GATE_ARGS" >"$WORK/artifacts.tar"; then
+BUILD_ENV="RIFTBOARD_COMMIT=$COMMIT"
+[ "$IMAGE_STAGE" = 1 ] && BUILD_ENV="RIFTBOARD_BUILD_ID=${TAG}-${COMMIT} $BUILD_ENV"
+if ! HAL_SLOT=riftboard-fastloop deploy/hal-check.sh -- "$BUILD_ENV deploy/ci/gate.sh $GATE_ARGS" >"$WORK/artifacts.tar"; then
   echo "[fastloop] gate FAILED after $((SECONDS - T0))s: nothing built or deployed" >&2; exit 1
 fi
 G=$((SECONDS - T0)); echo "[fastloop] gate passed: ${G}s" >&2
