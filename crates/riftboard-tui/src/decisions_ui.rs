@@ -1453,9 +1453,9 @@ fn render_footer(
     } else if state.items.is_empty() {
         " u undo · r rescan · click board pills · q quit "
     } else if is_wide {
-        " a-c/1-9 pick · ↑↓+Enter · J/K/PgDn scroll · y rec · s custom · ←→/Tab next · v ctx · u undo · q quit "
+        " a-c/1-9 pick · ↑↓/jk/PgDn scroll · y rec · s custom · ←→/Tab next · v ctx · u undo · q quit "
     } else {
-        " a-c/1-9 · ↑↓+Enter · J/K scroll · l queue · y rec · s custom · ←→ next · v ctx · u undo · q quit "
+        " a-c/1-9 · ↑↓/jk scroll · l queue · y rec · s custom · ←→ next · v ctx · u undo · q quit "
     };
 
     let badge = match (overflow.can_up, overflow.can_down) {
@@ -2085,17 +2085,54 @@ mod tests {
         let initial_scroll = app.decisions_mode.as_ref().unwrap().rendered_scroll.get();
         assert_eq!(initial_scroll, 0);
 
-        // Shift+J scrolls down line-by-line (1 line at a time).
+        // Down / j / Shift+J scroll down line-by-line (1 line at a time); Up / k / Shift+K scroll back.
+        app.handle_key(key(KeyCode::Down), &store);
+        let _ = render_decisions(&app, &store, 55, 16);
+        assert_eq!(
+            app.decisions_mode.as_ref().unwrap().rendered_scroll.get(),
+            1,
+            "expected Down arrow to scroll down by 1 line"
+        );
+
+        app.handle_key(key(KeyCode::Char('j')), &store);
+        let _ = render_decisions(&app, &store, 55, 16);
+        assert_eq!(
+            app.decisions_mode.as_ref().unwrap().rendered_scroll.get(),
+            2,
+            "expected `j` to scroll down by 1 line"
+        );
+
         app.handle_key(key(KeyCode::Char('J')), &store);
         let _ = render_decisions(&app, &store, 55, 16);
-        let after_j = app.decisions_mode.as_ref().unwrap().rendered_scroll.get();
-        assert_eq!(after_j, 1, "expected Shift+J to scroll down by 1 line");
+        assert_eq!(
+            app.decisions_mode.as_ref().unwrap().rendered_scroll.get(),
+            3,
+            "expected Shift+J to scroll down by 1 line"
+        );
 
-        // Shift+K scrolls back up by 1 line.
+        app.handle_key(key(KeyCode::Up), &store);
+        let _ = render_decisions(&app, &store, 55, 16);
+        assert_eq!(
+            app.decisions_mode.as_ref().unwrap().rendered_scroll.get(),
+            2,
+            "expected Up arrow to scroll up by 1 line"
+        );
+
+        app.handle_key(key(KeyCode::Char('k')), &store);
+        let _ = render_decisions(&app, &store, 55, 16);
+        assert_eq!(
+            app.decisions_mode.as_ref().unwrap().rendered_scroll.get(),
+            1,
+            "expected `k` to scroll up by 1 line"
+        );
+
         app.handle_key(key(KeyCode::Char('K')), &store);
         let _ = render_decisions(&app, &store, 55, 16);
-        let after_k = app.decisions_mode.as_ref().unwrap().rendered_scroll.get();
-        assert_eq!(after_k, 0, "expected Shift+K to scroll back up to 0");
+        assert_eq!(
+            app.decisions_mode.as_ref().unwrap().rendered_scroll.get(),
+            0,
+            "expected Shift+K to scroll back up to 0"
+        );
 
         // PgDn / Ctrl+d scrolls down smoothly and reveals lower options.
         app.handle_key(key(KeyCode::PageDown), &store);
@@ -2139,18 +2176,19 @@ mod tests {
             "expected upward scroll indicator when scrolled down:\n{scrolled_bottom}"
         );
 
-        // Pressing Down/Up auto-scrolls smoothly to keep the highlighted option visible.
-        app.handle_key(ctrl('u'), &store);
-        app.handle_key(key(KeyCode::PageUp), &store);
-        app.handle_key(key(KeyCode::PageUp), &store);
+        // Home jumps back to top; End jumps straight to the bottom.
+        app.handle_key(key(KeyCode::Home), &store);
         let _ = render_decisions(&app, &store, 55, 16);
-        // Move highlight down to option 3 (index 2).
-        app.handle_key(key(KeyCode::Down), &store);
-        app.handle_key(key(KeyCode::Down), &store);
-        let focused_third = render_decisions(&app, &store, 55, 16);
+        assert_eq!(
+            app.decisions_mode.as_ref().unwrap().rendered_scroll.get(),
+            0,
+            "expected Home to jump back to top"
+        );
+        app.handle_key(key(KeyCode::End), &store);
+        let jumped_bottom = render_decisions(&app, &store, 55, 16);
         assert!(
-            focused_third.contains("THIRD_MARKER"),
-            "expected Down arrow auto-scroll to bring option 3 into view:\n{focused_third}"
+            jumped_bottom.contains("THIRD_END_MARKER"),
+            "expected End key to jump to the bottom and reveal THIRD_END_MARKER:\n{jumped_bottom}"
         );
 
         let _ = fs::remove_dir_all(&dir);
@@ -2290,6 +2328,31 @@ mod tests {
         assert!(
             top.contains("stale provenance"),
             "expected top of card description visible at scroll=0:\n{top}"
+        );
+
+        // Regression: Up/Down and j/k must scroll fallback cards that have no numbered options.
+        assert_eq!(app.decisions_mode.as_ref().unwrap().rendered_scroll.get(), 0);
+        app.handle_key(key(KeyCode::Down), &store);
+        let _ = render_decisions(&app, &store, 74, 20);
+        assert_eq!(
+            app.decisions_mode.as_ref().unwrap().rendered_scroll.get(),
+            1,
+            "expected Down arrow to scroll fallback card by 1 line"
+        );
+        app.handle_key(key(KeyCode::Char('j')), &store);
+        let _ = render_decisions(&app, &store, 74, 20);
+        assert_eq!(
+            app.decisions_mode.as_ref().unwrap().rendered_scroll.get(),
+            2,
+            "expected `j` to scroll fallback card by 1 line"
+        );
+        app.handle_key(key(KeyCode::Up), &store);
+        app.handle_key(key(KeyCode::Char('k')), &store);
+        let _ = render_decisions(&app, &store, 74, 20);
+        assert_eq!(
+            app.decisions_mode.as_ref().unwrap().rendered_scroll.get(),
+            0,
+            "expected Up + `k` to scroll fallback card back to top"
         );
 
         // Scroll through the entire fallback card to verify all sections, attachments, comments, and [S].

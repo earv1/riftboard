@@ -5,6 +5,14 @@ All notable changes to riftboard are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-21
+
+### Added
+- Web app: **Share → Add server**, live server sync status indicator, and **Revoke** flow with epoch rotation (#62, `riftpipe/tk_9f276394`).
+
+### Changed
+- `riftboard-tui --decisions`: bound `↑`/`↓` and `j`/`k` (alongside `J`/`K`, `Home`/`End`, `PgUp`/`PgDn`, `Ctrl+u`/`Ctrl+d`, and mouse wheel) to line-by-line viewport scrolling so long structured and fallback `#owner-decision` cards scroll immediately (`riftpipe/tk_6a6156a8`).
+
 ## [0.2.4] - 2026-12-21
 
 ### Added
