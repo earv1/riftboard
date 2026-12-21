@@ -5,6 +5,16 @@ All notable changes to riftboard are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-21
+
+### Added
+- Integrated `tui-markdown` (pure Rust, `default-features = false`) with `unicode-width`-aware styled line wrapping across `riftboard-tui`: `--decisions` questions, inline markdown inside option cards, `[v] Card context` overlay, board detail view (`render_detail`, preserving subtask focus highlighting), and inline Decisions split view (`render_decision_detail`) (`riftpipe/tk_63d6002d`).
+- Loaded card attachment filenames (`tickets/<id>/attachments/`) onto `StoredCard` and surfaced them in fallback `#owner-decision` cards, `[v] Card context`, and card detail views (`riftpipe/tk_63d6002d`).
+
+### Fixed
+- Fixed fallback `#owner-decision` cards in `riftboard-tui --decisions` to render the full scrollable markdown description, attachments, and comments directly above `[S] Something else…` instead of a flattened 3-line excerpt (`riftpipe/tk_63d6002d`).
+- Fixed `fallback_excerpt` in `riftboard-tui decisions` CLI output to skip bare markdown headings (`# ...`) so excerpts never terminate on an orphan `## What` heading (`riftpipe/tk_63d6002d`).
+
 ## [0.2.3] - 2026-12-21
 
 ### Fixed

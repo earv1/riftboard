@@ -17,6 +17,9 @@ use riftboard_core::views::ViewKind;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{App, InputMode, ListRow, Overlay, Screen};
+use crate::markdown::{
+    render_inline_markdown_wrapped, render_markdown_wrapped, render_markdown_wrapped_with_base,
+};
 use crate::store::{BoardStore, DecisionAnswerInput, StoredCard, SyncBadge};
 /// Truncate `s` so its terminal display width is at most `max_width` columns.
 /// Appends `…` (1 col) when truncated and `max_width >= 1`. Never splits UTF-8 code points.
@@ -823,14 +826,11 @@ fn render_decision_detail(frame: &mut Frame, area: Rect, app: &App, store: &Boar
         )));
 
         if !dec.question.trim().is_empty() {
-            for qline in dec.question.lines() {
-                lines.push(Line::from(Span::styled(
-                    qline.to_string(),
-                    Style::default()
-                        .fg(Color::White)
-                        .add_modifier(Modifier::BOLD),
-                )));
-            }
+            lines.extend(render_markdown_wrapped_with_base(
+                &dec.question,
+                width,
+                Style::default().fg(Color::White),
+            ));
         } else {
             lines.push(Line::from(Span::styled(
                 stored.card.title.clone(),
@@ -855,16 +855,24 @@ fn render_decision_detail(frame: &mut Frame, area: Rect, app: &App, store: &Boar
                 Style::default().fg(Color::Cyan)
             };
             let text_style = if is_rec {
-                Style::default()
-                    .fg(Color::Green)
-                    .add_modifier(Modifier::BOLD)
+                Style::default().fg(Color::Green)
             } else {
                 Style::default().fg(Color::White)
             };
-            lines.push(Line::from(vec![
-                Span::styled(badge, badge_style),
-                Span::styled(opt.text.clone(), text_style),
-            ]));
+            let badge_w = UnicodeWidthStr::width(badge.as_str());
+            let opt_w = width.saturating_sub(badge_w).max(1);
+            let indent = " ".repeat(badge_w);
+            let wrapped = render_inline_markdown_wrapped(&opt.text, opt_w, opt_w, text_style);
+            for (li, opt_line) in wrapped.into_iter().enumerate() {
+                let mut spans = Vec::with_capacity(opt_line.spans.len() + 1);
+                if li == 0 {
+                    spans.push(Span::styled(badge.clone(), badge_style));
+                } else {
+                    spans.push(Span::raw(indent.clone()));
+                }
+                spans.extend(opt_line.spans);
+                lines.push(Line::from(spans));
+            }
         }
     } else {
         // Fallback: card tagged `#owner-decision` without a structured `## Decision` block.
@@ -893,12 +901,7 @@ fn render_decision_detail(frame: &mut Frame, area: Rect, app: &App, store: &Boar
         )));
         if !stored.card.description.trim().is_empty() {
             lines.push(Line::raw(""));
-            for dline in stored.card.description.lines().take(12) {
-                lines.push(Line::from(Span::styled(
-                    dline.to_string(),
-                    Style::default().fg(Color::Gray),
-                )));
-            }
+            lines.extend(render_markdown_wrapped(&stored.card.description, width));
         }
     }
 
@@ -964,6 +967,8 @@ fn render_detail(
         )));
     }
 
+    let body_w = area.width.max(1) as usize;
+
     if !stored.open_decisions.is_empty() {
         lines.push(Line::raw(""));
         lines.push(Line::from(Span::styled(
@@ -973,12 +978,44 @@ fn render_detail(
                 .add_modifier(Modifier::BOLD),
         )));
         for d in &stored.open_decisions {
-            lines.push(Line::from(Span::styled(
-                format!("  ◆ {}", d.question),
+            let q_w = body_w.saturating_sub(4).max(1);
+            let q_wrapped = render_inline_markdown_wrapped(
+                &d.question,
+                q_w,
+                q_w,
                 Style::default().fg(Color::Yellow),
-            )));
+            );
+            for (li, ql) in q_wrapped.into_iter().enumerate() {
+                let mut spans = Vec::with_capacity(ql.spans.len() + 1);
+                if li == 0 {
+                    spans.push(Span::styled("  ◆ ", Style::default().fg(Color::Yellow)));
+                } else {
+                    spans.push(Span::raw("    "));
+                }
+                spans.extend(ql.spans);
+                lines.push(Line::from(spans));
+            }
             for opt in &d.options {
-                lines.push(Line::from(format!("    [{}] {}", opt.number, opt.text)));
+                let prefix = format!("    [{}] ", opt.number);
+                let prefix_w = UnicodeWidthStr::width(prefix.as_str());
+                let opt_w = body_w.saturating_sub(prefix_w).max(1);
+                let indent = " ".repeat(prefix_w);
+                let opt_wrapped = render_inline_markdown_wrapped(
+                    &opt.text,
+                    opt_w,
+                    opt_w,
+                    Style::default().fg(Color::White),
+                );
+                for (li, ol) in opt_wrapped.into_iter().enumerate() {
+                    let mut spans = Vec::with_capacity(ol.spans.len() + 1);
+                    if li == 0 {
+                        spans.push(Span::styled(prefix.clone(), Style::default().fg(Color::Cyan)));
+                    } else {
+                        spans.push(Span::raw(indent.clone()));
+                    }
+                    spans.extend(ol.spans);
+                    lines.push(Line::from(spans));
+                }
             }
         }
     }
@@ -992,27 +1029,41 @@ fn render_detail(
     } else {
         let subtasks = parse_subtasks(&stored.card.description);
         let focused_line = focused_subtask.and_then(|idx| subtasks.get(idx)).map(|s| s.line);
-        for (line_idx, body_line) in stored.card.description.lines().enumerate() {
-            if focused_line == Some(line_idx) {
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        "▸ ",
-                        Style::default()
-                            .fg(Color::Yellow)
-                            .bg(Color::Rgb(40, 48, 66))
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        body_line.to_string(),
-                        Style::default()
-                            .fg(Color::White)
-                            .bg(Color::Rgb(40, 48, 66))
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                ]));
-            } else {
-                lines.push(Line::from(body_line.to_string()));
+        if let Some(target_idx) = focused_line {
+            let raw_lines: Vec<&str> = stored.card.description.lines().collect();
+            if target_idx > 0 {
+                let before = raw_lines[..target_idx].join("\n");
+                if !before.trim().is_empty() {
+                    lines.extend(render_markdown_wrapped(&before, body_w));
+                }
             }
+            if let Some(target_raw) = raw_lines.get(target_idx) {
+                lines.extend(render_focused_subtask_line(target_raw, body_w));
+            }
+            if target_idx + 1 < raw_lines.len() {
+                let after = raw_lines[target_idx + 1..].join("\n");
+                if !after.trim().is_empty() {
+                    lines.extend(render_markdown_wrapped(&after, body_w));
+                }
+            }
+        } else {
+            lines.extend(render_markdown_wrapped(&stored.card.description, body_w));
+        }
+    }
+
+    if !stored.attachments.is_empty() {
+        lines.push(Line::raw(""));
+        lines.push(Line::from(Span::styled(
+            format!("Attachments ({})", stored.attachments.len()),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )));
+        for att in &stored.attachments {
+            lines.push(Line::from(vec![
+                Span::styled("  • ", Style::default().fg(Color::DarkGray)),
+                Span::styled(att.clone(), Style::default().fg(Color::White)),
+            ]));
         }
     }
 
@@ -1024,6 +1075,7 @@ fn render_detail(
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         )));
+        let comment_w = body_w.saturating_sub(2).max(1);
         for c in &stored.comments {
             let header = match (c.author.is_empty(), c.ts.is_empty()) {
                 (false, false) => format!("— {} · {}", c.author, c.ts),
@@ -1035,8 +1087,11 @@ fn render_detail(
                 header,
                 Style::default().fg(Color::Yellow),
             )));
-            for cline in c.text.lines() {
-                lines.push(Line::from(format!("  {cline}")));
+            for cline in render_markdown_wrapped(&c.text, comment_w) {
+                let mut spans = Vec::with_capacity(cline.spans.len() + 1);
+                spans.push(Span::raw("  "));
+                spans.extend(cline.spans);
+                lines.push(Line::from(spans));
             }
         }
     }
@@ -1046,6 +1101,63 @@ fn render_detail(
         .scroll((scroll, 0));
     frame.render_widget(para, area);
 }
+/// Split a markdown subtask line into its checkbox prefix (e.g. `"- [ ] "`) and inline body.
+fn split_subtask_checkbox_prefix(line: &str) -> (&str, &str) {
+    for marker in ["[ ] ", "[x] ", "[X] "] {
+        if let Some(pos) = line.find(marker) {
+            let split_at = pos + marker.len();
+            return (&line[..split_at], &line[split_at..]);
+        }
+    }
+    for marker in ["[ ]", "[x]", "[X]"] {
+        if line.ends_with(marker) {
+            return (line, "");
+        }
+    }
+    ("", line)
+}
+
+/// Render a focused subtask line with clear `▸ ` highlight while preserving inline markdown.
+fn render_focused_subtask_line(raw_line: &str, body_w: usize) -> Vec<Line<'static>> {
+    let focus_bg = Color::Rgb(40, 48, 66);
+    let marker_style = Style::default()
+        .fg(Color::Yellow)
+        .bg(focus_bg)
+        .add_modifier(Modifier::BOLD);
+    let text_style = Style::default()
+        .fg(Color::White)
+        .bg(focus_bg)
+        .add_modifier(Modifier::BOLD);
+    let (prefix, rest) = split_subtask_checkbox_prefix(raw_line);
+    if rest.is_empty() {
+        return vec![Line::from(vec![
+            Span::styled("▸ ", marker_style),
+            Span::styled(prefix.to_string(), text_style),
+        ])];
+    }
+    let prefix_w = UnicodeWidthStr::width(prefix);
+    let first_w = body_w.saturating_sub(2 + prefix_w).max(1);
+    let rest_w = body_w.saturating_sub(2).max(1);
+    let wrapped = render_inline_markdown_wrapped(rest, first_w, rest_w, text_style);
+    wrapped
+        .into_iter()
+        .enumerate()
+        .map(|(li, line)| {
+            let mut spans = Vec::with_capacity(line.spans.len() + 2);
+            if li == 0 {
+                spans.push(Span::styled("▸ ", marker_style));
+                if !prefix.is_empty() {
+                    spans.push(Span::styled(prefix.to_string(), text_style));
+                }
+            } else {
+                spans.push(Span::styled("  ", Style::default().bg(focus_bg)));
+            }
+            spans.extend(line.spans);
+            Line::from(spans)
+        })
+        .collect()
+}
+
 
 fn render_footer(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
     let width = area.width as usize;
@@ -1807,6 +1919,96 @@ mod tests {
         assert!(help_64.contains("Comment · edit tags · toggle done"), "help:\n{help_64}");
         assert!(help_64.contains("Copy card link (OSC 52)"), "help:\n{help_64}");
         assert!(help_64.contains("Edit card.md · edit tui.toml"), "help:\n{help_64}");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn renders_markdown_and_attachments_in_card_detail_and_decision_detail() {
+        let root = std::env::temp_dir().join(format!(
+            "riftboard-tui-ui-md-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let boards_dir = root.join("boards");
+        let alpha = boards_dir.join("alpha");
+
+        write_file(
+            &alpha.join("board.md"),
+            "# Alpha\n\n- Todo\n- Doing\n- Done\n",
+        );
+        write_file(
+            &alpha.join("tickets/tk_md/card.md"),
+            concat!(
+                "# Markdown Detail Card\n\n",
+                "## Summary\n",
+                "Ship **styled markdown** with `tui-markdown`.\n\n",
+                "## Subtasks\n",
+                "- [ ] Wire **bold** subtask\n",
+                "- [x] Verify `inline` subtask\n\n",
+                "## Decision: render-mode\n",
+                "Pick **rich** or `plain` output.\n\n",
+                "1. **(Recommended)** Use `tui-markdown` everywhere\n",
+                "2. Keep plain text\n",
+            ),
+        );
+        write_file(
+            &alpha.join("tickets/tk_md/row.toml"),
+            "column = \"Todo\"\nposition = 1\ntag-owner-decision = true\n",
+        );
+        write_file(
+            &alpha.join("tickets/tk_md/attachments/design-notes.md"),
+            "# Design\n",
+        );
+        write_file(
+            &alpha.join("tickets/tk_md/attachments/.hidden"),
+            "skip me\n",
+        );
+        write_file(
+            &alpha.join("tickets/tk_md/comments/2026-12-21T10-00-00.000Z__alice.md"),
+            "Looks **great** with `markdown`!\n",
+        );
+
+        let cfg = ResolvedConfig {
+            boards_dir,
+            author: Some("tester".to_string()),
+            web_url: "https://example.test/".to_string(),
+            config_path: root.join("config/config.toml"),
+            riftboard_config_dir: root.join("config"),
+            seen_path: root.join("config/seen.json"),
+            tui_config_path: root.join("config/tui.toml"),
+            riftpipe_config_dir: root.join("riftpipe"),
+            initial_board: Some("alpha".to_string()),
+            initial_view: Some("board".to_string()),
+        };
+        let store = BoardStore::load(cfg);
+        let mut app = App::new(&store);
+
+        // 1. Card detail view renders markdown, attachments (excluding hidden), comments, and preserves subtask focus.
+        let card_idx = app
+            .rows
+            .iter()
+            .position(|r| matches!(r, ListRow::Card { card_id, .. } if card_id == "tk_md"))
+            .unwrap();
+        app.selected_row = card_idx;
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &store);
+        let detail = render_to_string(&app, &store, 80, 40);
+        assert!(detail.contains("styled markdown"), "expected rendered bold text:\n{detail}");
+        assert!(!detail.contains("**styled markdown**"), "raw ** should be stripped:\n{detail}");
+        assert!(!detail.contains("`tui-markdown`"), "raw backticks should be stripped:\n{detail}");
+        assert!(detail.contains("▸ - [ ] Wire bold subtask"), "focused subtask preserved:\n{detail}");
+        assert!(detail.contains("Attachments (1)"), "attachments header:\n{detail}");
+        assert!(detail.contains("design-notes.md"), "visible attachment listed:\n{detail}");
+        assert!(!detail.contains(".hidden"), "hidden attachment excluded:\n{detail}");
+        assert!(detail.contains("Looks great with markdown!"), "comment markdown rendered:\n{detail}");
+
+        // 2. Inline Decisions split view renders markdown in question and options.
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &store);
+        app.handle_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE), &store);
+        let dec = render_to_string(&app, &store, 80, 40);
+        assert!(dec.contains("Pick rich or plain output."), "question markdown rendered:\n{dec}");
+        assert!(dec.contains("Use tui-markdown everywhere"), "option markdown rendered:\n{dec}");
+        assert!(!dec.contains("**rich**") && !dec.contains("`plain`"), "raw markdown stripped:\n{dec}");
 
         let _ = fs::remove_dir_all(&root);
     }

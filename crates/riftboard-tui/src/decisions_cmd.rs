@@ -22,15 +22,39 @@ pub struct DecisionReportItem {
     pub fallback: bool,
 }
 
-/// Extract a concise single-paragraph excerpt from a fallback `#owner-decision` card description.
-fn fallback_excerpt(description: &str) -> String {
+fn is_markdown_heading(line: &str) -> bool {
+    let hashes = line.bytes().take_while(|&b| b == b'#').count();
+    hashes > 0
+        && line
+            .as_bytes()
+            .get(hashes)
+            .is_none_or(|&b| b == b' ' || b == b'\t')
+}
+
+fn is_horizontal_rule(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.len() >= 3 && trimmed.chars().all(|c| matches!(c, '-' | '*' | '_' | '─'))
+}
+
+/// Extract a concise single-paragraph excerpt from a fallback `#owner-decision` card description,
+/// skipping bare markdown headings (`# ...`) and horizontal rules so output never ends on an
+/// orphan heading like `## What`.
+pub(crate) fn fallback_excerpt(description: &str) -> String {
     let lines: Vec<&str> = description
         .lines()
         .map(str::trim)
-        .filter(|l| !l.is_empty())
+        .filter(|l| !l.is_empty() && !is_markdown_heading(l) && !is_horizontal_rule(l))
         .take(3)
         .collect();
-    lines.join(" ")
+    if !lines.is_empty() {
+        return lines.join(" ");
+    }
+    description
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(|l| l.trim_start_matches('#').trim().to_string())
+        .unwrap_or_default()
 }
 
 /// Collect all open decisions across boards (skipping done and archived cards).
@@ -273,5 +297,30 @@ mod tests {
         assert_eq!(format_decisions_text(&[]), "No open decisions.\n");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fallback_excerpt_skips_bare_markdown_headings_and_never_ends_on_orphan_heading() {
+        let desc = "\
+## Why
+Removed devices still show up in peer lists after revocation.
+
+## What
+Decide whether to hard-delete or tombstone removed devices.
+
+## How
+See attached plan-provenance-v2.md.
+";
+        let excerpt = fallback_excerpt(desc);
+        assert!(
+            !excerpt.contains("## Why") && !excerpt.contains("## What") && !excerpt.contains("## How"),
+            "excerpt should skip bare markdown headings: {excerpt}"
+        );
+        assert!(
+            !excerpt.ends_with("## What"),
+            "excerpt must never end on an orphan heading: {excerpt}"
+        );
+        assert!(excerpt.contains("Removed devices still show up"));
+        assert!(excerpt.contains("Decide whether to hard-delete"));
     }
 }
