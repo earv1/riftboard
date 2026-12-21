@@ -5,6 +5,7 @@ import {
   isLocalDevHost,
   loadSavedServerConfig,
   normalizeWakeUrl,
+  resolveRemoveAdminToken,
   saveServerConfig,
   SERVER_CONFIG_KEY,
   serverDisplayHost,
@@ -84,4 +85,38 @@ Deno.test("findMatchingOverflowRequest requires an exact 64-hex pending device i
   assertEquals(findMatchingOverflowRequest(pending, fullA.slice(0, 8)), null);
   assertEquals(findMatchingOverflowRequest(pending, "c".repeat(64)), null);
   assertEquals(findMatchingOverflowRequest(pending, `  ${fullB.toUpperCase()}  `), pending[1]);
+});
+
+Deno.test("resolveRemoveAdminToken only returns a token matching the active server URL", () => {
+  const savedA = { wakeUrl: "https://srv-a.example.com/wake", adminToken: "tok-a" };
+  const savedB = { wakeUrl: "https://srv-b.example.com/wake", adminToken: "tok-b" };
+
+  // Matching input URL (with normalization) takes precedence.
+  assertEquals(
+    resolveRemoveAdminToken("https://srv-a.example.com/wake", "https://srv-a.example.com/", " typed-a ", savedA),
+    "typed-a",
+  );
+
+  // Matching saved URL is used when input is empty.
+  assertEquals(
+    resolveRemoveAdminToken("https://srv-a.example.com/wake", "", "", savedA),
+    "tok-a",
+  );
+
+  // Mismatched saved URL must not leak another server's admin token.
+  assertEquals(
+    resolveRemoveAdminToken("https://srv-a.example.com/wake", "", "", savedB),
+    undefined,
+  );
+
+  // Mismatched input URL must not leak typed token for another server.
+  assertEquals(
+    resolveRemoveAdminToken("https://srv-a.example.com/wake", "https://srv-b.example.com/wake", "typed-b", savedB),
+    undefined,
+  );
+
+  // Empty or missing active server URL returns undefined.
+  assertEquals(resolveRemoveAdminToken("", "https://srv-a.example.com/wake", "typed-a", savedA), undefined);
+  assertEquals(resolveRemoveAdminToken(null, "", "", savedA), undefined);
+  assertEquals(resolveRemoveAdminToken(undefined, "", "", savedA), undefined);
 });

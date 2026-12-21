@@ -133,3 +133,23 @@ export function findMatchingOverflowRequest<T extends { device: string }>(
   if (!/^[0-9a-f]{64}$/.test(normalized)) return null;
   return pending.find((req) => req.device.toLowerCase() === normalized) ?? null;
 }
+
+/** Resolve the admin token for removing the active board server, avoiding cross-server token leaks. */
+export function resolveRemoveAdminToken(
+  activeWakeUrl: string | null | undefined,
+  inputWakeUrl: string,
+  inputToken: string,
+  saved: SavedServerConfig,
+): string | undefined {
+  const active = normalizeWakeUrl(activeWakeUrl ?? "");
+  if (!active) return undefined;
+  const typedToken = inputToken.trim();
+  if (typedToken && normalizeWakeUrl(inputWakeUrl) === active) {
+    return typedToken;
+  }
+  const savedToken = saved.adminToken.trim();
+  if (savedToken && normalizeWakeUrl(saved.wakeUrl) === active) {
+    return savedToken;
+  }
+  return undefined;
+}

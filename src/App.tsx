@@ -20,6 +20,7 @@ import {
   isLocalDevHost,
   loadSavedServerConfig,
   normalizeWakeUrl,
+  resolveRemoveAdminToken,
   saveServerConfig,
   serverDisplayHost,
   validateServerForm,
@@ -586,35 +587,55 @@ export function App() {
       setServerError(err);
       return;
     }
+    const startTopic = liveBoard()?.topic ?? "";
     const wakeUrl = normalizeWakeUrl(serverUrlInput());
     const adminToken = serverTokenInput().trim();
-    saveServerConfig(typeof localStorage === "undefined" ? null : localStorage, { wakeUrl, adminToken });
     setServerBusy(true);
     setServerError("");
     try {
       await boardServer.add(wakeUrl, adminToken);
-      setShowServerForm(false);
+      saveServerConfig(typeof localStorage === "undefined" ? null : localStorage, { wakeUrl, adminToken });
       refreshAuth();
-      void refreshServerStatus();
+      if ((liveBoard()?.topic ?? "") === startTopic) {
+        setShowServerForm(false);
+        void refreshServerStatus();
+      }
     } catch (error) {
       refreshAuth();
-      setServerError(error instanceof Error ? error.message : String(error));
+      if ((liveBoard()?.topic ?? "") === startTopic) {
+        setServerError(error instanceof Error ? error.message : String(error));
+      }
     } finally {
       setServerBusy(false);
     }
   };
   const handleRemoveServer = async () => {
     if (serverBusy()) return;
+    const startTopic = liveBoard()?.topic ?? "";
     const saved = loadSavedServerConfig(typeof localStorage === "undefined" ? null : localStorage);
-    const token = serverTokenInput().trim() || saved.adminToken.trim() || undefined;
+    const token = resolveRemoveAdminToken(
+      activeServerSummary()?.wakeUrl,
+      serverUrlInput(),
+      serverTokenInput(),
+      saved,
+    );
     setServerBusy(true);
     setServerError("");
     try {
-      await boardServer.remove(token);
-      setServerStatus(null);
+      const ok = await boardServer.remove(token);
       refreshAuth();
+      if ((liveBoard()?.topic ?? "") === startTopic) {
+        if (ok) {
+          setServerStatus(null);
+        } else {
+          setServerError("Could not remove the board server.");
+        }
+      }
     } catch (error) {
-      setServerError(error instanceof Error ? error.message : String(error));
+      refreshAuth();
+      if ((liveBoard()?.topic ?? "") === startTopic) {
+        setServerError(error instanceof Error ? error.message : String(error));
+      }
     } finally {
       setServerBusy(false);
     }
@@ -639,6 +660,8 @@ export function App() {
         setServerStatus(null);
         setShowServerForm(false);
         setServerError("");
+        setServerUrlInput("");
+        setServerTokenInput("");
         setOverflowApproveId("");
       },
     ),

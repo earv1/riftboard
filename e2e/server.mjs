@@ -236,8 +236,8 @@ try {
   }
   const ticketAfterRemove = await pageA.evaluate(() => globalThis.riftpipe.boardLink());
   const decodedAfterRemove = decodeTicket(ticketAfterRemove);
-  if (decodedAfterRemove && decodedAfterRemove.exts.some(([tag]) => tag === 1)) {
-    fail(`boardLink() still carries ServerHint after Remove server: ${ticketAfterRemove}`);
+  if (!decodedAfterRemove || decodedAfterRemove.exts.some(([tag]) => tag === 1)) {
+    fail(`boardLink() invalid or still carries ServerHint after Remove server: ${ticketAfterRemove}`);
   }
   const headAfterRemove = await fetch(observedHeadUrl);
   if (headAfterRemove.status !== 404) {
