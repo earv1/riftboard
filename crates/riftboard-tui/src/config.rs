@@ -30,6 +30,7 @@ pub struct CliArgs {
     pub board: Option<String>,
     pub view: Option<String>,
     pub log_file: Option<String>,
+    pub decisions_only: bool,
     pub show_help: bool,
     pub show_version: bool,
 }
@@ -52,6 +53,7 @@ impl CliArgs {
                 "-V" | "--version" => out.show_version = true,
                 "decisions" if !is_decisions => is_decisions = true,
                 "--json" => json = true,
+                "--decisions" | "--decisions-only" => out.decisions_only = true,
                 "--dir" => {
                     let val = iter
                         .next()
@@ -111,6 +113,9 @@ impl CliArgs {
         if json && !is_decisions {
             return Err("--json is only valid with the 'decisions' subcommand".to_string());
         }
+        if is_decisions && out.decisions_only {
+            return Err("cannot combine 'decisions' subcommand with --decisions".to_string());
+        }
         if is_decisions {
             out.subcommand = CliSubcommand::Decisions { json };
         }
@@ -125,10 +130,12 @@ pub fn usage_text() -> String {
         "riftboard-tui {} — native terminal client for riftboard\n\n\
          USAGE:\n\
          \x20   riftboard-tui [OPTIONS]\n\
+         \x20   riftboard-tui --decisions [--board <slug>] [--dir <boards>]\n\
          \x20   riftboard-tui decisions [--json] [--board <slug>] [--dir <boards>]\n\n\
          SUBCOMMANDS:\n\
          \x20   decisions          List open decisions across boards (non-TTY)\n\n\
          OPTIONS:\n\
+         \x20   --decisions        Open standalone full-screen Decisions inbox (alias: --decisions-only)\n\
          \x20   --dir <boards>     Boards root directory (default: ~/boards or config.toml)\n\
          \x20   --author <name>    Author name for attribution & device id\n\
          \x20   --views <path>     Path to tui.toml saved-views config\n\
@@ -484,5 +491,21 @@ web_url = "https://board.example.test/"
 
         assert!(CliArgs::parse(["--log-file"]).is_err());
         assert!(usage_text().contains("--log-file <path>"));
+    }
+
+    #[test]
+    fn cli_args_parse_decisions_only_flags() {
+        let a = CliArgs::parse(["--decisions", "--board", "riftpipe"]).unwrap();
+        assert_eq!(a.subcommand, CliSubcommand::Tui);
+        assert!(a.decisions_only);
+        assert_eq!(a.board.as_deref(), Some("riftpipe"));
+
+        let b = CliArgs::parse(["--decisions-only"]).unwrap();
+        assert_eq!(b.subcommand, CliSubcommand::Tui);
+        assert!(b.decisions_only);
+
+        assert!(CliArgs::parse(["decisions", "--decisions"]).is_err());
+        assert!(usage_text().contains("--decisions"));
+        assert!(usage_text().contains("--decisions-only"));
     }
 }

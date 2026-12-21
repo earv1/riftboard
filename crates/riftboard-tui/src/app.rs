@@ -3,11 +3,14 @@
 //! Structured so Phase 2 (Decisions 1-key answer/undo) and Phase 3 (mutations + `$EDITOR`)
 //! plug directly into [`AppEffect`] without refactoring.
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::Rect;
 use riftboard_core::board_format::UNKNOWN_COLUMN;
+use riftboard_core::decisions::DecisionOption;
 use riftboard_core::views::{apply_view, filter_cards, GroupBy, ViewConfig, ViewKind};
 
 use crate::store::{BoardStore, DecisionAnswerInput, PostedDecision};
@@ -165,6 +168,332 @@ pub enum AppEffect {
     EditTuiConfig,
 }
 
+/// Map 0-based option index to uppercase display letter (`A`..=`Z`).
+pub fn option_letter(idx: usize) -> Option<char> {
+    if idx < 26 {
+        Some((b'A' + idx as u8) as char)
+    } else {
+        None
+    }
+}
+
+/// One flattened open decision question in standalone `--decisions` mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionItem {
+    pub board: String,
+    pub card_id: String,
+    pub card_title: String,
+    pub column: String,
+    pub slug: Option<String>,
+    pub index_on_card: usize,
+    pub total_on_card: usize,
+    pub question: String,
+    pub options: Vec<DecisionOption>,
+    pub recommended: Option<usize>,
+    pub fallback: bool,
+    pub unread: bool,
+}
+
+impl DecisionItem {
+    /// Default highlighted option index: the recommended option if present, otherwise `0`
+    /// (`A`, or `Something else…` when there are no structured options).
+    pub fn default_highlight(&self) -> usize {
+        if let Some(rec) = self.recommended {
+            if let Some(idx) = self.options.iter().position(|o| o.number == rec) {
+                return idx;
+            }
+        }
+        0
+    }
+}
+
+/// Cursor-aware single-line inline editor for the `[S] Something else…` custom answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CustomAnswerEditor {
+    pub buffer: String,
+    /// Byte offset into `buffer` (always on a UTF-8 char boundary).
+    pub cursor: usize,
+}
+
+impl CustomAnswerEditor {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert_char(&mut self, ch: char) {
+        self.buffer.insert(self.cursor, ch);
+        self.cursor += ch.len_utf8();
+    }
+
+    pub fn move_left(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        if let Some(ch) = self.buffer[..self.cursor].chars().next_back() {
+            self.cursor -= ch.len_utf8();
+        }
+    }
+
+    pub fn move_right(&mut self) {
+        if self.cursor >= self.buffer.len() {
+            return;
+        }
+        if let Some(ch) = self.buffer[self.cursor..].chars().next() {
+            self.cursor += ch.len_utf8();
+        }
+    }
+
+    pub fn move_home(&mut self) {
+        self.cursor = 0;
+    }
+
+    pub fn move_end(&mut self) {
+        self.cursor = self.buffer.len();
+    }
+
+    pub fn backspace(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        if let Some(ch) = self.buffer[..self.cursor].chars().next_back() {
+            let start = self.cursor - ch.len_utf8();
+            self.buffer.replace_range(start..self.cursor, "");
+            self.cursor = start;
+        }
+    }
+
+    pub fn delete(&mut self) {
+        if self.cursor >= self.buffer.len() {
+            return;
+        }
+        if let Some(ch) = self.buffer[self.cursor..].chars().next() {
+            let end = self.cursor + ch.len_utf8();
+            self.buffer.replace_range(self.cursor..end, "");
+        }
+    }
+
+    pub fn clear_before_cursor(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        self.buffer.replace_range(0..self.cursor, "");
+        self.cursor = 0;
+    }
+
+    pub fn delete_prev_word(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        let prefix = &self.buffer[..self.cursor];
+        let trimmed_end = prefix.trim_end().len();
+        let word_start = prefix[..trimmed_end]
+            .rfind(char::is_whitespace)
+            .map(|i| i + prefix[i..].chars().next().map_or(1, char::len_utf8))
+            .unwrap_or(0);
+        self.buffer.replace_range(word_start..self.cursor, "");
+        self.cursor = word_start;
+    }
+}
+
+/// Clickable and scrollable screen regions recorded by the standalone Decisions renderer
+/// for exact mouse hit-testing.
+#[derive(Debug, Clone, Default)]
+pub struct DecisionsHitMap {
+    /// Board filter pills in header: `(rect, board_slug)` where `None` means "All".
+    pub board_pills: Vec<(Rect, Option<String>)>,
+    /// Queue pane bounding rect (for mouse wheel scrolling).
+    pub queue_area: Rect,
+    /// Visible queue items: `(rect, item_index)`.
+    pub queue_items: Vec<(Rect, usize)>,
+    /// Detail pane bounding rect (for mouse wheel scrolling).
+    pub detail_area: Rect,
+    /// `[v] Card context` toggle button rect.
+    pub context_toggle: Option<Rect>,
+    /// Option card rects: `(rect, option_index)` where `option_index == options.len()` is `Something else…`.
+    pub option_cards: Vec<(Rect, usize)>,
+    /// Clickable undo toast bar rect.
+    pub undo_toast: Option<Rect>,
+    /// Card context modal rect (clicking outside closes it; wheel inside scrolls it).
+    pub context_modal: Option<Rect>,
+}
+
+/// Dedicated state for `riftboard-tui --decisions` standalone full-screen mode.
+#[derive(Debug, Clone)]
+pub struct DecisionsState {
+    pub items: Vec<DecisionItem>,
+    pub board_counts: Vec<(String, usize)>,
+    pub total_open_all_boards: usize,
+    pub board_filter: Option<String>,
+    pub selected_index: usize,
+    /// Highlighted option card index: `0..item.options.len()` for `[A]..`, `item.options.len()` for `[S] Something else…`.
+    pub highlighted_option: usize,
+    pub custom_editor: Option<CustomAnswerEditor>,
+    pub detail_scroll: u16,
+    pub context_open: bool,
+    pub context_scroll: u16,
+    pub answered_session: usize,
+    pub hit_map: RefCell<DecisionsHitMap>,
+}
+
+impl DecisionsState {
+    pub fn new(initial_board: Option<String>) -> Self {
+        Self {
+            items: Vec::new(),
+            board_counts: Vec::new(),
+            total_open_all_boards: 0,
+            board_filter: initial_board,
+            selected_index: 0,
+            highlighted_option: 0,
+            custom_editor: None,
+            detail_scroll: 0,
+            context_open: false,
+            context_scroll: 0,
+            answered_session: 0,
+            hit_map: RefCell::new(DecisionsHitMap::default()),
+        }
+    }
+
+    pub fn selected_item(&self) -> Option<&DecisionItem> {
+        self.items.get(self.selected_index)
+    }
+
+    /// Select a question by index, resetting per-question highlight/scroll/editor state.
+    pub fn select_question(&mut self, idx: usize) {
+        if self.items.is_empty() {
+            self.selected_index = 0;
+            self.highlighted_option = 0;
+            self.custom_editor = None;
+            self.detail_scroll = 0;
+            self.context_open = false;
+            self.context_scroll = 0;
+            return;
+        }
+        let target = idx.min(self.items.len() - 1);
+        self.selected_index = target;
+        self.highlighted_option = self.items[target].default_highlight();
+        self.custom_editor = None;
+        self.detail_scroll = 0;
+        self.context_open = false;
+        self.context_scroll = 0;
+    }
+
+    /// Rebuild the flattened per-question queue from `store`, preserving selection when possible.
+    pub fn rebuild(&mut self, store: &BoardStore) {
+        let prev_identity = self.selected_item().map(|item| {
+            (
+                item.board.clone(),
+                item.card_id.clone(),
+                item.slug.clone(),
+                item.fallback,
+            )
+        });
+
+        let mut all_items: Vec<DecisionItem> = Vec::new();
+        let mut counts_by_board: BTreeMap<String, usize> = BTreeMap::new();
+
+        for (slug, board) in &store.boards {
+            let mut board_open = 0usize;
+            for stored in board.cards.values() {
+                if stored.card.done || stored.archived {
+                    continue;
+                }
+                if !stored.open_decisions.is_empty() {
+                    let total = stored.open_decisions.len();
+                    for (idx, block) in stored.open_decisions.iter().enumerate() {
+                        board_open += 1;
+                        all_items.push(DecisionItem {
+                            board: slug.clone(),
+                            card_id: stored.card.id.clone(),
+                            card_title: stored.card.title.clone(),
+                            column: stored.card.column.clone(),
+                            slug: block.slug.clone(),
+                            index_on_card: idx + 1,
+                            total_on_card: total,
+                            question: block.question.clone(),
+                            options: block.options.clone(),
+                            recommended: block.recommended,
+                            fallback: false,
+                            unread: stored.unread,
+                        });
+                    }
+                } else if stored.has_open_decision {
+                    board_open += 1;
+                    let excerpt = stored
+                        .card
+                        .description
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .take(3)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    all_items.push(DecisionItem {
+                        board: slug.clone(),
+                        card_id: stored.card.id.clone(),
+                        card_title: stored.card.title.clone(),
+                        column: stored.card.column.clone(),
+                        slug: None,
+                        index_on_card: 1,
+                        total_on_card: 1,
+                        question: excerpt,
+                        options: Vec::new(),
+                        recommended: None,
+                        fallback: true,
+                        unread: stored.unread,
+                    });
+                }
+            }
+            if board_open > 0 || self.board_filter.as_deref() == Some(slug.as_str()) {
+                counts_by_board.insert(slug.clone(), board_open);
+            }
+        }
+
+        // If user filtered to a board slug not currently in store.boards, still show its pill as (0).
+        if let Some(ref filter) = self.board_filter {
+            counts_by_board.entry(filter.clone()).or_insert(0);
+        }
+
+        self.total_open_all_boards = all_items.len();
+        self.board_counts = counts_by_board.into_iter().collect();
+
+        self.items = match self.board_filter.as_deref() {
+            Some(wanted) => all_items
+                .into_iter()
+                .filter(|item| item.board == wanted)
+                .collect(),
+            None => all_items,
+        };
+
+        if let Some((prev_board, prev_card, prev_slug, prev_fb)) = prev_identity {
+            if let Some(idx) = self.items.iter().position(|item| {
+                item.board == prev_board
+                    && item.card_id == prev_card
+                    && item.slug == prev_slug
+                    && item.fallback == prev_fb
+            }) {
+                self.selected_index = idx;
+                let max_opt = self.items[idx].options.len();
+                if self.highlighted_option > max_opt {
+                    self.highlighted_option = max_opt;
+                }
+                return;
+            }
+        }
+
+        if self.items.is_empty() {
+            self.selected_index = 0;
+            self.highlighted_option = 0;
+            self.custom_editor = None;
+            self.detail_scroll = 0;
+            self.context_open = false;
+            self.context_scroll = 0;
+        } else {
+            let clamped = self.selected_index.min(self.items.len() - 1);
+            self.select_question(clamped);
+        }
+    }
+}
+
 /// Pure TUI state.
 #[derive(Debug, Clone)]
 pub struct App {
@@ -182,6 +511,7 @@ pub struct App {
     pub status_message: Option<String>,
     pub pending_confirm: Option<PendingDecisionConfirm>,
     pub undo_state: Option<UndoDecisionToast>,
+    pub decisions_mode: Option<DecisionsState>,
 }
 impl App {
     /// Construct initial app state from a loaded [`BoardStore`].
@@ -216,10 +546,38 @@ impl App {
             status_message: store.last_warning.clone(),
             pending_confirm: None,
             undo_state: None,
+            decisions_mode: None,
         };
         app.rebuild(store);
         app.select_first_card();
         app
+    }
+    /// Construct standalone full-screen Decisions inbox state (`riftboard-tui --decisions`).
+    pub fn new_decisions(store: &BoardStore) -> Self {
+        let mut app = Self {
+            screen: Screen::List,
+            overlay: Overlay::None,
+            input_mode: InputMode::Normal,
+            active_view: 0,
+            active_board: store.config.initial_board.clone(),
+            active_column: 0,
+            search_query: String::new(),
+            selected_row: 0,
+            collapsed_groups: BTreeSet::new(),
+            rows: Vec::new(),
+            view_counts: Vec::new(),
+            status_message: store.last_warning.clone(),
+            pending_confirm: None,
+            undo_state: None,
+            decisions_mode: Some(DecisionsState::new(store.config.initial_board.clone())),
+        };
+        app.rebuild(store);
+        app
+    }
+
+    /// Whether the app is running in standalone `--decisions` mode.
+    pub fn is_standalone_decisions(&self) -> bool {
+        self.decisions_mode.is_some()
     }
 
     /// Currently active [`ViewConfig`], if any.
@@ -238,8 +596,19 @@ impl App {
             posted,
             expires_at: now + Duration::from_secs(UNDO_TOAST_SECS),
         });
+        if let Some(ref mut dec) = self.decisions_mode {
+            dec.answered_session += 1;
+            dec.custom_editor = None;
+        }
         self.status_message = None;
         self.pending_confirm = None;
+    }
+
+    /// Update session counters after a decision answer is undone.
+    pub fn record_undone_decision(&mut self) {
+        if let Some(ref mut dec) = self.decisions_mode {
+            dec.answered_session = dec.answered_session.saturating_sub(1);
+        }
     }
 
     /// Clear the undo toast if its 10-second window has elapsed. Returns `true` if cleared.
@@ -273,6 +642,17 @@ impl App {
 
     /// Recompute visible rows and tab counts from `store`, preserving selection where possible.
     pub fn rebuild(&mut self, store: &BoardStore) {
+        // Standalone `--decisions` mode uses its own flattened per-question queue.
+        if let Some(ref mut dec) = self.decisions_mode {
+            if let Some(ref confirm) = self.pending_confirm {
+                if store.get_card(&confirm.board, &confirm.card_id).is_none() {
+                    self.pending_confirm = None;
+                }
+            }
+            dec.rebuild(store);
+            return;
+        }
+
         let prev_selected_card = self.selected_card().map(|(b, c)| (b.to_string(), c.to_string()));
 
         // Clamp active_view.
@@ -462,6 +842,11 @@ impl App {
         // Ctrl-C always quits immediately.
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return AppEffect::Quit;
+        }
+
+        // Standalone `--decisions` mode owns its own keymap and overlays.
+        if self.decisions_mode.is_some() {
+            return self.handle_standalone_decisions_key(key, store, now);
         }
 
         // Overlays capture keys first.
@@ -1007,6 +1392,34 @@ impl App {
         confirm_decision: bool,
     ) -> AppEffect {
         let answer = DecisionAnswerInput::Option { number, label };
+        self.submit_decision_answer_with_confirm(board, card_id, slug, answer, confirm_decision)
+    }
+
+    fn submit_decision_answer(
+        &mut self,
+        store: &BoardStore,
+        board: String,
+        card_id: String,
+        slug: Option<String>,
+        answer: DecisionAnswerInput,
+    ) -> AppEffect {
+        self.submit_decision_answer_with_confirm(
+            board,
+            card_id,
+            slug,
+            answer,
+            store.tui_config.confirm_decision,
+        )
+    }
+
+    fn submit_decision_answer_with_confirm(
+        &mut self,
+        board: String,
+        card_id: String,
+        slug: Option<String>,
+        answer: DecisionAnswerInput,
+        confirm_decision: bool,
+    ) -> AppEffect {
         if confirm_decision {
             self.pending_confirm = Some(PendingDecisionConfirm {
                 board,
@@ -1329,6 +1742,637 @@ impl App {
                     self.selected_row = idx;
                 }
             }
+        }
+    }
+    /// Handle one mouse event and return any side effect for the caller to execute.
+    pub fn handle_mouse(&mut self, mouse: MouseEvent, store: &BoardStore) -> AppEffect {
+        self.handle_mouse_at(mouse, store, Instant::now())
+    }
+
+    /// Deterministic variant of [`Self::handle_mouse`] taking an explicit `Instant`.
+    pub fn handle_mouse_at(
+        &mut self,
+        mouse: MouseEvent,
+        store: &BoardStore,
+        now: Instant,
+    ) -> AppEffect {
+        if self.decisions_mode.is_none() {
+            return AppEffect::None;
+        }
+        self.handle_standalone_decisions_mouse(mouse, store, now)
+    }
+
+    fn handle_standalone_decisions_key(
+        &mut self,
+        key: KeyEvent,
+        store: &BoardStore,
+        now: Instant,
+    ) -> AppEffect {
+        self.expire_undo(now);
+
+        // 1. Card-context overlay captures keys when open.
+        if self
+            .decisions_mode
+            .as_ref()
+            .is_some_and(|d| d.context_open)
+        {
+            if let Some(ref mut dec) = self.decisions_mode {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('v') | KeyCode::Char(' ') | KeyCode::Char('q') => {
+                        dec.context_open = false;
+                        dec.context_scroll = 0;
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        dec.context_scroll = dec.context_scroll.saturating_add(1);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        dec.context_scroll = dec.context_scroll.saturating_sub(1);
+                    }
+                    KeyCode::PageDown => {
+                        dec.context_scroll = dec.context_scroll.saturating_add(10);
+                    }
+                    KeyCode::PageUp => {
+                        dec.context_scroll = dec.context_scroll.saturating_sub(10);
+                    }
+                    KeyCode::Home | KeyCode::Char('g') => {
+                        dec.context_scroll = 0;
+                    }
+                    _ => {}
+                }
+            }
+            return AppEffect::None;
+        }
+
+        // 2. Inline cursor-aware custom-answer editor captures keys when active.
+        if self
+            .decisions_mode
+            .as_ref()
+            .is_some_and(|d| d.custom_editor.is_some())
+        {
+            return self.handle_standalone_custom_editor_key(key, store);
+        }
+
+        // 3. Pending confirmation gate when `confirm_decision = true`.
+        if self.pending_confirm.is_some() {
+            return self.handle_decision_confirm_key(key);
+        }
+
+        // 4. Global standalone controls (work even when queue is empty).
+        match key.code {
+            KeyCode::Char('q') => return AppEffect::Quit,
+            KeyCode::Char('r') => {
+                self.status_message = Some("Reloading…".to_string());
+                return AppEffect::ForceRescan;
+            }
+            KeyCode::Char('u') => {
+                if let Some(undo) = self.undo_state.take() {
+                    if now <= undo.expires_at {
+                        self.status_message = None;
+                        return AppEffect::UndoDecision(undo.posted);
+                    }
+                }
+                self.status_message = Some("Nothing to undo".to_string());
+                return AppEffect::None;
+            }
+            _ => {}
+        }
+
+        let Some(selected) = self
+            .decisions_mode
+            .as_ref()
+            .and_then(|d| d.selected_item())
+            .cloned()
+        else {
+            return AppEffect::None;
+        };
+
+        let opt_count = selected.options.len();
+
+        match key.code {
+            // Switch questions.
+            KeyCode::Left | KeyCode::Char('[') => {
+                if let Some(ref mut dec) = self.decisions_mode {
+                    if dec.selected_index > 0 {
+                        dec.select_question(dec.selected_index - 1);
+                    }
+                }
+                self.status_message = None;
+            }
+            KeyCode::Right | KeyCode::Char(']') => {
+                if let Some(ref mut dec) = self.decisions_mode {
+                    if dec.selected_index + 1 < dec.items.len() {
+                        dec.select_question(dec.selected_index + 1);
+                    }
+                }
+                self.status_message = None;
+            }
+            KeyCode::Tab => {
+                if let Some(ref mut dec) = self.decisions_mode {
+                    if !dec.items.is_empty() {
+                        let next = (dec.selected_index + 1) % dec.items.len();
+                        dec.select_question(next);
+                    }
+                }
+                self.status_message = None;
+            }
+            KeyCode::BackTab => {
+                if let Some(ref mut dec) = self.decisions_mode {
+                    if !dec.items.is_empty() {
+                        let prev = if dec.selected_index == 0 {
+                            dec.items.len() - 1
+                        } else {
+                            dec.selected_index - 1
+                        };
+                        dec.select_question(prev);
+                    }
+                }
+                self.status_message = None;
+            }
+            // Highlight option cards (A → B → C → Something else…).
+            KeyCode::Up | KeyCode::Char('k') => {
+                if let Some(ref mut dec) = self.decisions_mode {
+                    dec.highlighted_option = dec.highlighted_option.saturating_sub(1);
+                }
+                self.status_message = None;
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if let Some(ref mut dec) = self.decisions_mode {
+                    if dec.highlighted_option < opt_count {
+                        dec.highlighted_option += 1;
+                    }
+                }
+                self.status_message = None;
+            }
+            KeyCode::PageUp => {
+                if let Some(ref mut dec) = self.decisions_mode {
+                    dec.detail_scroll = dec.detail_scroll.saturating_sub(5);
+                }
+            }
+            KeyCode::PageDown => {
+                if let Some(ref mut dec) = self.decisions_mode {
+                    dec.detail_scroll = dec.detail_scroll.saturating_add(5);
+                }
+            }
+            // Submit highlighted option or open inline custom editor on Something else….
+            KeyCode::Enter => {
+                let highlighted = self
+                    .decisions_mode
+                    .as_ref()
+                    .map(|d| d.highlighted_option)
+                    .unwrap_or(0);
+                if highlighted < opt_count {
+                    let opt = &selected.options[highlighted];
+                    return self.submit_decision_answer(
+                        store,
+                        selected.board,
+                        selected.card_id,
+                        selected.slug,
+                        DecisionAnswerInput::Option {
+                            number: opt.number,
+                            label: opt.text.clone(),
+                        },
+                    );
+                } else {
+                    if let Some(ref mut dec) = self.decisions_mode {
+                        dec.highlighted_option = opt_count;
+                        dec.custom_editor = Some(CustomAnswerEditor::new());
+                    }
+                    self.status_message = None;
+                }
+            }
+            // Open inline custom editor directly.
+            KeyCode::Char('s') | KeyCode::Char('S') | KeyCode::Char('o') | KeyCode::Char('O') => {
+                if let Some(ref mut dec) = self.decisions_mode {
+                    dec.highlighted_option = opt_count;
+                    dec.custom_editor = Some(CustomAnswerEditor::new());
+                }
+                self.status_message = None;
+            }
+            // Accept recommended option.
+            KeyCode::Char('y') | KeyCode::Char('Y') => {
+                if let Some(rec_num) = selected.recommended {
+                    if let Some(opt) = selected.options.iter().find(|o| o.number == rec_num) {
+                        return self.submit_decision_answer(
+                            store,
+                            selected.board,
+                            selected.card_id,
+                            selected.slug,
+                            DecisionAnswerInput::Option {
+                                number: opt.number,
+                                label: opt.text.clone(),
+                            },
+                        );
+                    }
+                }
+                self.status_message = Some("No recommended option on this decision".to_string());
+            }
+            // Toggle full card-context overlay.
+            KeyCode::Char('v') | KeyCode::Char('V') | KeyCode::Char(' ') => {
+                if let Some(ref mut dec) = self.decisions_mode {
+                    dec.context_open = true;
+                    dec.context_scroll = 0;
+                }
+                self.status_message = None;
+            }
+            // Direct option selection: 1-9 aliases.
+            KeyCode::Char(c @ '1'..='9') => {
+                let num = (c as u8 - b'0') as usize;
+                if let Some(opt) = selected
+                    .options
+                    .iter()
+                    .find(|o| o.number == num)
+                    .or_else(|| selected.options.get(num - 1))
+                {
+                    return self.submit_decision_answer(
+                        store,
+                        selected.board,
+                        selected.card_id,
+                        selected.slug,
+                        DecisionAnswerInput::Option {
+                            number: opt.number,
+                            label: opt.text.clone(),
+                        },
+                    );
+                } else {
+                    self.status_message = Some(format!("No option #{num} on this decision"));
+                }
+            }
+            // Direct option selection: a-i (case-insensitive, non-colliding with j/k/o/q/r/s/u/v/y).
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                    && matches!(c.to_ascii_lowercase(), 'a'..='i') =>
+            {
+                let idx = (c.to_ascii_lowercase() as u8 - b'a') as usize;
+                if let Some(opt) = selected.options.get(idx) {
+                    return self.submit_decision_answer(
+                        store,
+                        selected.board,
+                        selected.card_id,
+                        selected.slug,
+                        DecisionAnswerInput::Option {
+                            number: opt.number,
+                            label: opt.text.clone(),
+                        },
+                    );
+                } else {
+                    let letter = (b'A' + idx as u8) as char;
+                    self.status_message = Some(format!("No option [{letter}] on this decision"));
+                }
+            }
+            _ => {}
+        }
+
+        AppEffect::None
+    }
+
+    fn handle_standalone_custom_editor_key(
+        &mut self,
+        key: KeyEvent,
+        store: &BoardStore,
+    ) -> AppEffect {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => {
+                if let Some(ref mut dec) = self.decisions_mode {
+                    dec.custom_editor = None;
+                }
+                self.status_message = None;
+                AppEffect::None
+            }
+            KeyCode::Enter => {
+                let (board, card_id, slug, text) = {
+                    let Some(dec) = self.decisions_mode.as_ref() else {
+                        return AppEffect::None;
+                    };
+                    let Some(item) = dec.selected_item() else {
+                        return AppEffect::None;
+                    };
+                    let buf = dec
+                        .custom_editor
+                        .as_ref()
+                        .map(|e| e.buffer.trim().to_string())
+                        .unwrap_or_default();
+                    (
+                        item.board.clone(),
+                        item.card_id.clone(),
+                        item.slug.clone(),
+                        buf,
+                    )
+                };
+                if text.is_empty() {
+                    self.status_message =
+                        Some("Type an answer or press Esc to cancel".to_string());
+                    return AppEffect::None;
+                }
+                if let Some(ref mut dec) = self.decisions_mode {
+                    dec.custom_editor = None;
+                }
+                self.submit_decision_answer(
+                    store,
+                    board,
+                    card_id,
+                    slug,
+                    DecisionAnswerInput::FreeText(text),
+                )
+            }
+            KeyCode::Left => {
+                if let Some(ed) = self
+                    .decisions_mode
+                    .as_mut()
+                    .and_then(|d| d.custom_editor.as_mut())
+                {
+                    ed.move_left();
+                }
+                AppEffect::None
+            }
+            KeyCode::Right => {
+                if let Some(ed) = self
+                    .decisions_mode
+                    .as_mut()
+                    .and_then(|d| d.custom_editor.as_mut())
+                {
+                    ed.move_right();
+                }
+                AppEffect::None
+            }
+            KeyCode::Home => {
+                if let Some(ed) = self
+                    .decisions_mode
+                    .as_mut()
+                    .and_then(|d| d.custom_editor.as_mut())
+                {
+                    ed.move_home();
+                }
+                AppEffect::None
+            }
+            KeyCode::End => {
+                if let Some(ed) = self
+                    .decisions_mode
+                    .as_mut()
+                    .and_then(|d| d.custom_editor.as_mut())
+                {
+                    ed.move_end();
+                }
+                AppEffect::None
+            }
+            KeyCode::Char('a') if ctrl => {
+                if let Some(ed) = self
+                    .decisions_mode
+                    .as_mut()
+                    .and_then(|d| d.custom_editor.as_mut())
+                {
+                    ed.move_home();
+                }
+                AppEffect::None
+            }
+            KeyCode::Char('e') if ctrl => {
+                if let Some(ed) = self
+                    .decisions_mode
+                    .as_mut()
+                    .and_then(|d| d.custom_editor.as_mut())
+                {
+                    ed.move_end();
+                }
+                AppEffect::None
+            }
+            KeyCode::Char('u') if ctrl => {
+                if let Some(ed) = self
+                    .decisions_mode
+                    .as_mut()
+                    .and_then(|d| d.custom_editor.as_mut())
+                {
+                    ed.clear_before_cursor();
+                }
+                AppEffect::None
+            }
+            KeyCode::Char('w') if ctrl => {
+                if let Some(ed) = self
+                    .decisions_mode
+                    .as_mut()
+                    .and_then(|d| d.custom_editor.as_mut())
+                {
+                    ed.delete_prev_word();
+                }
+                AppEffect::None
+            }
+            KeyCode::Backspace => {
+                if let Some(ed) = self
+                    .decisions_mode
+                    .as_mut()
+                    .and_then(|d| d.custom_editor.as_mut())
+                {
+                    ed.backspace();
+                }
+                AppEffect::None
+            }
+            KeyCode::Delete => {
+                if let Some(ed) = self
+                    .decisions_mode
+                    .as_mut()
+                    .and_then(|d| d.custom_editor.as_mut())
+                {
+                    ed.delete();
+                }
+                AppEffect::None
+            }
+            KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
+                if let Some(ed) = self
+                    .decisions_mode
+                    .as_mut()
+                    .and_then(|d| d.custom_editor.as_mut())
+                {
+                    ed.insert_char(c);
+                }
+                self.status_message = None;
+                AppEffect::None
+            }
+            _ => AppEffect::None,
+        }
+    }
+
+    fn handle_standalone_decisions_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        store: &BoardStore,
+        now: Instant,
+    ) -> AppEffect {
+        self.expire_undo(now);
+        let col = mouse.column;
+        let row = mouse.row;
+
+        let rect_contains = |r: Rect| {
+            r.width > 0
+                && r.height > 0
+                && col >= r.x
+                && col < r.x.saturating_add(r.width)
+                && row >= r.y
+                && row < r.y.saturating_add(r.height)
+        };
+
+        // Snapshot hit_map so we don't hold a RefCell borrow across mutations.
+        let hit_map = match self.decisions_mode.as_ref() {
+            Some(dec) => dec.hit_map.borrow().clone(),
+            None => return AppEffect::None,
+        };
+
+        // 1. Card-context overlay mouse handling.
+        if self
+            .decisions_mode
+            .as_ref()
+            .is_some_and(|d| d.context_open)
+        {
+            match mouse.kind {
+                MouseEventKind::ScrollUp => {
+                    if let Some(ref mut dec) = self.decisions_mode {
+                        dec.context_scroll = dec.context_scroll.saturating_sub(3);
+                    }
+                }
+                MouseEventKind::ScrollDown => {
+                    if let Some(ref mut dec) = self.decisions_mode {
+                        dec.context_scroll = dec.context_scroll.saturating_add(3);
+                    }
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    let inside = hit_map.context_modal.is_some_and(rect_contains);
+                    if !inside {
+                        if let Some(ref mut dec) = self.decisions_mode {
+                            dec.context_open = false;
+                            dec.context_scroll = 0;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return AppEffect::None;
+        }
+
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                if rect_contains(hit_map.queue_area) {
+                    if let Some(ref mut dec) = self.decisions_mode {
+                        if dec.selected_index > 0 {
+                            dec.select_question(dec.selected_index - 1);
+                        }
+                    }
+                } else if rect_contains(hit_map.detail_area) {
+                    if let Some(ref mut dec) = self.decisions_mode {
+                        dec.detail_scroll = dec.detail_scroll.saturating_sub(3);
+                    }
+                }
+                AppEffect::None
+            }
+            MouseEventKind::ScrollDown => {
+                if rect_contains(hit_map.queue_area) {
+                    if let Some(ref mut dec) = self.decisions_mode {
+                        if dec.selected_index + 1 < dec.items.len() {
+                            dec.select_question(dec.selected_index + 1);
+                        }
+                    }
+                } else if rect_contains(hit_map.detail_area) {
+                    if let Some(ref mut dec) = self.decisions_mode {
+                        dec.detail_scroll = dec.detail_scroll.saturating_add(3);
+                    }
+                }
+                AppEffect::None
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                // Click undo toast bar.
+                if hit_map.undo_toast.is_some_and(rect_contains) {
+                    if let Some(undo) = self.undo_state.take() {
+                        if now <= undo.expires_at {
+                            self.status_message = None;
+                            return AppEffect::UndoDecision(undo.posted);
+                        }
+                    }
+                    return AppEffect::None;
+                }
+
+                // Click board filter pills.
+                for (pill_rect, pill_board) in &hit_map.board_pills {
+                    if rect_contains(*pill_rect) {
+                        if let Some(ref mut dec) = self.decisions_mode {
+                            if dec.board_filter != *pill_board {
+                                dec.board_filter = pill_board.clone();
+                                dec.selected_index = 0;
+                                dec.rebuild(store);
+                            }
+                        }
+                        self.status_message = None;
+                        return AppEffect::None;
+                    }
+                }
+
+                // Click `[v] Card context` button.
+                if hit_map.context_toggle.is_some_and(rect_contains) {
+                    if let Some(ref mut dec) = self.decisions_mode {
+                        if dec.selected_item().is_some() {
+                            dec.context_open = true;
+                            dec.context_scroll = 0;
+                        }
+                    }
+                    self.status_message = None;
+                    return AppEffect::None;
+                }
+
+                // Click queue item.
+                for (item_rect, item_idx) in &hit_map.queue_items {
+                    if rect_contains(*item_rect) {
+                        if let Some(ref mut dec) = self.decisions_mode {
+                            if *item_idx < dec.items.len() && dec.selected_index != *item_idx {
+                                dec.select_question(*item_idx);
+                            }
+                        }
+                        self.status_message = None;
+                        return AppEffect::None;
+                    }
+                }
+
+                // Click option card (`[A]`, `[B]`, …, or `[S] Something else…`).
+                for (card_rect, opt_idx) in &hit_map.option_cards {
+                    if rect_contains(*card_rect) {
+                        let selected = self
+                            .decisions_mode
+                            .as_ref()
+                            .and_then(|d| d.selected_item())
+                            .cloned();
+                        let Some(selected) = selected else {
+                            return AppEffect::None;
+                        };
+                        if let Some(ref mut dec) = self.decisions_mode {
+                            dec.highlighted_option = *opt_idx;
+                        }
+                        if *opt_idx < selected.options.len() {
+                            if let Some(ref mut dec) = self.decisions_mode {
+                                dec.custom_editor = None;
+                            }
+                            let opt = &selected.options[*opt_idx];
+                            return self.submit_decision_answer(
+                                store,
+                                selected.board,
+                                selected.card_id,
+                                selected.slug,
+                                DecisionAnswerInput::Option {
+                                    number: opt.number,
+                                    label: opt.text.clone(),
+                                },
+                            );
+                        } else {
+                            if let Some(ref mut dec) = self.decisions_mode {
+                                if dec.custom_editor.is_none() {
+                                    dec.custom_editor = Some(CustomAnswerEditor::new());
+                                }
+                            }
+                            self.status_message = None;
+                            return AppEffect::None;
+                        }
+                    }
+                }
+
+                AppEffect::None
+            }
+            _ => AppEffect::None,
         }
     }
 }

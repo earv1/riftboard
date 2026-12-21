@@ -6,7 +6,9 @@ use std::io::{self, Stdout};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -91,7 +93,11 @@ fn main() -> ExitCode {
             None
         }
     };
-    let mut app = App::new(&store);
+    let mut app = if args.decisions_only {
+        App::new_decisions(&store)
+    } else {
+        App::new(&store)
+    };
 
     if let Err(err) = run_tui(&mut app, &mut store, watcher.as_mut(), &log) {
         log.error(&format!("fatal error: {err}"));
@@ -110,7 +116,7 @@ impl TerminalGuard {
     fn enter() -> io::Result<Self> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
-        if let Err(err) = execute!(stdout, EnterAlternateScreen) {
+        if let Err(err) = execute!(stdout, EnterAlternateScreen, EnableMouseCapture) {
             let _ = disable_raw_mode();
             return Err(err);
         }
@@ -120,7 +126,7 @@ impl TerminalGuard {
             Err(err) => {
                 let _ = disable_raw_mode();
                 let mut out = io::stdout();
-                let _ = execute!(out, LeaveAlternateScreen);
+                let _ = execute!(out, DisableMouseCapture, LeaveAlternateScreen);
                 return Err(err);
             }
         };
@@ -134,12 +140,20 @@ impl TerminalGuard {
         F: FnOnce() -> R,
     {
         disable_raw_mode()?;
-        execute!(self.terminal.backend_mut(), LeaveAlternateScreen)?;
+        execute!(
+            self.terminal.backend_mut(),
+            DisableMouseCapture,
+            LeaveAlternateScreen
+        )?;
         self.terminal.show_cursor()?;
 
         let result = f();
 
-        let reenter_alt = execute!(self.terminal.backend_mut(), EnterAlternateScreen);
+        let reenter_alt = execute!(
+            self.terminal.backend_mut(),
+            EnterAlternateScreen,
+            EnableMouseCapture
+        );
         let reenter_raw = enable_raw_mode();
         let clear_res = self.terminal.clear();
         reenter_alt?;
@@ -152,7 +166,11 @@ impl TerminalGuard {
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
-        let _ = execute!(self.terminal.backend_mut(), LeaveAlternateScreen);
+        let _ = execute!(
+            self.terminal.backend_mut(),
+            DisableMouseCapture,
+            LeaveAlternateScreen
+        );
         let _ = self.terminal.show_cursor();
     }
 }
@@ -175,7 +193,7 @@ fn install_panic_hook(log: DiagLog) {
 
         let _ = disable_raw_mode();
         let mut stdout = io::stdout();
-        let _ = execute!(stdout, LeaveAlternateScreen);
+        let _ = execute!(stdout, DisableMouseCapture, LeaveAlternateScreen);
         default_hook(info);
     }));
 }
@@ -248,11 +266,20 @@ fn run_tui(
     loop {
         guard.terminal.draw(|frame| ui::render(frame, app, store))?;
 
-        // 1. Poll keyboard / resize events.
+        // 1. Poll keyboard / mouse / resize events.
         if event::poll(poll_timeout)? {
-            match event::read()? {
-                Event::Key(key) if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
-                    match app.handle_key(key, store) {
+            let effect = match event::read()? {
+                Event::Key(key)
+                    if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
+                {
+                    Some(app.handle_key(key, store))
+                }
+                Event::Mouse(mouse) => Some(app.handle_mouse(mouse, store)),
+                Event::Resize(_, _) => None,
+                _ => None,
+            };
+            if let Some(effect) = effect {
+                match effect {
                         AppEffect::None => {}
                         AppEffect::Quit => break,
                         AppEffect::ForceRescan => {
@@ -307,6 +334,7 @@ fn run_tui(
                                     "decision undone: {}/{} ({})",
                                     posted.board, posted.card_id, posted.summary
                                 ));
+                                app.record_undone_decision();
                                 app.status_message = Some(format!("Undid {}", posted.summary));
                                 app.rebuild(store);
                             }
@@ -581,12 +609,7 @@ fn run_tui(
                                 }
                             }
                         }
-                    }
                 }
-                Event::Resize(_, _) => {
-                    // Next iteration redraws automatically at the new size.
-                }
-                _ => {}
             }
         }
 
