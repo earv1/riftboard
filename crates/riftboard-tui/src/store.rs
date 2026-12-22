@@ -2221,6 +2221,8 @@ mod tests {
             request_name: None,
             link: None,
             name: None,
+            telemetry: false,
+            telemetry_cap_bytes: None,
         })
         .unwrap();
         list.add(BoardEntry {
@@ -2232,6 +2234,8 @@ mod tests {
             request_name: None,
             link: None,
             name: Some("Beta Cached".into()),
+            telemetry: false,
+            telemetry_cap_bytes: None,
         })
         .unwrap();
         list.save(&cfg.riftpipe_config_dir.join(LIST_FILE)).unwrap();
