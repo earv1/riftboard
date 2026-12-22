@@ -15,7 +15,6 @@ async function makeFixture(): Promise<Fixture> {
   const dir = await Deno.makeTempDir();
   const board = createBoard({
     fsOf: (p) => denoFs(`${dir}/${p}`),
-    boardId: () => "fixture",
   });
   await board.initBoard("alpha", "Alpha");
   await board.initBoard("beta", "Beta");
@@ -265,7 +264,7 @@ Deno.test("riftboard done / reopen — move into the Done column and back to the
 
 Deno.test("riftboard reopen — to the first column that isn't Done, even when Done comes first; an error on a Done-only board", async () => {
   await withFixture(async ({ dir }) => {
-    const board = createBoard({ fsOf: (p) => denoFs(`${dir}/${p}`), boardId: () => "fixture" });
+    const board = createBoard({ fsOf: (p) => denoFs(`${dir}/${p}`) });
     await board.initBoard("gamma", "Gamma", ["Done", "Todo", "Doing"]);
     await board.initBoard("solo", "Solo", ["Done"]);
     const g = await board.addCard("gamma", "Done", "g");
@@ -527,7 +526,6 @@ Deno.test("riftboard boards — includes a board only in boards.toml and list wo
     try {
       const b = createBoard({
         fsOf: (p) => denoFs(`${tmp2}/${p}`),
-        boardId: () => "ext",
       });
       await b.initBoard("gamma", "Gamma External");
       await b.addCard("gamma", "Todo", "g1");

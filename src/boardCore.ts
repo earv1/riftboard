@@ -99,8 +99,6 @@ export interface BoardDeps {
   withBatch?<T>(project: string, fn: () => Promise<T>): Promise<T>;
   /** Flush any pending unsettled auto-capture edits (e.g. debounced card.md writes). */
   flushCapture?(project?: string): Promise<void>;
-  /** The board (synced tree) writes land on. */
-  boardId?(): string;
 }
 
 /** `editCard`'s changes; an absent field is left as it is. */
@@ -379,7 +377,7 @@ export function createBoard(deps: BoardDeps) {
   }
 
   /** Flush any pending unsettled auto-capture edits before the page switches boards or goes away. */
-  const flushPendingEdits = async (): Promise<void> => {
+  const flushCapture = async (): Promise<void> => {
     await deps.flushCapture?.();
   };
 
@@ -922,7 +920,7 @@ export function createBoard(deps: BoardDeps) {
     moveCard,
     setTags,
     editCard,
-    flushPendingEdits,
+    flushCapture,
     addComment,
     deleteCard,
     cleanLeftovers,

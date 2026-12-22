@@ -4,14 +4,13 @@
 //
 // One board is live (its link is in `location.hash`; the wasm's active tree holds its files at
 // the root); every other board on this browser's list is read from its local copy, read-only.
-import { read, readBytes, write, writeBytes, list, remove, isDeleted, isFile, boardId, readIn, readBytesIn, listIn, isFileIn, withBatch, flushCapture } from "./fs.ts";
+import { read, readBytes, write, writeBytes, list, remove, isDeleted, isFile, readIn, readBytesIn, listIn, isFileIn, withBatch, flushCapture as fsFlushCapture } from "./fs.ts";
 import { setLiveScope } from "./history/events.ts";
 import { createBoard, type BoardFs } from "./boardCore.ts";
 export { boardColumnsReady, cardsToReread, type LoadedBoard, type LoadedColumns } from "./boardCore.ts";
 import { readOnlyFs, ReadOnlyBoardError, type ReadSide } from "./readOnlyFs.ts";
 export * from "./boardFormat.ts";
 export { TICKETS } from "./ticketRow.ts";
-export { EDIT_SETTLE_MS } from "./editSettle.ts";
 export type { BoardDeps, BoardFs } from "./boardCore.ts";
 export { ReadOnlyBoardError } from "./readOnlyFs.ts";
 
@@ -62,20 +61,19 @@ const api = createBoard({
   },
   flushCapture: async () => {
     if (liveSlug() === null) return;
-    await flushCapture();
+    await fsFlushCapture();
   },
-  boardId,
 });
 export const {
-  getBoard, loadBoard, patchBoard, getCard, getCardDetail, addCard, patchCard, editCard, moveCard, setTags, flushPendingEdits, addComment, deleteCard,
+  getBoard, loadBoard, patchBoard, getCard, getCardDetail, addCard, patchCard, editCard, moveCard, setTags, flushCapture, addComment, deleteCard,
   cleanLeftovers, isArchived, listArchive, getArchivedCardDetail, archiveCard, archiveDone, unarchiveCard,
   listAttachments, addAttachment, readAttachment, deleteAttachment, deleteComment,
   getAllBoards, boardName, backfillBoardName, renameBoard, initBoard, addColumn, renameColumn, moveColumn, removeColumn,
 } = api;
 
 if (typeof window !== "undefined") {
-  window.addEventListener("pagehide", () => void flushPendingEdits());
+  window.addEventListener("pagehide", () => void flushCapture());
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") void flushPendingEdits();
+    if (document.visibilityState === "hidden") void flushCapture();
   });
 }
