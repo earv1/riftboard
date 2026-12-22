@@ -1,7 +1,7 @@
 // End-to-end test of the history view over the real sealed mesh:
 //   - the board-wide Activity panel and per-card History update live on both
 //     peers (no reload), with "You" vs a peer's handle + short id;
-//   - per-keystroke title saves coalesce into ONE card.edit;
+//   - per-keystroke title saves coalesce into ONE title file.update;
 //   - events/* changes never re-render the board (boardRefreshes unchanged);
 //   - malformed event lines from a peer are dropped, not rendered or fatal;
 //   - mesh.merge rows hide behind "Show sync events";
@@ -134,19 +134,20 @@ try {
   }
   console.log("✓ B sees the move into Done live");
 
-  // 5. Rename via per-keystroke live saves → exactly one settled card.edit.
-  const cardId = (await ev(a)).find((e) => e.kind === "card.create" && e.title === "alpha")?.id;
-  if (!cardId) fail("A should have a card.create event for alpha");
+  // 5. Rename via per-keystroke live saves → exactly one settled title file.update.
+  const cardCreate = (await ev(a)).find((e) => e.kind === "file.create" && typeof e.path === "string" && e.path.endsWith("/card.md") && e.heading === "alpha");
+  const cardPath = cardCreate?.path;
+  if (!cardPath) fail("A should have a card file.create event for alpha");
   await a.locator(".card .title-link", { hasText: "alpha" }).click();
   await a.waitForSelector(".drawer .detail-title", { timeout: 8000 });
   await a.locator(".drawer .detail-title").click();
   await a.keyboard.press("End");
   await a.locator(".drawer .detail-title").pressSequentially("-renamed", { delay: 40 });
   await wait(2500);
-  const edits = (await ev(a)).filter((e) => e.kind === "card.edit" && e.field === "title" && e.id === cardId);
-  if (edits.length !== 1) fail(`typing a rename should log exactly 1 title card.edit, got ${edits.length}: ${JSON.stringify(edits)}`);
-  if (edits[0].value !== "alpha-renamed") fail(`the card.edit should carry the final title, got ${JSON.stringify(edits[0])}`);
-  console.log("✓ 8 keystrokes coalesced into 1 card.edit (value alpha-renamed)");
+  const edits = (await ev(a)).filter((e) => e.kind === "file.update" && e.path === cardPath && e.heading?.to);
+  if (edits.length !== 1) fail(`typing a rename should log exactly 1 title file.update, got ${edits.length}: ${JSON.stringify(edits)}`);
+  if (edits[0].heading?.to !== "alpha-renamed") fail(`the file.update should carry the final heading, got ${JSON.stringify(edits[0])}`);
+  console.log("✓ 8 keystrokes coalesced into 1 file.update (heading alpha-renamed)");
 
   // 6. Per-card History in the drawer, newest first.
   const expected = ["commented", "renamed to “alpha-renamed”", "moved from Todo to Done", "created in Todo"];
@@ -295,15 +296,15 @@ try {
   await wait(3000);
   const cEvents = await ev(c);
   if (cEvents.some((e) => e.device === aId)) fail(`late joiner C must read none of A's events, got ${JSON.stringify(cEvents.filter((e) => e.device === aId).slice(0, 3))}`);
-  if (cEvents.some((e) => e.title === "after-claim")) fail("late joiner C must not read the after-claim card.create");
+  if (cEvents.some((e) => e.heading === "after-claim")) fail("late joiner C must not read the after-claim card file.create");
   await c.locator(".activity-toggle").click();
   await c.waitForSelector(".activity", { timeout: 5000 });
   await wait(500);
   if ((await rows(c, ".activity")).some((r) => r.who.includes(aShort))) fail("C's Activity must show no rows from A");
   const bEvents = await ev(b);
   if (bEvents.some((e) => e.kind === "test.secret")) fail("unapproved B must not read A's post-claim test.secret");
-  if (bEvents.some((e) => e.title === "after-claim")) fail("unapproved B must not read A's post-claim card.create");
-  if (!bEvents.some((e) => e.device === aId && e.title === "alpha")) fail("B should still hold A's pre-claim events (it synced before the claim)");
+  if (bEvents.some((e) => e.heading === "after-claim")) fail("unapproved B must not read A's post-claim card file.create");
+  if (!bEvents.some((e) => e.device === aId && e.heading === "alpha")) fail("B should still hold A's pre-claim events (it synced before the claim)");
   console.log(`✓ sealed: claimed board reached C and B, yet C sees 0 of A's events (${cEvents.length} total); unapproved B sees nothing post-claim`);
 
   // Control: once A approves C, the same sealed log opens for C — the absence
@@ -314,7 +315,7 @@ try {
   await approveC.click();
   const cOpen = await until(async () => {
     const evs = await ev(c);
-    return evs.some((e) => e.device === aId && e.kind === "test.secret") && evs.some((e) => e.title === "after-claim");
+    return evs.some((e) => e.device === aId && e.kind === "test.secret") && evs.some((e) => e.heading === "after-claim");
   }, 20000);
   if (!cOpen) fail(`approved C should read A's sealed post-claim events, got kinds ${JSON.stringify([...new Set((await ev(c)).map((e) => e.kind))])}`);
   if (!(await until(async () => (await rows(c, ".activity")).some((r) => r.who.includes(aShort) && r.what === "created “after-claim” in Todo"), 10000))) {
