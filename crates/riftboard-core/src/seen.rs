@@ -172,23 +172,87 @@ pub struct CardEvent {
     pub kind: String,
     #[serde(default)]
     pub id: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub batch: Option<String>,
+}
+
+const AUTO_CAPTURE_KINDS: &[&str] = &[
+    "record.create",
+    "record.update",
+    "record.delete",
+    "file.create",
+    "file.update",
+    "file.delete",
+];
+
+/// Extract the card ID from a `tickets/<id>/<rest>` or `archive/<id>/<rest>` path.
+pub fn card_id_from_path(path: &str) -> Option<&str> {
+    let rest = path
+        .strip_prefix("tickets/")
+        .or_else(|| path.strip_prefix("archive/"))?;
+    let (id, tail) = rest.split_once('/')?;
+    if id.is_empty() || tail.is_empty() {
+        return None;
+    }
+    Some(id)
 }
 
 /// Compute the newest event timestamp per card from devices other than `my_device`.
 ///
-/// Skips events authored by `my_device`, non-card events (missing/empty `id`), and events with
-/// unparseable timestamps. When two events have the exact same millisecond timestamp, the first
-/// one seen is kept.
+/// Supports both legacy card events (`id` set) and auto-captured events (`record.*`/`file.*`
+/// with `path` under `tickets/<id>/*` or `archive/<id>/*`).
+///
+/// Skips events authored by `my_device`, `mesh.*` events, non-card events, bulk column-rename
+/// batches (`board.md` `file.update` paired with `tickets/*/row.toml` `record.update` in the same
+/// `(device, batch)`), and events with unparseable timestamps. When two events have the exact same
+/// millisecond timestamp, the first one seen is kept.
 pub fn last_change_by_others<'a, I>(events: I, my_device: &str) -> BTreeMap<String, String>
 where
     I: IntoIterator<Item = &'a CardEvent>,
 {
+    let items: Vec<&'a CardEvent> = events.into_iter().collect();
+
+    // Identify bulk column-rename batches: any `(device, batch)` containing a `file.update` on `board.md`.
+    let mut board_md_batches: BTreeSet<(&str, &str)> = BTreeSet::new();
+    for ev in &items {
+        if ev.kind == "file.update" && ev.path.as_deref() == Some("board.md") {
+            if let Some(batch) = ev.batch.as_deref().filter(|b| !b.is_empty()) {
+                board_md_batches.insert((ev.device.as_str(), batch));
+            }
+        }
+    }
+
     let mut best: BTreeMap<String, (i64, String)> = BTreeMap::new();
-    for ev in events {
+    for ev in items {
         if ev.device == my_device {
             continue;
         }
-        let Some(id) = ev.id.as_deref().filter(|s| !s.is_empty()) else {
+        if ev.kind.starts_with("mesh.") {
+            continue;
+        }
+        let id = if let Some(id) = ev.id.as_deref().filter(|s| !s.is_empty()) {
+            id
+        } else if AUTO_CAPTURE_KINDS.contains(&ev.kind.as_str()) {
+            let Some(path) = ev.path.as_deref() else {
+                continue;
+            };
+            let Some(card_id) = card_id_from_path(path) else {
+                continue;
+            };
+            if ev.kind == "record.update"
+                && path.starts_with("tickets/")
+                && path.ends_with("/row.toml")
+            {
+                if let Some(batch) = ev.batch.as_deref().filter(|b| !b.is_empty()) {
+                    if board_md_batches.contains(&(ev.device.as_str(), batch)) {
+                        continue;
+                    }
+                }
+            }
+            card_id
+        } else {
             continue;
         };
         let Some(ms) = parse_iso_ms(&ev.ts) else {
@@ -434,36 +498,48 @@ mod tests {
                 device: "me".into(),
                 kind: "card.edit".into(),
                 id: Some("a".into()),
+                path: None,
+                batch: None,
             },
             CardEvent {
                 ts: "2026-12-01T09:00:00.000Z".into(),
                 device: "peer".into(),
                 kind: "card.create".into(),
                 id: Some("a".into()),
+                path: None,
+                batch: None,
             },
             CardEvent {
                 ts: "2026-12-01T09:00:00Z".into(),
                 device: "peer".into(),
                 kind: "card.edit".into(),
                 id: Some("a".into()),
+                path: None,
+                batch: None,
             },
             CardEvent {
                 ts: "2026-12-01T11:00:00.000Z".into(),
                 device: "peer".into(),
                 kind: "comment.add".into(),
                 id: Some("b".into()),
+                path: None,
+                batch: None,
             },
             CardEvent {
                 ts: "2026-12-01T12:00:00.000Z".into(),
                 device: "peer".into(),
                 kind: "board.rename".into(),
                 id: None,
+                path: None,
+                batch: None,
             },
             CardEvent {
                 ts: "junk".into(),
                 device: "peer".into(),
                 kind: "card.edit".into(),
                 id: Some("c".into()),
+                path: None,
+                batch: None,
             },
         ];
         assert_eq!(
@@ -471,6 +547,102 @@ mod tests {
             BTreeMap::from([
                 ("a".into(), "2026-12-01T09:00:00.000Z".into()),
                 ("b".into(), "2026-12-01T11:00:00.000Z".into()),
+            ])
+        );
+    }
+
+    #[test]
+    fn card_id_from_path_extracts_tickets_and_archive_only() {
+        assert_eq!(card_id_from_path("tickets/tk_1/row.toml"), Some("tk_1"));
+        assert_eq!(card_id_from_path("tickets/tk_1/comments/c1.md"), Some("tk_1"));
+        assert_eq!(card_id_from_path("archive/tk_2/card.md"), Some("tk_2"));
+        assert_eq!(card_id_from_path("board.md"), None);
+        assert_eq!(card_id_from_path("tickets//row.toml"), None);
+        assert_eq!(card_id_from_path("tickets/tk_1/"), None);
+        assert_eq!(card_id_from_path("tickets/tk_1"), None);
+    }
+
+    #[test]
+    fn last_change_by_others_handles_auto_capture_mixed_mesh_and_column_rename() {
+        let evs = vec![
+            // Legacy event on card a
+            CardEvent {
+                ts: "2026-12-01T09:00:00.000Z".into(),
+                device: "peer".into(),
+                kind: "card.create".into(),
+                id: Some("a".into()),
+                path: None,
+                batch: None,
+            },
+            // Newer auto-captured event on card a
+            CardEvent {
+                ts: "2026-12-01T10:00:00.000Z".into(),
+                device: "peer".into(),
+                kind: "record.update".into(),
+                id: None,
+                path: Some("tickets/a/row.toml".into()),
+                batch: None,
+            },
+            // Auto-captured archive event on card b
+            CardEvent {
+                ts: "2026-12-01T11:00:00.000Z".into(),
+                device: "peer".into(),
+                kind: "file.create".into(),
+                id: None,
+                path: Some("archive/b/card.md".into()),
+                batch: Some("b_arch".into()),
+            },
+            // Self auto-captured event on card c (must be skipped)
+            CardEvent {
+                ts: "2026-12-01T12:00:00.000Z".into(),
+                device: "me".into(),
+                kind: "file.update".into(),
+                id: None,
+                path: Some("tickets/c/card.md".into()),
+                batch: None,
+            },
+            // mesh.merge pointing at tickets/d/row.toml (must be skipped)
+            CardEvent {
+                ts: "2026-12-01T12:30:00.000Z".into(),
+                device: "peer".into(),
+                kind: "mesh.merge".into(),
+                id: None,
+                path: Some("tickets/d/row.toml".into()),
+                batch: None,
+            },
+            // Bulk column rename batch: board.md + tickets/e/row.toml (must be skipped)
+            CardEvent {
+                ts: "2026-12-01T13:00:00.000Z".into(),
+                device: "peer".into(),
+                kind: "file.update".into(),
+                id: None,
+                path: Some("board.md".into()),
+                batch: Some("b_col".into()),
+            },
+            CardEvent {
+                ts: "2026-12-01T13:00:00.000Z".into(),
+                device: "peer".into(),
+                kind: "record.update".into(),
+                id: None,
+                path: Some("tickets/e/row.toml".into()),
+                batch: Some("b_col".into()),
+            },
+            // Different batch on card e (must NOT be skipped)
+            CardEvent {
+                ts: "2026-12-01T14:00:00.000Z".into(),
+                device: "peer".into(),
+                kind: "record.update".into(),
+                id: None,
+                path: Some("tickets/f/row.toml".into()),
+                batch: Some("b_other".into()),
+            },
+        ];
+        assert_eq!(
+            last_change_by_others(&evs, "me"),
+            BTreeMap::from([
+                ("a".into(), "2026-12-01T10:00:00.000Z".into()),
+                ("b".into(), "2026-12-01T11:00:00.000Z".into()),
+                ("f".into(), "2026-12-01T14:00:00.000Z".into()),
             ])
         );
     }

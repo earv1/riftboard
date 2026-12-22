@@ -6,6 +6,7 @@
 
 pub mod assignee;
 pub mod board_format;
+pub mod capture;
 pub mod decisions;
 pub mod reload;
 pub mod seen;
