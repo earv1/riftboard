@@ -32,6 +32,10 @@ export const MAX_HEADING_CHARS = 256;
 export const MAX_SECTIONS = 64;
 /** Maximum Unicode scalar values kept per Markdown section heading. */
 export const MAX_SECTION_CHARS = 128;
+/** Maximum top-level unordered list items kept in Markdown `list_items`. */
+export const MAX_LIST_ITEMS = 64;
+/** Maximum Unicode scalar values kept per Markdown list item. */
+export const MAX_LIST_ITEM_CHARS = 128;
 /** Maximum Unicode scalar values kept in any captured string field value. */
 export const MAX_VALUE_CHARS = 256;
 /** Maximum number of structural field keys emitted in one event payload. */
@@ -57,6 +61,7 @@ export type CaptureValue =
 export interface MarkdownOptions {
   heading?: boolean;
   sections?: boolean;
+  list_items?: boolean;
   frontmatter?: boolean;
 }
 
@@ -89,6 +94,7 @@ export interface MarkdownSnapshot {
   kind: "markdown";
   heading: string | null;
   sections: string[];
+  list_items: string[];
   frontmatter: Map<string, CaptureValue>;
   bodyHash: string;
   bytes: number;
@@ -663,6 +669,7 @@ export function extractMarkdownSnapshot(bytes: Uint8Array, opts: MarkdownOptions
 
   let heading: string | null = null;
   const sections: string[] = [];
+  const list_items: string[] = [];
   const bodyChunks: string[] = [];
   let fence: [string, number] | null = null;
 
@@ -711,6 +718,20 @@ export function extractMarkdownSnapshot(bytes: Uint8Array, opts: MarkdownOptions
       }
     }
 
+    if (opts.list_items) {
+      const rest = line.startsWith("- ") ? line.slice(2) : line.startsWith("* ") ? line.slice(2) : null;
+      if (rest !== null) {
+        const item = rest.trim();
+        if (item.length > 0) {
+          if (list_items.length < MAX_LIST_ITEMS) {
+            list_items.push(truncateChars(item, MAX_LIST_ITEM_CHARS));
+          }
+          afterStrippedHeading = true;
+          continue;
+        }
+      }
+    }
+
     if (line.trim().length === 0) {
       if (!afterStrippedHeading && hasBody) pendingBlanks += 1;
       continue;
@@ -729,6 +750,7 @@ export function extractMarkdownSnapshot(bytes: Uint8Array, opts: MarkdownOptions
     kind: "markdown",
     heading,
     sections,
+    list_items,
     frontmatter,
     bodyHash: sha256Hex(UTF8_ENCODER.encode(bodyChunks.join(""))),
     bytes: bytes.byteLength,
@@ -883,6 +905,7 @@ export function diffSnapshots(
     payload = { bytes: after.bytes };
     if (opts.heading && after.heading !== null) payload.heading = after.heading;
     if (opts.sections && after.sections.length > 0) payload.sections = [...after.sections];
+    if (opts.list_items && after.list_items.length > 0) payload.listItems = [...after.list_items];
     if (opts.frontmatter) {
       const fm = filterAndCapFields(after.frontmatter, ignoreFields);
       if (Object.keys(fm).length > 0) payload.frontmatter = fm;
@@ -899,6 +922,9 @@ export function diffSnapshots(
     if (opts.sections && !arraysEqual(before.sections, after.sections)) {
       payload.sections = { from: [...before.sections], to: [...after.sections] };
     }
+    if (opts.list_items && !arraysEqual(before.list_items, after.list_items)) {
+      payload.listItems = { from: [...before.list_items], to: [...after.list_items] };
+    }
     if (opts.frontmatter) {
       const fmDiff = diffFieldMaps(before.frontmatter, after.frontmatter, ignoreFields);
       if (fmDiff !== null) payload.frontmatter = fmDiff;
@@ -914,6 +940,7 @@ export function diffSnapshots(
     payload = {};
     if (opts.heading && before.heading !== null) payload.heading = before.heading;
     if (opts.sections && before.sections.length > 0) payload.sections = [...before.sections];
+    if (opts.list_items && before.list_items.length > 0) payload.listItems = [...before.list_items];
   } else if (before === null && after !== null && after.kind === "blob") {
     kind = KIND_FILE_CREATE;
     payload = { bytes: after.bytes };

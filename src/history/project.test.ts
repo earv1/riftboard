@@ -316,6 +316,88 @@ Deno.test("projectEvents — column add, move, remove, rename (suppresses bulk r
   assert.deepEqual(projectSingleEvent(manual), [manual]);
 });
 
+Deno.test("projectEvents — listItems on board.md for column add, remove, move, rename, and board create/rename", () => {
+  // column.add via listItems
+  assert.deepEqual(
+    projectSingleEvent(
+      ev("file.update", {
+        path: "board.md",
+        listItems: { from: ["Todo", "Done"], to: ["Todo", "Doing", "Done"] },
+      }),
+    ),
+    [ev("column.add", { column: "Doing" })],
+  );
+
+  // column.remove via listItems
+  assert.deepEqual(
+    projectSingleEvent(
+      ev("file.update", {
+        path: "board.md",
+        listItems: { from: ["Todo", "Doing", "Done"], to: ["Todo", "Done"] },
+      }),
+    ),
+    [ev("column.remove", { column: "Doing" })],
+  );
+
+  // column.move via listItems
+  assert.deepEqual(
+    projectSingleEvent(
+      ev("file.update", {
+        path: "board.md",
+        listItems: { from: ["Todo", "Doing", "Review", "Done"], to: ["Todo", "Review", "Done", "Doing"] },
+      }),
+    ),
+    [ev("column.move", { column: "Doing", to: 3 })],
+  );
+
+  // column.rename batch via listItems suppresses matching row.toml column updates
+  const renameBatch: HistoryEvent[] = [
+    ev("file.update", {
+      path: "board.md",
+      batch: "b-col-li",
+      listItems: { from: ["Todo", "Doing", "Done"], to: ["Todo", "In Progress", "Done"] },
+    }),
+    ev("record.update", {
+      path: "tickets/tk_1/row.toml",
+      batch: "b-col-li",
+      set: { column: { from: "Doing", to: "In Progress" } },
+    }),
+  ];
+  assert.deepEqual(projectEvents(renameBatch), [
+    ev("column.rename", { from: "Doing", to: "In Progress", cards: 1 }),
+  ]);
+
+  // Batched board.create with listItems
+  const createBatch: HistoryEvent[] = [
+    ev("record.create", { path: "riftpipe-board.toml", batch: "b-init-li", fields: { name: "Roadmap" } }),
+    ev("file.create", { path: "board.md", batch: "b-init-li", bytes: 40, heading: "Roadmap", listItems: ["Todo", "Done"] }),
+  ];
+  assert.deepEqual(projectEvents(createBatch), [
+    ev("board.create", { name: "Roadmap", columns: ["Todo", "Done"] }),
+  ]);
+
+  // Batched board.rename where board.md also changed listItems keeps the column diff
+  const renameAndCol: HistoryEvent[] = [
+    ev("record.update", { path: "riftpipe-board.toml", batch: "b-ren-li", set: { name: { from: "Q1", to: "Q2" } } }),
+    ev("file.update", {
+      path: "board.md",
+      batch: "b-ren-li",
+      heading: { from: "Q1", to: "Q2" },
+      listItems: { from: ["Todo", "Done"], to: ["Todo", "Review", "Done"] },
+    }),
+  ];
+  assert.deepEqual(projectEvents(renameAndCol), [
+    ev("board.rename", { name: "Q2" }),
+    ev("column.add", { column: "Review" }),
+  ]);
+
+  // Standalone board.md file.create with listItems
+  assert.deepEqual(
+    projectSingleEvent(ev("file.create", { path: "board.md", heading: "My Board", listItems: ["Backlog"] })),
+    [ev("board.create", { name: "My Board", columns: ["Backlog"] })],
+  );
+});
+
 Deno.test("projectEvents — board.create and board.rename (batched and standalone)", () => {
   // Batched board.create
   const createBatch: HistoryEvent[] = [

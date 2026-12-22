@@ -15,8 +15,8 @@ notify = "8"
 ratatui = "0.29"
 riftboard-core = { path = "../riftboard-core" }
 # riftpipe v0.1.19's `tree` + `manifest` features reference `sync::mesh` and `sync::tree::is_change` (`http-server`).
-riftpipe = { git = "https://github.com/earv1/riftpipe", tag = "v0.1.25", default-features = false, features = ["tree", "manifest", "events", "mesh", "http-server"] }
-riftpipe-core = { git = "https://github.com/earv1/riftpipe", tag = "v0.1.25", features = ["manifest"] }
+riftpipe = { git = "https://github.com/earv1/riftpipe", tag = "v0.1.26", default-features = false, features = ["tree", "manifest", "events", "mesh", "http-server"] }
+riftpipe-core = { git = "https://github.com/earv1/riftpipe", tag = "v0.1.26", features = ["manifest"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "1.2", default-features = false, features = ["std", "parse", "display", "serde"] }

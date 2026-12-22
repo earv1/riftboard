@@ -20,6 +20,8 @@ import {
   MAX_FRONTMATTER_BYTES,
   MAX_HEADING_CHARS,
   MAX_KV_TOML_BYTES,
+  MAX_LIST_ITEM_CHARS,
+  MAX_LIST_ITEMS,
   MAX_VALUE_CHARS,
   type CaptureConfig,
   type CaptureRule,
@@ -247,6 +249,71 @@ Deno.test("markdown — heading, sections, frontmatter, fenced code blocks, and 
   // Long heading truncated to MAX_HEADING_CHARS
   const longH = extractMarkdownSnapshot(enc(`# ${"h".repeat(MAX_HEADING_CHARS + 50)}\n`), { heading: true });
   assert.equal(longH.heading?.length, MAX_HEADING_CHARS);
+});
+
+Deno.test("markdown — list_items extraction, fencing, bodyChanged isolation, and caps", () => {
+  const opts = { heading: true, sections: false, list_items: true, frontmatter: false };
+  const rule: CaptureRule = { pattern: "board.md", format: { markdown: opts } };
+
+  const doc1 = [
+    "# Board",
+    "",
+    "- Todo",
+    "* Doing",
+    "  - nested sub-bullet",
+    "\t* tabbed sub-bullet",
+    "-   ",
+    "",
+    "```md",
+    "- fenced bullet",
+    "* fenced star",
+    "```",
+    "",
+    "- Done",
+  ].join("\n") + "\n";
+
+  const s1 = extractMarkdownSnapshot(enc(doc1), opts);
+  assert.equal(s1.heading, "Board");
+  assert.deepEqual(s1.list_items, ["Todo", "Doing", "Done"]);
+
+  // Create emits listItems
+  const created = diffSnapshots(null, s1, rule, "", "board.md", undefined, {});
+  assert.ok(created !== null);
+  assert.equal(created.kind, KIND_FILE_CREATE);
+  assert.deepEqual(created.payload, { bytes: enc(doc1).byteLength, heading: "Board", listItems: ["Todo", "Doing", "Done"] });
+
+  // List-only change emits listItems diff without bodyChanged
+  const doc2 = doc1.replace("* Doing", "* In Progress") + "- Archived\n";
+  const s2 = extractMarkdownSnapshot(enc(doc2), opts);
+  const updList = diffSnapshots(s1, s2, rule, "", "board.md", undefined, {});
+  assert.ok(updList !== null);
+  assert.equal(updList.kind, KIND_FILE_UPDATE);
+  assert.deepEqual(updList.payload, {
+    listItems: { from: ["Todo", "Doing", "Done"], to: ["Todo", "In Progress", "Done", "Archived"] },
+  });
+
+  // Editing an indented sub-bullet sets bodyChanged without touching listItems
+  const doc3 = doc2.replace("  - nested sub-bullet", "  - edited nested sub-bullet");
+  const s3 = extractMarkdownSnapshot(enc(doc3), opts);
+  const updSub = diffSnapshots(s2, s3, rule, "", "board.md", undefined, {});
+  assert.ok(updSub !== null);
+  assert.equal(updSub.kind, KIND_FILE_UPDATE);
+  assert.deepEqual(updSub.payload, { bodyChanged: true });
+
+  // Delete carries last-known listItems
+  const deleted = diffSnapshots(s3, null, rule, "", "board.md", undefined, {});
+  assert.ok(deleted !== null);
+  assert.equal(deleted.kind, KIND_FILE_DELETE);
+  assert.deepEqual(deleted.payload, { heading: "Board", listItems: ["Todo", "In Progress", "Done", "Archived"] });
+
+  // Caps enforcement: MAX_LIST_ITEMS and MAX_LIST_ITEM_CHARS
+  const manyLines: string[] = [];
+  for (let i = 0; i < MAX_LIST_ITEMS + 20; i++) {
+    manyLines.push(`- i${i}_${"é".repeat(MAX_LIST_ITEM_CHARS + 10)}`);
+  }
+  const capped = extractMarkdownSnapshot(enc(manyLines.join("\n") + "\n"), { list_items: true });
+  assert.equal(capped.list_items.length, MAX_LIST_ITEMS);
+  assert.ok(capped.list_items.every((item) => Array.from(item).length === MAX_LIST_ITEM_CHARS));
 });
 
 Deno.test("blob — create, identical-bytes no-op, update, and delete", () => {

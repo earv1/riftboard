@@ -273,7 +273,7 @@ export function projectSingleEvent(e: HistoryEvent): HistoryEvent[] {
           out.push(withProvenance(e, "card.edit", { id, field: "description" }));
         }
         if (out.length > 0) return out;
-        if (e.frontmatter !== undefined || e.sections !== undefined) return [e];
+        if (e.frontmatter !== undefined || e.sections !== undefined || e.listItems !== undefined) return [e];
         return [];
       }
       if (e.kind === "file.delete") {
@@ -308,12 +308,12 @@ export function projectSingleEvent(e: HistoryEvent): HistoryEvent[] {
   if (path === "board.md") {
     if (e.kind === "file.create") {
       const name = asString(e.heading) ?? "?";
-      const columns = asStringArray(e.sections) ?? [];
+      const columns = asStringArray(e.listItems) ?? asStringArray(e.sections) ?? [];
       return [withProvenance(e, "board.create", { name, columns })];
     }
     if (e.kind === "file.update") {
       const out: HistoryEvent[] = [];
-      const sec = asRecord(e.sections);
+      const sec = asRecord(e.listItems) ?? asRecord(e.sections);
       const from = asStringArray(sec?.from);
       const to = asStringArray(sec?.to);
       let multiColumnEdit = false;
@@ -383,12 +383,12 @@ function projectBatch(group: HistoryEvent[]): HistoryEvent[] {
   const out: HistoryEvent[] = [];
   const consumed = new Set<number>();
 
-  // 1. Column rename batch: board.md sections rename (or bodyChanged with uniform card column moves)
+  // 1. Column rename batch: board.md listItems/sections rename (or bodyChanged with uniform card column moves)
   //    + 0..N tickets/*/row.toml column updates.
   for (let i = 0; i < group.length; i++) {
     const e = group[i];
     if (e.kind !== "file.update" || e.path !== "board.md") continue;
-    const sec = asRecord(e.sections);
+    const sec = asRecord(e.listItems) ?? asRecord(e.sections);
     const from = asStringArray(sec?.from);
     const to = asStringArray(sec?.to);
     const diff = from && to ? diffColumns(from, to) : null;
@@ -475,7 +475,7 @@ function projectBatch(group: HistoryEvent[]): HistoryEvent[] {
         if (j === i || consumed.has(j)) continue;
         const bm = group[j];
         if (bm.path === "board.md" && bm.kind === "file.create") {
-          const secs = asStringArray(bm.sections);
+          const secs = asStringArray(bm.listItems) ?? asStringArray(bm.sections);
           if (secs) columns = secs;
           consumed.add(j);
           break;
@@ -505,7 +505,7 @@ function projectBatch(group: HistoryEvent[]): HistoryEvent[] {
         if (j === i || consumed.has(j)) continue;
         const bm = group[j];
         if (bm.path === "board.md" && bm.kind === "file.update") {
-          const sec = asRecord(bm.sections);
+          const sec = asRecord(bm.listItems) ?? asRecord(bm.sections);
           const from = asStringArray(sec?.from);
           const to = asStringArray(sec?.to);
           if (from && to && !arraysEqual(from, to)) {

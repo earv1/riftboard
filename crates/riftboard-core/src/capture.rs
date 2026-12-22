@@ -22,11 +22,13 @@ pub fn riftboard_capture_config(
     let card_md = CaptureFormat::Markdown(MarkdownOptions {
         heading: true,
         sections: false,
+        list_items: false,
         frontmatter: false,
     });
     let board_md = CaptureFormat::Markdown(MarkdownOptions {
         heading: true,
         sections: true,
+        list_items: true,
         frontmatter: false,
     });
     let ignore_pos = vec!["position".to_string()];
@@ -146,6 +148,7 @@ mod tests {
             CaptureFormat::Markdown(MarkdownOptions {
                 heading: true,
                 sections: false,
+                list_items: false,
                 frontmatter: false,
             })
         );
@@ -185,6 +188,7 @@ mod tests {
             CaptureFormat::Markdown(MarkdownOptions {
                 heading: true,
                 sections: true,
+                list_items: true,
                 frontmatter: false,
             })
         );

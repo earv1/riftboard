@@ -502,7 +502,7 @@ Deno.test("initBoard — writes toml and board.md, keeps an existing board.md, l
   assert.equal(n1, "Alpha");
   assert.equal(fs.files.get("alpha/riftpipe-board.toml"), 'name = "Alpha"\n');
   assert.equal(fs.files.get("alpha/board.md"), "# Alpha\n\n- Todo\n- Done\n");
-  assert.deepEqual(events()[0], { kind: "board.create", data: { name: "Alpha" }, project: "alpha" });
+  assert.deepEqual(events()[0], { kind: "board.create", data: { name: "Alpha", columns: ["Todo", "Done"] }, project: "alpha" });
 
   clearEvents();
   const n2 = await b.initBoard("beta", "Beta");
@@ -1245,7 +1245,7 @@ Deno.test("addColumn — before Done in board.md, other lines kept; logs column.
   assert.deepEqual(await b.addColumn("alpha", "  Review "), ["Todo", "Doing", "Review", "Done"]);
   const after = "# Alpha\n\nrepo: earv1/riftpipe\n\n- Todo\n- Doing\n- Review\n- Done\n";
   assert.equal(fs.files.get("alpha/board.md"), after);
-  assert.deepEqual(events(), [{ kind: "file.update", data: { path: "board.md", bodyChanged: true }, project: "alpha" }]);
+  assert.deepEqual(events(), [{ kind: "column.add", data: { column: "Review" }, project: "alpha" }]);
   clearEvents();
   await assert.rejects(() => b.addColumn("alpha", "review"), /there is already a column “Review”/);
   assert.equal(fs.files.get("alpha/board.md"), after);
@@ -1276,12 +1276,12 @@ Deno.test("moveColumn — reorders board.md, logs column.move; removeColumn — 
   clearEvents();
   assert.deepEqual(await b.moveColumn("alpha", "Done", 0), ["Done", "Todo", "Doing"]);
   assert.equal(fs.files.get("alpha/board.md"), "# Alpha\n\n- Done\n- Todo\n- Doing\n");
-  assert.deepEqual(events(), [{ kind: "file.update", data: { path: "board.md", bodyChanged: true }, project: "alpha" }]);
+  assert.deepEqual(events(), [{ kind: "column.move", data: { column: "Done", to: 0 }, project: "alpha" }]);
   clearEvents();
   await assert.rejects(() => b.removeColumn("alpha", "Doing"), /“Doing” still holds a card: move or archive it first/);
   assert.deepEqual(await b.removeColumn("alpha", "Todo"), ["Done", "Doing"]);
   assert.equal(fs.files.get("alpha/board.md"), "# Alpha\n\n- Done\n- Doing\n");
-  assert.deepEqual(events(), [{ kind: "file.update", data: { path: "board.md", bodyChanged: true }, project: "alpha" }]);
+  assert.deepEqual(events(), [{ kind: "column.remove", data: { column: "Todo" }, project: "alpha" }]);
 });
 
 Deno.test("column edits — no board.md yet (still syncing): each throws and writes nothing", async () => {

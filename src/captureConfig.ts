@@ -38,13 +38,13 @@ export function riftboardCaptureConfig(opts?: {
       { pattern: "archive/*/row.toml", format: "record", ignore_fields: ["position"], settle_ms: 0, max_wait_ms: 0 },
       {
         pattern: "tickets/*/card.md",
-        format: { markdown: { heading: true, sections: false, frontmatter: false } },
+        format: { markdown: { heading: true, sections: false, list_items: false, frontmatter: false } },
         settle_ms: cardSettleMs,
         max_wait_ms: cardMaxWaitMs,
       },
       {
         pattern: "archive/*/card.md",
-        format: { markdown: { heading: true, sections: false, frontmatter: false } },
+        format: { markdown: { heading: true, sections: false, list_items: false, frontmatter: false } },
         settle_ms: 0,
         max_wait_ms: 0,
       },
@@ -54,7 +54,7 @@ export function riftboardCaptureConfig(opts?: {
       { pattern: "archive/*/attachments/*", format: "blob", settle_ms: 0, max_wait_ms: 0 },
       {
         pattern: "board.md",
-        format: { markdown: { heading: true, sections: true, frontmatter: false } },
+        format: { markdown: { heading: true, sections: true, list_items: true, frontmatter: false } },
         settle_ms: 0,
         max_wait_ms: 0,
       },
