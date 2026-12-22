@@ -25,7 +25,9 @@ use riftboard_core::decisions::{
     resolves_last_open_decision, DecisionBlock,
 };
 use riftboard_core::reload::{plan_reload, ReloadPlan};
-use riftboard_core::seen::{is_changed, last_change_by_others, parse_iso_ms, CardEvent, SeenStore};
+use riftboard_core::seen::{
+    is_changed, last_change_by_card, last_change_by_others, parse_iso_ms, CardEvent, SeenStore,
+};
 use riftboard_core::subtasks::{parse_subtasks, set_subtask_done_matching};
 use riftboard_core::tags::{clean_tags, tag_changes, TagChanges, OWNER_DECISION};
 use riftboard_core::views::{CardViewItem, TuiConfig};
@@ -374,7 +376,7 @@ impl BoardStore {
         };
         let events = read_card_events(&board.dir);
         let other_changes = last_change_by_others(&events, &self.device_id);
-        let all_updates = latest_event_by_card(&events);
+        let all_updates = last_change_by_card(&events);
         let seen_state = self.seen.boards.get(&board.seen_key);
 
         for id in card_ids {
@@ -1811,7 +1813,7 @@ fn load_board_data(
 
     let events = read_card_events(&disc.dir);
     let other_changes = last_change_by_others(&events, my_device_id);
-    let all_updates = latest_event_by_card(&events);
+    let all_updates = last_change_by_card(&events);
     let seen_state = seen.boards.get(&seen_key);
 
     let cards = load_cards_dir(
@@ -2019,25 +2021,6 @@ fn read_card_events(board_dir: &Path) -> Vec<CardEvent> {
         .into_iter()
         .filter_map(|v| serde_json::from_value::<CardEvent>(v).ok())
         .collect()
-}
-
-fn latest_event_by_card(events: &[CardEvent]) -> BTreeMap<String, String> {
-    let mut best: BTreeMap<String, (i64, String)> = BTreeMap::new();
-    for ev in events {
-        let Some(id) = ev.id.as_deref().filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        let Some(ms) = parse_iso_ms(&ev.ts) else {
-            continue;
-        };
-        match best.get(id) {
-            Some((prev_ms, _)) if ms <= *prev_ms => {}
-            _ => {
-                best.insert(id.to_string(), (ms, ev.ts.clone()));
-            }
-        }
-    }
-    best.into_iter().map(|(k, (_, ts))| (k, ts)).collect()
 }
 
 /// Pick a non-colliding comment filename inside `comments_dir`.
@@ -2729,6 +2712,15 @@ mod tests {
             Some("2026-12-20T15:00:06.000Z")
         );
 
+        // Verify Store's updated timestamp reflects auto-captured events (not legacy id-only).
+        assert_eq!(
+            store.get_card("alpha", &created_id).unwrap().updated.as_deref(),
+            Some("2026-12-20T15:00:07.000Z")
+        );
+        assert_eq!(
+            store.get_card("alpha", "tk_01").unwrap().updated.as_deref(),
+            Some("2026-12-20T15:00:06.000Z")
+        );
         for ev in &events {
             assert_eq!(ev.get("author").and_then(|v| v.as_str()), Some("tester"));
             assert_eq!(ev.get("client").and_then(|v| v.as_str()), Some("tui"));

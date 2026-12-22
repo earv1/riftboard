@@ -212,6 +212,28 @@ pub fn last_change_by_others<'a, I>(events: I, my_device: &str) -> BTreeMap<Stri
 where
     I: IntoIterator<Item = &'a CardEvent>,
 {
+    last_change_by_card_filtered(events, Some(my_device))
+}
+
+/// Compute the newest event timestamp per card across all devices (including this device).
+///
+/// Supports both legacy card events (`id` set) and auto-captured events (`record.*`/`file.*`
+/// with `path` under `tickets/<id>/*` or `archive/<id>/*`), skipping `mesh.*` events, non-card
+/// events, and bulk column-rename batches.
+pub fn last_change_by_card<'a, I>(events: I) -> BTreeMap<String, String>
+where
+    I: IntoIterator<Item = &'a CardEvent>,
+{
+    last_change_by_card_filtered(events, None)
+}
+
+fn last_change_by_card_filtered<'a, I>(
+    events: I,
+    skip_device: Option<&str>,
+) -> BTreeMap<String, String>
+where
+    I: IntoIterator<Item = &'a CardEvent>,
+{
     let items: Vec<&'a CardEvent> = events.into_iter().collect();
 
     // Identify bulk column-rename batches: any `(device, batch)` containing a `file.update` on `board.md`.
@@ -226,7 +248,7 @@ where
 
     let mut best: BTreeMap<String, (i64, String)> = BTreeMap::new();
     for ev in items {
-        if ev.device == my_device {
+        if skip_device.is_some_and(|d| ev.device == d) {
             continue;
         }
         if ev.kind.starts_with("mesh.") {
@@ -642,6 +664,15 @@ mod tests {
             BTreeMap::from([
                 ("a".into(), "2026-12-01T10:00:00.000Z".into()),
                 ("b".into(), "2026-12-01T11:00:00.000Z".into()),
+                ("f".into(), "2026-12-01T14:00:00.000Z".into()),
+            ])
+        );
+        assert_eq!(
+            last_change_by_card(&evs),
+            BTreeMap::from([
+                ("a".into(), "2026-12-01T10:00:00.000Z".into()),
+                ("b".into(), "2026-12-01T11:00:00.000Z".into()),
+                ("c".into(), "2026-12-01T12:00:00.000Z".into()),
                 ("f".into(), "2026-12-01T14:00:00.000Z".into()),
             ])
         );
