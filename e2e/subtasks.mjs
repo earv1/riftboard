@@ -232,6 +232,14 @@ try {
       }
       // A recent edit of a long-created card: its newest event counts.
       lines.push(JSON.stringify({ ts: new Date(now - DAY / 2).toISOString(), device, kind: "card.edit", id: "tk_stale0005", field: "title", value: "nine days, then edited" }));
+      await window.riftpipe.flushCapture();
+      // Drop auto-captured creation events for the seeded cards so only the backdated peer log counts.
+      const localPath = `events/${window.riftpipe.deviceId()}.jsonl`;
+      const localLog = await window.riftpipe.readFile(localPath);
+      if (localLog) {
+        const kept = localLog.split("\n").filter((l) => !l.includes("tk_stale")).join("\n");
+        await window.riftpipe.writeFile(localPath, kept);
+      }
       await window.riftpipe.writeFile(`events/${device}.jsonl`, lines.join("\n") + "\n");
     }, { seed, now, device, DAY });
     await tile("ten days").locator(".stale.very").waitFor({ timeout: TIMEOUT });

@@ -58,8 +58,11 @@ export async function readBytes(path: string): Promise<Uint8Array | null> {
 /** Write raw bytes to `path` on the synced tree (persisted + pushed; a `.png` merges as a tile
  *  image, other binaries last-writer-wins), then fire a local change event. Resolves to
  *  `false` when the file is kept here but won't sync (a `.png` that isn't a decodable PNG). */
+let hasPendingCapture = false;
+
 export async function writeBytes(path: string, data: Uint8Array): Promise<boolean> {
   await ready();
+  hasPendingCapture = true;
   const synced = await wasmWriteFileBytes(path, data);
   fireChanged(path);
   return synced;
@@ -72,6 +75,7 @@ export async function writeBytes(path: string, data: Uint8Array): Promise<boolea
  */
 export async function write(path: string, content: string): Promise<void> {
   await ready();
+  hasPendingCapture = true;
   await measured("fs:write", () => wasmWriteFile(path, content));
   fireChanged(path);
 }
@@ -80,6 +84,7 @@ export async function write(path: string, content: string): Promise<void> {
  *  delete to peers), then fire a local change event. `false` if no file was there. */
 export async function remove(path: string): Promise<boolean> {
   await ready();
+  hasPendingCapture = true;
   const ok = await wasmDeleteFile(path);
   fireChanged(path);
   return ok;
@@ -198,7 +203,11 @@ export async function withBatch<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 // Flush any pending unsettled auto-capture edits (e.g. `tickets/*/card.md` debounce).
+// Skip WASM when this tab has not written anything — `flushAutoCapture()` resolves the active board
+// via `page_board_topic()`, which would mint a board secret on a fresh invite page during reload.
 export async function flushCapture(): Promise<void> {
+  if (!hasPendingCapture) return;
+  hasPendingCapture = false;
   await ready();
   await wasmFlushAutoCapture();
 }

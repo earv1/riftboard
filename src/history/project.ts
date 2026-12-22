@@ -164,6 +164,10 @@ function projectRowUpdate(e: HistoryEvent, id: string): HistoryEvent[] {
     out.push(withProvenance(e, "card.move", { id, from: fromCol ?? "Unknown", to: toCol }));
   }
 
+  // A row losing its `column` field was wiped or corrupted — don't project
+  // its removed fields as intentional unassign/untag edits (preserves lastKnownRow).
+  if (removedMap && "column" in removedMap) return [e];
+
   // 2. Tag changes
   const addedSet = new Set<string>();
   const removedSet = new Set<string>();

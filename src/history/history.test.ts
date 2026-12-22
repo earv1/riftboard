@@ -540,4 +540,16 @@ Deno.test("dual-read helpers — eventCardId, isCardEvent, cardHistory, commentW
       ["tk_auto", "2026-12-20T09:03:00Z"],
     ]),
   );
+  // Wiped row.toml (column removed alongside assignee) must not clear lastKnownRow's assignee.
+  const withWipe: HistoryEvent[] = [
+    ...raw,
+    {
+      ts: "2026-12-20T11:00:00Z",
+      device: "peer",
+      kind: "record.update",
+      path: "tickets/tk_auto/row.toml",
+      removed: { column: "Backlog", assignee: "alice", done: false },
+    },
+  ];
+  assert.deepEqual(lastKnownRow(withWipe, "tk_auto"), { column: "Backlog", assignee: "alice" });
 });

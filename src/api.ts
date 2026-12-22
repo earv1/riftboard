@@ -52,7 +52,7 @@ import {
 } from "../wasm/pkg/kanban_wasm.js";
 import type { BoardInvite, InviteAskState, InviteRequest, InviteTarget } from "./invites/invite.ts";
 import type { ServerHeadCheck } from "./server.ts";
-import { isDeleted, list, listQuarantine, read, ready, remove, restoreQuarantine, walAppend, walEntries, watch, write } from "./fs.ts";
+import { flushCapture, isDeleted, list, listQuarantine, read, ready, remove, restoreQuarantine, walAppend, walEntries, watch, write } from "./fs.ts";
 import { logEvent, readEvents } from "./history/events.ts";
 import { parseSiteConfig, type SiteConfig } from "./siteConfig.ts";
 
@@ -301,6 +301,7 @@ export function onAuthChange(cb: () => void): void {
   // Anti-entropy + outbound-queue counters (diagnostics; see the lib's `meshStats`).
   meshStats: () => JSON.parse(wasmMeshStats()),
   logEvent: (kind: string, data: Record<string, unknown> = {}, project?: string) => logEvent(kind, data, project),
+  flushCapture: () => flushCapture(),
   listDir: (p: string) => list(p),
   readFile: (p: string) => read(p),
   writeFile: (p: string, text: string) => write(p, text),

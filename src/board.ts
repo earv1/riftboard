@@ -60,7 +60,10 @@ const api = createBoard({
     if (project !== liveSlug()) throw new ReadOnlyBoardError(project);
     return await withBatch(fn);
   },
-  flushCapture,
+  flushCapture: async () => {
+    if (liveSlug() === null) return;
+    await flushCapture();
+  },
   boardId,
 });
 export const {
