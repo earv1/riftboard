@@ -93,6 +93,6 @@ the same deploy stage `fastloop.sh` runs, pointed at a tag already in the regist
 ## The image
 
 `deploy/riftboard.Dockerfile` never compiles anything: it's built `FROM` the artifacts a passing gate
-handed back (`riftpipe`, `riftboard-layout.sh`, the `web` bundle), so the image holds exactly what the
+handed back (`riftboard-sync`, `riftpipe`, `riftboard-layout.sh`, the `web` bundle), so the image holds exactly what the
 gate tested. `/version.txt` in the image is the riftboard commit it was built from (`curl
 https://riftboard.<tailnet>/version.txt`), not a riftpipe commit.

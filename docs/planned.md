@@ -110,7 +110,7 @@ A working vertical slice over a board *directory* (no SQLite, no new sync engine
   board switcher (`?b=<slug>`), **New board** / **Add board**, one live board
   per tab, and the **All** view (`?view=all`, reading other boards' OPFS copies
   read-only). Native devices keep `~/.config/riftpipe/boards.toml` via
-  `riftpipe boards host|join|list|link|remove|run|status` (one OS thread per
+  `riftboard-sync boards host|join|list|link|remove|run|status` (one OS thread per
   board in `boards run`, secrets sealed under a device master key). See the
   [README](../README.md#boards-one-tree-per-board).
 - **Join-only sites:** a `config.json` beside `index.html` with

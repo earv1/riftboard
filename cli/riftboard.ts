@@ -1,5 +1,5 @@
 // riftboard — the kanban CLI for coding agents. Reads and writes LOCAL board dirs (the ones
-// `riftpipe boards run` keeps in sync); never talks to a server. Same domain code as the web app
+// `riftboard-sync boards run` keeps in sync); never talks to a server. Same domain code as the web app
 // (src/boardCore.ts), so it writes the exact files the browser writes.
 import { createBoard } from "../src/boardCore.ts";
 import { BOARD_NAME_FILE } from "../src/boardName.ts";
@@ -295,7 +295,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
   }
   if (!dirExists && listEntries.length === 0) {
     io.err(
-      `riftboard: ${resolved.dir} doesn't exist — add a board first (riftpipe boards host|join, then riftpipe boards run; see docs/riftboard-cli.md)`,
+      `riftboard: ${resolved.dir} doesn't exist — add a board first (riftboard-sync boards host|join, then riftboard-sync boards run; see docs/riftboard-cli.md)`,
     );
     return 1;
   }

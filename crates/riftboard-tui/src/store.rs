@@ -31,9 +31,9 @@ use riftboard_core::seen::{
 use riftboard_core::subtasks::{parse_subtasks, set_subtask_done_matching};
 use riftboard_core::tags::{clean_tags, tag_changes, TagChanges, OWNER_DECISION};
 use riftboard_core::views::{CardViewItem, TuiConfig};
-use riftpipe::boards::list::{BoardEntry, BoardList, LIST_FILE};
-use riftpipe::boards::meta::read_name;
-use riftpipe::boards::run::{
+use riftboard_boards::list::{BoardEntry, BoardList, LIST_FILE};
+use riftboard_boards::meta::read_name;
+use riftboard_boards::run::{
     board_status_report, dir_topic, read_run_status, RunStatus, RUN_LOCK_FILE, RUN_STATUS_FILE,
 };
 use riftpipe::sync::capture_fs::CaptureStore;
@@ -2047,7 +2047,7 @@ fn unique_comment_filename(comments_dir: &Path, base_filename: &str) -> String {
 mod tests {
     use super::*;
     use crate::config::DEFAULT_WEB_URL;
-    use riftpipe::boards::list::Role;
+    use riftboard_boards::list::Role;
 
     struct TempDir(PathBuf);
 

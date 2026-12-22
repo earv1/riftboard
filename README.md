@@ -19,7 +19,7 @@ coding agents. No server holds your board. riftboard itself is a thin UI layer o
    (https://github.com/earv1/riftboard/releases): download the tarball for your machine, check the
    `.sha256`, put the binary on `PATH`.
 3. Keep a synced copy on disk — copy the two commands from [`docs/riftboard-cli.md`](docs/riftboard-cli.md)
-   §4 verbatim: `riftpipe boards join - [--as <slug>]` (paste the link) and `riftpipe boards run`.
+   §4 verbatim: `riftboard-sync boards join - [--as <slug>]` (paste the link) and `riftboard-sync boards run`.
 4. Use it from a terminal or an agent: `riftboard boards`, `riftboard list <board>`,
    `riftboard create <board> --title "First card" --author me` (check flag names against
    `riftboard --help`).
@@ -27,7 +27,7 @@ coding agents. No server holds your board. riftboard itself is a thin UI layer o
 ## Terminal UI (`riftboard-tui`)
 
 `riftboard-tui` is a native terminal client designed to stay open in a narrow side pane (e.g. Rex,
-60–80 cols) while `riftpipe boards run` keeps your boards synced on disk.
+60–80 cols) while `riftboard-sync boards run` keeps your boards synced on disk.
 
 - **Install:** download `riftboard-tui-<target>.tar.gz` (and verify `.sha256`) from
   [Releases](https://github.com/earv1/riftboard/releases), extract it, and put `riftboard-tui` on `PATH`.
@@ -60,7 +60,7 @@ riftboard tracks work; it doesn't run agents (vibe-kanban does).
 
 The release's `riftboard-web.tar.gz` is a static site; a `config.json` with `{"newBoards": false}` next
 to it makes it join-only (see [Join-only sites](#join-only-sites) below). An always-on peer for a board
-is `riftpipe boards run`; see [`deploy/riftboard.Dockerfile`](deploy/riftboard.Dockerfile) for one way
+is `riftboard-sync boards run`; see [`deploy/riftboard.Dockerfile`](deploy/riftboard.Dockerfile) for one way
 to package it.
 
 ## Built on riftpipe
@@ -176,9 +176,9 @@ to the board:
   local OPFS copies **read-only** (clicking a card switches to that board and
   opens it). **Rename** updates both `riftpipe-board.toml` and `board.md`'s `# Title`.
 - **Native:** `~/.config/riftpipe/boards.toml` (0600, managed by
-  `riftpipe boards host|join|list|link|remove|run|status`), defaulting to
+  `riftboard-sync boards host|join|list|link|remove|run|status`), defaulting to
   `~/boards/<slug>/`, with secrets sealed under a device master key in the OS
-  keychain or `<config>/keys/master`. `riftpipe boards run` syncs every listed
+  keychain or `<config>/keys/master`. `riftboard-sync boards run` syncs every listed
   board in one process (one OS thread per board).
 
 **The address bar never shows a board's link** (its secret). A link arriving in
@@ -200,7 +200,7 @@ dialog lists the board's live invites with their time left; the maker, an Admin,
 board can **Revoke** one. A device reuses its own live invite while it has more than 12 hours left, so the card
 links it copies in that time share one invite, and revoking it ends all of them. Only devices that can edit the
 board can make invites. The owner has to have the board open in a browser to approve: the CLI
-(`riftpipe boards run`) doesn't answer invites yet. Old links that carry the board's link
+(`riftboard-sync boards run`) doesn't answer invites yet. Old links that carry the board's link
 (`?b=<slug>#<link>`) still join without approval.
 
 **Card links:** the open card is in the URL too, so the address bar is a link
@@ -307,9 +307,9 @@ revoked device".
 ## Bring it to disk (vim, scripts, native tools)
 
 ```sh
-riftpipe boards join - --as myboard                    # paste the link + Enter; adds it to ~/.config/riftpipe/boards.toml
+riftboard-sync boards join - --as myboard                    # paste the link + Enter; adds it to ~/.config/riftpipe/boards.toml
                                                        # (a link argument also works, but shows in ps / shell history)
-riftpipe boards run                                    # keep every listed board synced
+riftboard-sync boards run                                    # keep every listed board synced
 # or one-off: riftpipe connect <connection-id> ~/boards/myboard
 $EDITOR ~/boards/myboard/tickets/<id>/card.md          # edit; it converges back to the browser
 riftpipe query ~/boards/myboard tickets --sort position   # the ticket rows as JSON lines

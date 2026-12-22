@@ -57,16 +57,16 @@ Deno.test("describeSync — no running peer: says which part isn't running", () 
   const stopped = { ...base, peerRunning: false, file: { peers: 0, state: "stopped", connectedSince: null, lastPeerAt: NOW - 7200, blocked: null } };
   const r = describeSync({ ...stopped, runAlive: false });
   assert.equal(r.state, "stopped");
-  assert.equal(r.why, "riftpipe boards run isn't running here (start it: riftpipe boards run, or its launchd/systemd service); last synced 2h ago");
+  assert.equal(r.why, "riftboard-sync boards run isn't running here (start it: riftboard-sync boards run, or its launchd/systemd service); last synced 2h ago");
   assert.equal(syncSummary(r, NOW), "not running, last synced 2h ago");
   assert.equal(
     describeSync({ ...stopped, runBoard: { state: "retrying", error: "relay unreachable" } }).why,
-    "riftpipe boards run is retrying alpha: relay unreachable; last synced 2h ago",
+    "riftboard-sync boards run is retrying alpha: relay unreachable; last synced 2h ago",
   );
-  assert.equal(describeSync(stopped).why, "riftpipe boards run hasn't started alpha yet; last synced 2h ago");
+  assert.equal(describeSync(stopped).why, "riftboard-sync boards run hasn't started alpha yet; last synced 2h ago");
   assert.equal(
     describeSync({ ...stopped, listed: false, file: null }).why,
-    "no riftpipe peer is running on this board (riftpipe boards join, then riftpipe boards run); never synced with a peer",
+    "no riftpipe peer is running on this board (riftboard-sync boards join, then riftboard-sync boards run); never synced with a peer",
   );
   // Killed while connected: its file still says peers 1 since NOW - 60.
   const killed = describeSync({ ...base, peerRunning: false, runAlive: false });
@@ -81,7 +81,7 @@ Deno.test("describeSync — lock still held but the file says stopped: the sessi
 
 Deno.test("syncLine — a multi-line error from boards-run.json stays one line", () => {
   const r = describeSync({ ...base, peerRunning: false, file: null, runBoard: { state: "retrying", error: "dial failed:\n  relay unreachable\n" } });
-  assert.equal(syncLine(r), "saved here; not synced yet: riftpipe boards run is retrying alpha: dial failed: relay unreachable; never synced with a peer");
+  assert.equal(syncLine(r), "saved here; not synced yet: riftboard-sync boards run is retrying alpha: dial failed: relay unreachable; never synced with a peer");
   assert.ok(!syncLine(r).includes("\n"));
 });
 

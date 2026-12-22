@@ -1,0 +1,21 @@
+[package]
+name = "riftboard-sync"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Native board sync daemon and board-management CLI for riftboard"
+
+[[bin]]
+name = "riftboard-sync"
+path = "src/main.rs"
+
+[dependencies]
+riftboard-boards = { path = "../riftboard-boards" }
+riftpipe = { git = "https://github.com/earv1/riftpipe", tag = "v0.1.26", default-features = false, features = ["mesh", "tree", "events", "manifest", "dht"] }
+riftpipe-core = { git = "https://github.com/earv1/riftpipe", tag = "v0.1.26", features = ["manifest"] }
+serde_json = "1"
+tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
+url = "2"
+
+[dev-dependencies]
+iroh = "1.5.0"

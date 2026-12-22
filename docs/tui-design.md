@@ -39,7 +39,7 @@ the frontend layer differs.
 3. **`crates/riftboard-tui/` (`earv1/riftboard`) — native `ratatui` + `crossterm` terminal frontend**
    - Standalone native binary (`riftboard-tui`, separate stack from the Deno `riftboard` CLI so
      Deno stays free of `--allow-run`).
-   - Watches `riftpipe boards run`'s synced folders via `notify` (~20–80 ms latency), renders with
+   - Watches `riftboard-sync boards run`'s synced folders via `notify` (~20–80 ms latency), renders with
      `ratatui`, and uses native Rust `std::process::Command` for `$EDITOR` (`e`) and browser open
      (`o`, plus OSC 52 clipboard copy).
 
@@ -50,7 +50,7 @@ the frontend layer differs.
 `riftboard-tui` follows the same file-as-database contract as `docs/data-model.md`,
 `docs/riftboard-cli.md`, and `docs/app-and-frontends.md`:
 
-- **Sync daemon:** `riftpipe boards run` (already running as the device's background sync process)
+- **Sync daemon:** `riftboard-sync boards run` (already running as the device's background sync process)
   syncs every board in `~/.config/riftpipe/boards.toml` and holds per-board `.riftpipe-peer.lock`.
   The synced folder + machine-local dotfiles **are** the interface (no rival peer lock collision,
   and background sync keeps running when the Rex pane closes).
@@ -136,7 +136,7 @@ For an unnamed `## Decision`, omit `[<slug>]` (`Decision: 1 (...)`). Free-text o
 - **Auto-untag (approved 2026-12-20):** When the owner answers the last open decision on a card,
   the TUI automatically removes `#owner-decision` from `row.toml` in the same action.
 - **Waking agents:** Both `comments/<ts>__<author>.md` and the `comment.add` event in
-  `events/<device>.jsonl` sync via `riftpipe boards run`. Agents waiting on a decision watch the
+  `events/<device>.jsonl` sync via `riftboard-sync boards run`. Agents waiting on a decision watch the
   card's `comments/` (or query `riftboard show <board> <id> --json`) for the matching `Decision`
   comment, retiring the external `decisions-*.md` watcher.
 
