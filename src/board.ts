@@ -4,8 +4,8 @@
 //
 // One board is live (its link is in `location.hash`; the wasm's active tree holds its files at
 // the root); every other board on this browser's list is read from its local copy, read-only.
-import { read, readBytes, write, writeBytes, list, remove, isDeleted, isFile, boardId, readIn, readBytesIn, listIn, isFileIn } from "./fs.ts";
-import { logEvent, setLiveScope } from "./history/events.ts";
+import { read, readBytes, write, writeBytes, list, remove, isDeleted, isFile, boardId, readIn, readBytesIn, listIn, isFileIn, withBatch, flushCapture } from "./fs.ts";
+import { setLiveScope } from "./history/events.ts";
 import { createBoard, type BoardFs } from "./boardCore.ts";
 export { boardColumnsReady, cardsToReread, type LoadedBoard, type LoadedColumns } from "./boardCore.ts";
 import { readOnlyFs, ReadOnlyBoardError, type ReadSide } from "./readOnlyFs.ts";
@@ -56,10 +56,11 @@ function readSideOf(topic: string | null): ReadSide {
 
 const api = createBoard({
   fsOf: (slug) => (slug === liveSlug() ? treeFs : readOnlyFs(readSideOf(topicOfSlug(slug)), slug)),
-  logEvent: async (kind, data, project) => {
+  withBatch: async (project, fn) => {
     if (project !== liveSlug()) throw new ReadOnlyBoardError(project);
-    await logEvent(kind, data, undefined);
+    return await withBatch(fn);
   },
+  flushCapture,
   boardId,
 });
 export const {

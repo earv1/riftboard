@@ -379,16 +379,57 @@ function projectBatch(group: HistoryEvent[]): HistoryEvent[] {
   const out: HistoryEvent[] = [];
   const consumed = new Set<number>();
 
-  // 1. Column rename batch: board.md sections rename + 0..N tickets/*/row.toml column updates.
+  // 1. Column rename batch: board.md sections rename (or bodyChanged with uniform card column moves)
+  //    + 0..N tickets/*/row.toml column updates.
   for (let i = 0; i < group.length; i++) {
     const e = group[i];
     if (e.kind !== "file.update" || e.path !== "board.md") continue;
     const sec = asRecord(e.sections);
     const from = asStringArray(sec?.from);
     const to = asStringArray(sec?.to);
-    if (!from || !to) continue;
-    const diff = diffColumns(from, to);
-    if (!diff || diff.kind !== "column.rename") continue;
+    const diff = from && to ? diffColumns(from, to) : null;
+
+    let renameFrom: string | null = null;
+    let renameTo: string | null = null;
+    if (diff && diff.kind === "column.rename") {
+      renameFrom = diff.from;
+      renameTo = diff.to;
+    } else if (e.bodyChanged === true && !sec) {
+      // Infer column.rename when board.md body changed alongside 1..N tickets/*/row.toml updates
+      // that all share the exact same column { from, to } transition (board.md stores columns as
+      // bullet lines, which MarkdownMeta does not expose in `sections`).
+      let inferredFrom: string | null = null;
+      let inferredTo: string | null = null;
+      let uniform = true;
+      let count = 0;
+      for (let j = 0; j < group.length; j++) {
+        if (j === i || consumed.has(j)) continue;
+        const re = group[j];
+        if (re.kind !== "record.update" || typeof re.path !== "string") continue;
+        const cp = pathCardId(re.path);
+        if (!cp || cp.area !== "tickets" || cp.rest !== "row.toml") continue;
+        const colEntry = asRecord(asRecord(re.set)?.column);
+        const f = asString(colEntry?.from);
+        const t = asString(colEntry?.to);
+        if (!f || !t || f === t) {
+          uniform = false;
+          break;
+        }
+        if (inferredFrom === null) {
+          inferredFrom = f;
+          inferredTo = t;
+        } else if (f !== inferredFrom || t !== inferredTo) {
+          uniform = false;
+          break;
+        }
+        count++;
+      }
+      if (uniform && count > 0 && inferredFrom !== null && inferredTo !== null) {
+        renameFrom = inferredFrom;
+        renameTo = inferredTo;
+      }
+    }
+    if (renameFrom === null || renameTo === null) continue;
 
     let movedCount = 0;
     const extraEvents: HistoryEvent[] = [];
@@ -402,7 +443,7 @@ function projectBatch(group: HistoryEvent[]): HistoryEvent[] {
       const colEntry = asRecord(set?.column);
       const toCol = asString(colEntry?.to);
       const fromCol = asString(colEntry?.from);
-      if (toCol === diff.to && (fromCol === undefined || fromCol === diff.from)) {
+      if (toCol === renameTo && (fromCol === undefined || fromCol === renameFrom)) {
         movedCount++;
         consumed.add(j);
         const remainder = stripColumnFromRowUpdate(re);
@@ -411,7 +452,7 @@ function projectBatch(group: HistoryEvent[]): HistoryEvent[] {
     }
 
     consumed.add(i);
-    out.push(withProvenance(e, "column.rename", { from: diff.from, to: diff.to, cards: movedCount }));
+    out.push(withProvenance(e, "column.rename", { from: renameFrom, to: renameTo, cards: movedCount }));
     out.push(...extraEvents);
   }
 
@@ -425,6 +466,7 @@ function projectBatch(group: HistoryEvent[]): HistoryEvent[] {
       const name = asString(asRecord(e.fields)?.name);
       if (name === undefined) continue;
       let columns: string[] | undefined;
+      let isRename = false;
       for (let j = 0; j < group.length; j++) {
         if (j === i || consumed.has(j)) continue;
         const bm = group[j];
@@ -434,9 +476,22 @@ function projectBatch(group: HistoryEvent[]): HistoryEvent[] {
           consumed.add(j);
           break;
         }
+        if (bm.path === "board.md" && bm.kind === "file.update") {
+          const h = asRecord(bm.heading);
+          if (asString(h?.to) !== undefined && asString(h?.to) !== asString(h?.from)) {
+            // Backfilling riftpipe-board.toml alongside a board.md heading rename.
+            isRename = true;
+            consumed.add(j);
+            break;
+          }
+        }
       }
       consumed.add(i);
-      out.push(withProvenance(e, "board.create", { name, ...(columns !== undefined ? { columns } : {}) }));
+      if (isRename) {
+        out.push(withProvenance(e, "board.rename", { name }));
+      } else {
+        out.push(withProvenance(e, "board.create", { name, ...(columns !== undefined ? { columns } : {}) }));
+      }
     } else if (e.kind === "record.update") {
       const name = asString(asRecord(asRecord(e.set)?.name)?.to);
       if (name === undefined) continue;
@@ -482,6 +537,7 @@ function projectBatch(group: HistoryEvent[]): HistoryEvent[] {
     let archiveRowCreate: HistoryEvent | null = null;
     let archiveCardCreate: HistoryEvent | null = null;
     let ticketRowCreateIdx: number | null = null;
+    let ticketRowUpdateIdx: number | null = null;
     let ticketCardCreateIdx: number | null = null;
     let ticketCardDelete: HistoryEvent | null = null;
     let archiveCardDelete: HistoryEvent | null = null;
@@ -499,6 +555,7 @@ function projectBatch(group: HistoryEvent[]): HistoryEvent[] {
         if (ev.kind === "record.delete" || ev.kind === "file.delete") hasArchiveDelete = true;
       } else {
         if (cp.rest === "row.toml" && ev.kind === "record.create") ticketRowCreateIdx = idx;
+        if (cp.rest === "row.toml" && ev.kind === "record.update") ticketRowUpdateIdx = idx;
         if (cp.rest === "card.md" && ev.kind === "file.create") ticketCardCreateIdx = idx;
         if (cp.rest === "card.md" && ev.kind === "file.delete") {
           ticketCardDelete = ev;
@@ -519,10 +576,13 @@ function projectBatch(group: HistoryEvent[]): HistoryEvent[] {
       continue;
     }
 
-    // Unarchive: tickets/<id>/row.toml created AND archive/<id>/* deleted.
-    if (ticketRowCreateIdx !== null && hasArchiveDelete) {
-      const rowEv = group[ticketRowCreateIdx];
-      const to = asString(asRecord(rowEv.fields)?.column) ?? "?";
+    // Unarchive: tickets/<id>/row.toml created (or patched after a late edit) AND archive/<id>/* deleted.
+    if ((ticketRowCreateIdx !== null || ticketRowUpdateIdx !== null) && hasArchiveDelete) {
+      const rowEv = group[ticketRowCreateIdx ?? ticketRowUpdateIdx!];
+      const to =
+        ticketRowCreateIdx !== null
+          ? (asString(asRecord(rowEv.fields)?.column) ?? "?")
+          : (asString(asRecord(asRecord(rowEv.set)?.column)?.to) ?? "?");
       const cardEv = ticketCardCreateIdx !== null ? group[ticketCardCreateIdx] : null;
       const title = asString(cardEv?.heading) ?? asString(archiveCardDelete?.heading);
       out.push(withProvenance(src, "card.unarchive", { id, ...(title !== undefined ? { title } : {}), to }));
@@ -635,16 +695,30 @@ export function projectEvents(raw: readonly HistoryEvent[]): HistoryEvent[] {
 
     const batch = batchIdOf(e);
     if (batch !== null) {
-      // Collect all events with the same (device, batch), preserving first-appearance position.
+      // Collect contiguous events from the same (device, batch), preserving first-appearance position.
+      // Because CaptureCoalescer restarts batch counters ("b1", "b2", ...) per process/session,
+      // break when the same device emits a different/unbatched event, repeats a path, or gaps > 2s.
       const group: HistoryEvent[] = [e];
+      const seenPaths = new Set<string>();
+      const firstPath = asString(e.path);
+      if (firstPath !== undefined) seenPaths.add(firstPath);
+      let lastTs = Date.parse(e.ts);
       consumed.add(i);
       for (let j = i + 1; j < raw.length; j++) {
         if (consumed.has(j)) continue;
         const other = raw[j];
-        if (isAutoCaptureEvent(other) && other.device === e.device && batchIdOf(other) === batch) {
-          group.push(other);
-          consumed.add(j);
+        if (other.device !== e.device) continue;
+        if (!isAutoCaptureEvent(other) || batchIdOf(other) !== batch) break;
+        const otherTs = Date.parse(other.ts);
+        if (!Number.isNaN(lastTs) && !Number.isNaN(otherTs) && Math.abs(otherTs - lastTs) > UNBATCHED_CREATE_WINDOW_MS) {
+          break;
         }
+        const otherPath = asString(other.path);
+        if (otherPath !== undefined && seenPaths.has(otherPath)) break;
+        if (otherPath !== undefined) seenPaths.add(otherPath);
+        if (!Number.isNaN(otherTs)) lastTs = otherTs;
+        group.push(other);
+        consumed.add(j);
       }
       out.push(...projectBatch(group));
       continue;

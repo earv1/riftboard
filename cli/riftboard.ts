@@ -11,6 +11,8 @@ import { addSubtask, findSubtask, parseSubtasks, setSubtaskDone } from "../src/c
 import { type CardRow, cardJson, filterCards, formatCardLine, type Filter, sortCards, type SortBy } from "./query.ts";
 import { cliEventLogger, deviceIdFor, installId, withFileLock } from "./cliEvents.ts";
 import { denoFs } from "./denoFs.ts";
+import { capturedFs, type CapturedBoardFs } from "./capturedFs.ts";
+import { riftboardCaptureConfig } from "../src/captureConfig.ts";
 import { DEFAULT_WEB_URL, resolveConfig } from "./config.ts";
 import { VERSION } from "./version.ts";
 import { cardShareLink } from "../src/projects.ts";
@@ -357,10 +359,27 @@ export async function run(argv: string[], io: Io): Promise<number> {
     }
     await logger(kind, data, "");
   };
+  const captureConfig = riftboardCaptureConfig({ cardSettleMs: 0, cardMaxWaitMs: 0 });
+  const capturedCache = new Map<string, CapturedBoardFs>();
+  const capturedFsOf = (slug: string): CapturedBoardFs => {
+    let f = capturedCache.get(slug);
+    if (!f) {
+      f = capturedFs(fsOf(slug), { project: slug, config: captureConfig, logEvent });
+      capturedCache.set(slug, f);
+    }
+    return f;
+  };
   const board = createBoard({
-    fsOf,
+    fsOf: capturedFsOf,
+    withBatch: (project, fn) => capturedFsOf(project).withBatch(fn),
+    flushCapture: async (project) => {
+      if (project !== undefined) {
+        await capturedCache.get(project)?.flushCapture();
+      } else {
+        for (const f of capturedCache.values()) await f.flushCapture();
+      }
+    },
     boardId: () => "riftboard",
-    logEvent,
   });
 
   /** `slug`'s sync state at `now` (unix s), from the files riftpipe leaves (syncState.ts). */

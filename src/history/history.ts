@@ -344,8 +344,9 @@ export function describe(
     case "file.create":
       return `created ${str(e.path)}`;
     case "record.update":
-    case "file.update":
       return `updated ${str(e.path)}`;
+    case "file.update":
+      return e.path === "board.md" ? "updated board" : `updated ${str(e.path)}`;
     case "record.delete":
     case "file.delete":
       return `deleted ${str(e.path)}`;
