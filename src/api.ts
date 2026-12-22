@@ -66,7 +66,7 @@ export * from "./invites/invite.ts";
 export * from "./server.ts";
 // The file-tree change subscription: fires on local writes, remote merges, and
 // sibling-tab edits. The app calls `watch(() => refresh())` once.
-export { watch, read as readFile, write as writeFile, list as listDir, remove as deleteFile, listQuarantine, restoreQuarantine, boardId, readBytes, writeBytes, isFile, linkTopic, ready } from "./fs.ts";
+export { watch, read as readFile, write as writeFile, list as listDir, remove as deleteFile, listQuarantine, restoreQuarantine, boardId, readBytes, writeBytes, isFile, linkTopic, ready, withBatch, flushCapture } from "./fs.ts";
 export * from "./attachments.ts";
 // The synced, cross-peer event log (history + debugging).
 export { logEvent, readEvents, onEvent, type RiftEvent } from "./history/events.ts";

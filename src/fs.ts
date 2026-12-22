@@ -7,7 +7,9 @@
 // log, and watch for changes. Nothing here
 // knows what a "board" or "card" is — the kanban model is built on top in
 // `board.ts`, exactly as any other file-based app would build its own.
-import init, { readFile, writeFile as wasmWriteFile, readFileBytes, writeFileBytes as wasmWriteFileBytes, isFile as wasmIsFile, deleteFile as wasmDeleteFile, isDeleted as wasmIsDeleted, listDir, listQuarantine as wasmListQuarantine, restoreQuarantine as wasmRestoreQuarantine, activeBoard, walAppend as wasmWalAppend, walEntries as wasmWalEntries, readFileIn, readFileBytesIn, listDirIn, isFileIn as wasmIsFileIn, linkTopic as wasmLinkTopic, unlockSecrets, secretGet, secretSet, secretSetPersisted } from "../wasm/pkg/kanban_wasm.js";
+import init, { readFile, writeFile as wasmWriteFile, readFileBytes, writeFileBytes as wasmWriteFileBytes, isFile as wasmIsFile, deleteFile as wasmDeleteFile, isDeleted as wasmIsDeleted, listDir, listQuarantine as wasmListQuarantine, restoreQuarantine as wasmRestoreQuarantine, activeBoard, walAppend as wasmWalAppend, walEntries as wasmWalEntries, readFileIn, readFileBytesIn, listDirIn, isFileIn as wasmIsFileIn, linkTopic as wasmLinkTopic, unlockSecrets, secretGet, secretSet, secretSetPersisted, configureAutoCapture as wasmConfigureAutoCapture, setCaptureContext as wasmSetCaptureContext, beginCaptureBatch as wasmBeginCaptureBatch, endCaptureBatch as wasmEndCaptureBatch, flushAutoCapture as wasmFlushAutoCapture } from "../wasm/pkg/kanban_wasm.js";
+import { VERSION } from "../cli/version.ts";
+import { CARD_MAX_WAIT_MS, CARD_SETTLE_MS, riftboardCaptureConfig } from "./captureConfig.ts";
 import { measured } from "./perfTrace.ts";
 
 // Initialize the wasm module once, lazily — every file op awaits it, so callers
@@ -16,7 +18,14 @@ import { measured } from "./perfTrace.ts";
 // in localStorage, before anything reads them.
 let _ready: Promise<unknown> | null = null;
 export function ready(): Promise<unknown> {
-  return (_ready ??= init().then(() => unlockSecrets()));
+  return (_ready ??= init().then(async () => {
+    await unlockSecrets();
+    wasmConfigureAutoCapture(JSON.stringify(riftboardCaptureConfig({
+      cardSettleMs: CARD_SETTLE_MS,
+      cardMaxWaitMs: CARD_MAX_WAIT_MS,
+      context: { client: "web", clientVersion: VERSION },
+    })));
+  }));
 }
 
 // Cross-tab bridge: tabs in one browser profile share one OPFS tree but not one
@@ -175,6 +184,29 @@ export { secretSetPersisted };
  *  the page switches boards). Call after `ready()`. */
 export function boardId(): string {
   return activeBoard();
+}
+
+/** Group multiple file writes/deletes into one atomic auto-capture batch. */
+export async function withBatch<T>(fn: () => Promise<T>): Promise<T> {
+  await ready();
+  const token = wasmBeginCaptureBatch();
+  try {
+    return await fn();
+  } finally {
+    await wasmEndCaptureBatch(token);
+  }
+}
+
+// Flush any pending unsettled auto-capture edits (e.g. `tickets/*/card.md` debounce).
+export async function flushCapture(): Promise<void> {
+  await ready();
+  await wasmFlushAutoCapture();
+}
+
+/** Update the provenance context merged into subsequent auto-captured events. */
+export async function setCaptureContext(ctx: Record<string, unknown>): Promise<void> {
+  await ready();
+  wasmSetCaptureContext(JSON.stringify(ctx));
 }
 
 /** Announce a local write to this tab (the lib fires this itself on a remote merge). */
