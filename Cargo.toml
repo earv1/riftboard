@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/riftboard-core", "crates/riftboard-boards", "crates/riftboard-tui"]
+members = ["crates/riftboard-core", "crates/riftboard-boards", "crates/riftboard-tui", "crates/riftboard-sync"]
 exclude = ["wasm"]
 
 [workspace.package]
