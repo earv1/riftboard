@@ -1,7 +1,8 @@
 // Pure history helpers: device labels, relative times, comment-filename timestamps, per-kind English
 // descriptions, and the filters the Activity panel and per-card History use.
-// No imports — runs under `deno test` without wasm, and is easy to unit test
+// No DOM / WASM imports — runs under `deno test` without wasm, and is easy to unit test
 // in isolation from the board/event-log machinery.
+import { isAutoCaptureEvent, pathCardId, projectEvents, projectSingleEvent } from "./project.ts";
 
 /** One JSON event line: `{ts, device, kind, …data}` — the same shape as `RiftEvent`. */
 export type HistoryEvent = { ts: string; device: string; kind: string; [field: string]: unknown };
@@ -60,9 +61,14 @@ export function eventClient(e: HistoryEvent): string | null {
   return version ? `${client} ${version}` : client;
 }
 /** Who wrote comment `commentId`, labelled as History labels it (`eventWho` of the
- *  `comment.add` event naming it), or null when no such event is known. */
+ *  `comment.add` or auto-captured comment `file.create` event naming it), or null when no such event is known. */
 export function commentWho(evs: HistoryEvent[], commentId: string, v: Viewer): string | null {
-  const e = evs.find((x) => x.kind === "comment.add" && x.comment === commentId);
+  const suffix = `/comments/${commentId}.md`;
+  const e = evs.find(
+    (x) =>
+      (x.kind === "comment.add" && x.comment === commentId) ||
+      (x.kind === "file.create" && typeof x.path === "string" && x.path.endsWith(suffix)),
+  );
   return e ? eventWho(e, v) : null;
 }
 
@@ -112,14 +118,21 @@ export function isoFromFileStamp(stamp: string): string {
   return m ? `${m[1]}:${m[2]}:${m[3]}` : stamp;
 }
 
-/** Whether `e` is one of the per-card event kinds (has a string `id`). */
+/** Card id this event belongs to (canonical card event `id` or auto-captured ticket/archive `path`), or null. */
+export function eventCardId(e: HistoryEvent): string | null {
+  if (typeof e.id === "string" && CARD_KINDS.includes(e.kind)) return e.id;
+  if (isAutoCaptureEvent(e) && typeof e.path === "string") return pathCardId(e.path)?.id ?? null;
+  return null;
+}
+
+/** Whether `e` is one of the per-card event kinds (has a card id). */
 export function isCardEvent(e: HistoryEvent): boolean {
-  return typeof e.id === "string" && CARD_KINDS.includes(e.kind);
+  return eventCardId(e) !== null;
 }
 
 /** This card's events, newest first. Does not mutate `evs`. */
 export function cardHistory(evs: HistoryEvent[], id: string): HistoryEvent[] {
-  return evs.filter((e) => isCardEvent(e) && e.id === id).reverse();
+  return evs.filter((e) => eventCardId(e) === id).reverse();
 }
 
 /** The board-wide activity feed: optionally hides `mesh.*` sync events, caps to
@@ -144,6 +157,19 @@ export function knownTitles(evs: HistoryEvent[]): Map<string, string> {
       typeof e.id === "string"
     ) {
       titles.set(e.id, e.value);
+    } else if ((e.kind === "file.create" || e.kind === "file.update") && typeof e.path === "string") {
+      const cp = pathCardId(e.path);
+      if (cp && cp.area === "tickets" && cp.rest === "card.md") {
+        if (e.kind === "file.create" && typeof e.heading === "string") {
+          titles.set(cp.id, e.heading);
+        } else if (
+          e.kind === "file.update" &&
+          typeof e.heading === "object" && e.heading !== null && !Array.isArray(e.heading) &&
+          typeof (e.heading as Record<string, unknown>).to === "string"
+        ) {
+          titles.set(cp.id, (e.heading as Record<string, unknown>).to as string);
+        }
+      }
     }
   }
   return titles;
@@ -207,6 +233,13 @@ export function describe(
   const id = str(e.id);
   const T = q(titleOf(id));
   const who = (d: unknown): string => (d === v.me ? "you" : deviceLabel(str(d), v));
+
+  if (isAutoCaptureEvent(e)) {
+    const projected = projectSingleEvent(e);
+    if (projected.length >= 1 && !isAutoCaptureEvent(projected[0])) {
+      return projected.map((p) => describe(p, titleOf, v, inCard)).join("; ");
+    }
+  }
 
   switch (e.kind) {
     case "card.create": {
@@ -281,6 +314,10 @@ export function describe(
       return `moved the column ${q(str(e.column))}${typeof e.to === "number" ? ` to position ${e.to + 1}` : ""}`;
     case "column.remove":
       return `removed the column ${q(str(e.column))}`;
+    case "board.create":
+      return `created this board, ${q(str(e.name))}`;
+    case "board.rename":
+      return `renamed the board to ${q(str(e.name))}`;
     case "project.create":
       return `created this board, ${q(str(e.title))}`;
     case "project.rename":
@@ -303,6 +340,15 @@ export function describe(
       if (n <= 1) return `removed ${str(e.path)}`;
       return typeof e.dir === "string" && e.dir !== "" ? `removed ${n} files under ${e.dir}` : `removed ${n} files`;
     }
+    case "record.create":
+    case "file.create":
+      return `created ${str(e.path)}`;
+    case "record.update":
+    case "file.update":
+      return `updated ${str(e.path)}`;
+    case "record.delete":
+    case "file.delete":
+      return `deleted ${str(e.path)}`;
     default:
       return e.kind;
   }
@@ -310,13 +356,14 @@ export function describe(
 
 /** Card id → the `ts` of its newest per-card event (what last changed it, on any peer). */
 export function lastChangeByCard(evs: readonly HistoryEvent[]): Map<string, string> {
+  const source = evs.some(isAutoCaptureEvent) ? projectEvents(evs) : evs;
   const out = new Map<string, string>();
   const newest = new Map<string, number>();
-  for (const e of evs) {
-    if (!isCardEvent(e)) continue;
+  for (const e of source) {
+    const id = eventCardId(e);
+    if (id === null) continue;
     const t = Date.parse(e.ts);
     if (Number.isNaN(t)) continue;
-    const id = e.id as string;
     if (t > (newest.get(id) ?? -Infinity)) {
       newest.set(id, t);
       out.set(id, e.ts);
@@ -347,9 +394,10 @@ export function staleness(ts: string | undefined, nowMs: number): { days: number
  *  `column.rename`s) and its assignee (`card.create`, `card.assign`; null = nobody). Null when no event
  *  names a column for it. `evs` oldest first, as the history store holds them. */
 export function lastKnownRow(evs: readonly HistoryEvent[], id: string): { column: string; assignee: string | null } | null {
+  const source = evs.some(isAutoCaptureEvent) ? projectEvents(evs) : evs;
   let column: string | null = null;
   let assignee: string | null = null;
-  for (const e of evs) {
+  for (const e of source) {
     if (e.kind === "column.rename") {
       if (column !== null && e.from === column && typeof e.to === "string") column = e.to;
       continue;

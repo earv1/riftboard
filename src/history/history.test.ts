@@ -10,6 +10,7 @@ import {
   deviceLabel,
   lastKnownRow,
   commentWho,
+  eventCardId,
   eventClient,
   eventWho,
   type HistoryEvent,
@@ -465,4 +466,78 @@ Deno.test("eventClient — formats client and version, handles missing/non-strin
   assert.equal(eventClient(ev({ client: "   " })), null);
   assert.equal(eventClient(ev({ client: 42, clientVersion: "0.2.0" })), null);
   assert.equal(eventClient(ev({ clientVersion: "0.2.0" })), null);
+});
+
+Deno.test("describe — board.create, board.rename, raw auto-capture events, and unknown-path fallback", () => {
+  const v: Viewer = { me: "me", owner: "me" };
+  const e = (kind: string, rest: Record<string, unknown> = {}): HistoryEvent =>
+    ({ ts: "t", device: "me", kind, ...rest } as HistoryEvent);
+
+  assert.equal(describeEvent(e("board.create", { name: "Roadmap" }), titleOf, v, false), "created this board, “Roadmap”");
+  assert.equal(describeEvent(e("board.rename", { name: "Q2" }), titleOf, v, false), "renamed the board to “Q2”");
+
+  // Raw auto-capture events project inline
+  assert.equal(
+    describeEvent(
+      e("record.update", {
+        path: "tickets/tk_1/row.toml",
+        set: { column: { from: "Todo", to: "Doing" }, "tag-bug": { to: true } },
+      }),
+      titleOf,
+      v,
+      false,
+    ),
+    "moved “alpha” from Todo to Doing; tagged #bug on “alpha”",
+  );
+  assert.equal(
+    describeEvent(
+      e("file.create", { path: "tickets/tk_1/comments/2026-12-20T10-00-00Z-abc.md", bytes: 14 }),
+      titleOf,
+      v,
+      true,
+    ),
+    "commented",
+  );
+
+  // Unknown-path fallback
+  assert.equal(describeEvent(e("file.create", { path: "notes/todo.txt", bytes: 5 }), titleOf, v, false), "created notes/todo.txt");
+  assert.equal(describeEvent(e("record.update", { path: "custom.toml", set: { x: { to: 1 } } }), titleOf, v, false), "updated custom.toml");
+  assert.equal(describeEvent(e("file.delete", { path: "notes/todo.txt" }), titleOf, v, false), "deleted notes/todo.txt");
+});
+
+Deno.test("dual-read helpers — eventCardId, isCardEvent, cardHistory, commentWho, knownTitles, lastKnownRow, lastChangeByCard", () => {
+  const v: Viewer = { me: "me", owner: "me" };
+  const raw: HistoryEvent[] = [
+    { ts: "2026-12-20T09:00:00Z", device: "peer", kind: "card.create", id: "tk_legacy", title: "Old Title", column: "Todo" },
+    { ts: "2026-12-20T09:01:00Z", device: "peer", kind: "file.create", path: "tickets/tk_auto/card.md", batch: "b1", heading: "Initial", bytes: 12 },
+    { ts: "2026-12-20T09:01:00Z", device: "peer", kind: "record.create", path: "tickets/tk_auto/row.toml", batch: "b1", fields: { column: "Todo", assignee: "alice" } },
+    { ts: "2026-12-20T09:02:00Z", device: "peer", kind: "file.update", path: "tickets/tk_auto/card.md", heading: { from: "Initial", to: "Renamed" } },
+    { ts: "2026-12-20T09:03:00Z", device: "peer", kind: "file.create", path: "tickets/tk_auto/comments/c123.md", bytes: 20, author: "bot" },
+    // Bulk column rename batch should update lastKnownRow without bumping lastChangeByCard
+    { ts: "2026-12-20T10:00:00Z", device: "peer", kind: "file.update", path: "board.md", batch: "b-ren", sections: { from: ["Todo", "Done"], to: ["Backlog", "Done"] } },
+    { ts: "2026-12-20T10:00:00Z", device: "peer", kind: "record.update", path: "tickets/tk_auto/row.toml", batch: "b-ren", set: { column: { from: "Todo", to: "Backlog" } } },
+    { ts: "2026-12-20T10:00:00Z", device: "peer", kind: "record.update", path: "tickets/tk_legacy/row.toml", batch: "b-ren", set: { column: { from: "Todo", to: "Backlog" } } },
+  ];
+
+  assert.equal(eventCardId(raw[1]), "tk_auto");
+  assert.equal(isCardEvent(raw[1]), true);
+  assert.equal(eventCardId(raw[5]), null);
+  assert.equal(isCardEvent(raw[5]), false);
+  assert.equal(cardHistory(raw, "tk_auto").length, 5);
+
+  assert.equal(commentWho(raw, "c123", v), `bot (via ${deviceLabel("peer", v)})`);
+  assert.deepEqual(
+    knownTitles(raw),
+    new Map([["tk_legacy", "Old Title"], ["tk_auto", "Renamed"]]),
+  );
+  assert.deepEqual(lastKnownRow(raw, "tk_auto"), { column: "Backlog", assignee: "alice" });
+  assert.deepEqual(lastKnownRow(raw, "tk_legacy"), { column: "Backlog", assignee: null });
+  // Bulk column rename at 10:00 must NOT override lastChangeByCard!
+  assert.deepEqual(
+    lastChangeByCard(raw),
+    new Map([
+      ["tk_legacy", "2026-12-20T09:00:00Z"],
+      ["tk_auto", "2026-12-20T09:03:00Z"],
+    ]),
+  );
 });

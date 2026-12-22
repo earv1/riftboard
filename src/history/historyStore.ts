@@ -5,6 +5,7 @@
 import { createSignal } from "solid-js";
 import { readEvents, watchEvents, type RiftEvent } from "./events.ts";
 import { dedupe, keepIdentity, wellFormed } from "./history.ts";
+import { projectEvents } from "./project.ts";
 
 const [events, setEvents] = createSignal<RiftEvent[]>([]);
 const [now, setNow] = createSignal(Date.now());
@@ -20,7 +21,7 @@ let byKey = new Map<string, RiftEvent>();
 async function reload(): Promise<void> {
   try {
     // Malformed lines (any peer can write an event log on an open board) are dropped.
-    const next = keepIdentity(byKey, dedupe(wellFormed(await readEvents())) as RiftEvent[]);
+    const next = keepIdentity(byKey, projectEvents(dedupe(wellFormed(await readEvents()))) as RiftEvent[]);
     byKey = next.byKey;
     setEvents(next.list);
   } catch {

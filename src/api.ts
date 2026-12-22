@@ -101,6 +101,7 @@ export function onMeshCatchUpHold(cb: (topic: string, held: boolean) => void): v
 // pure history helpers (labels, relative time, describe, filters) it's built on.
 export { events as historyEvents, now as historyNow, startHistory } from "./history/historyStore.ts";
 export * from "./history/history.ts";
+export { projectEvents } from "./history/project.ts";
 import { sanitizeMarkdownHtml } from "./markdown/index.tsx";
 
 // The auth surface, backed entirely by the lib (wasm). Also on window.riftpipe
