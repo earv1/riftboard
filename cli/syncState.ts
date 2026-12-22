@@ -1,7 +1,7 @@
 // Is this board's edit synced? riftboard reads what riftpipe leaves on disk — never the network:
 // - <peer dir>/.riftpipe-sync.json: the mesh session's link (src/sync/status.rs), written on change;
 // - <peer dir>/.riftpipe-peer.lock: flock-held by a running mesh peer for its whole session;
-// - <riftpipe config>/boards-run.lock + boards-run.json: `riftpipe boards run` and its boards.
+// - <riftpipe config>/boards-run.lock + boards-run.json: `riftboard-sync boards run` and its boards.
 // The peer dir is the board dir, or its parent when one peer syncs a folder of boards
 // (`riftpipe connect <link> ~/boards`).
 
@@ -104,10 +104,10 @@ export function describeSync(i: SyncInputs): SyncReport {
     const last = candidates.length ? Math.max(...candidates) : null;
     let why: string;
     if (ending) why = "riftpipe's session on this board is ending";
-    else if (!i.listed) why = "no riftpipe peer is running on this board (riftpipe boards join, then riftpipe boards run)";
-    else if (!i.runAlive) why = "riftpipe boards run isn't running here (start it: riftpipe boards run, or its launchd/systemd service)";
-    else if (i.runBoard?.state === "retrying") why = `riftpipe boards run is retrying ${i.board}: ${oneLine(i.runBoard.error ?? "its session ended")}`;
-    else why = `riftpipe boards run hasn't started ${i.board} yet`;
+    else if (!i.listed) why = "no riftpipe peer is running on this board (riftboard-sync boards join, then riftboard-sync boards run)";
+    else if (!i.runAlive) why = "riftboard-sync boards run isn't running here (start it: riftboard-sync boards run, or its launchd/systemd service)";
+    else if (i.runBoard?.state === "retrying") why = `riftboard-sync boards run is retrying ${i.board}: ${oneLine(i.runBoard.error ?? "its session ended")}`;
+    else why = `riftboard-sync boards run hasn't started ${i.board} yet`;
     return { state: "stopped", ok: false, peers: 0, lastSync: last, why: `${why}; ${lastSyncText(last, i.now)}` };
   }
   if (f === null) return { state: "unknown", ok: false, peers: 0, lastSync: null, why: OLD_RIFTPIPE_WHY };

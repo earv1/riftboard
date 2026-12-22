@@ -1073,7 +1073,7 @@ Deno.test("riftboard write — no riftpipe peer: still writes (code 0), warns on
     assert.equal(code, 0);
     assert.match(out[0], /^alpha\//);
     assert.deepEqual(err, [
-      "saved here; not synced yet: no riftpipe peer is running on this board (riftpipe boards join, then riftpipe boards run); never synced with a peer",
+      "saved here; not synced yet: no riftpipe peer is running on this board (riftboard-sync boards join, then riftboard-sync boards run); never synced with a peer",
     ]);
   });
 });
@@ -1087,7 +1087,7 @@ Deno.test("riftboard write — listed board, boards run not running: says so", a
     const { code, err } = await runCli(dir, ["comment", "alpha", ids.a1, "hi", "--author", "agent-1"], "", { RIFTPIPE_CONFIG_DIR: cfg });
     assert.equal(code, 0);
     assert.equal(err.length, 1);
-    assert.match(err[0], /^saved here; not synced yet: riftpipe boards run isn't running here/);
+    assert.match(err[0], /^saved here; not synced yet: riftboard-sync boards run isn't running here/);
   });
 });
 

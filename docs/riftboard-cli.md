@@ -4,9 +4,9 @@
 
 `riftboard` reads and writes local board directories (one folder per board under
 `~/boards/`, plus any board on `riftpipe`'s local board list wherever it lives)
-— the same directories a `riftpipe boards run` (or `riftpipe connect`) process
+— the same directories a `riftboard-sync boards run` (or `riftpipe connect`) process
 keeps synced with everyone else's peers. It never talks to hal or any server:
-every command is a read or a write of files already on disk. A `riftpipe boards
+every command is a read or a write of files already on disk. A `riftboard-sync boards
 run` (or `riftpipe connect`) process has to be running and synced for your edits
 to reach anyone else; `riftboard` itself just edits the files.
 
@@ -56,17 +56,17 @@ Add a board to this device's list (`~/.config/riftpipe/boards.toml`) and keep al
 listed boards synced with one background process:
 
 ```sh
-riftpipe boards join - [--as <slug>] [--restricted --request-name "<machine>"]   # then paste the link + Enter
-riftpipe boards host --name "My App" [--access restricted]
-riftpipe boards run
+riftboard-sync boards join - [--as <slug>] [--restricted --request-name "<machine>"]   # then paste the link + Enter
+riftboard-sync boards host --name "My App" [--access restricted]
+riftboard-sync boards run
 ```
 
 If you delete `board.md` while the host is stopped, the next `boards run`
 recreates it with default columns instead of syncing the deletion.
 
-`boards join -` reads the link from stdin (`pbpaste | riftpipe boards join - …` works
+`boards join -` reads the link from stdin (`pbpaste | riftboard-sync boards join - …` works
 too), `--link-file <file>` from a file. The link holds the board secret: given as an
-argument (`riftpipe boards join '<share-link>'`, still accepted) it shows in `ps` to
+argument (`riftboard-sync boards join '<share-link>'`, still accepted) it shows in `ps` to
 every user on the machine and stays in your shell history.
 
 Or run one board one-off without the list:
@@ -81,7 +81,7 @@ shows it for as long as it runs: on a shared machine use `boards join -` +
 `boards run` instead. For a claimed restricted board, add `--restricted
 --request-name "<machine>"` (or `--name "<machine>"` on `connect`) and approve
 the device in the browser. **The approval is what lets riftboard's writes
-through**: riftboard only writes files; `riftpipe boards run` / `connect` pushes
+through**: riftboard only writes files; `riftboard-sync boards run` / `connect` pushes
 them signed (and, on a sealed board, sealed) with its own device key. Until it is
 approved — or on a view-only grant — its peers drop every local edit, cards and
 events alike. riftboard's `events/<id>.jsonl` file name (sha256 of
@@ -94,7 +94,7 @@ it, never synced).
 
 Open your riftboard site (the public one is https://earv1.github.io/riftboard/; a self-hosted peer
 serves its own), copy a board's share
-link (the Share button), and `riftpipe boards join` that link as above —
+link (the Share button), and `riftboard-sync boards join` that link as above —
 restricted boards still need the one-time browser approval before a new
 device's writes reach anyone else.
 
@@ -106,7 +106,7 @@ line (the write itself always succeeds):
 ```text
 sync: connected to 1 peer; this edit goes out now
 saved here; not synced yet: no peer connected, last synced 5m ago; it goes out when one connects
-saved here; not synced yet: riftpipe boards run isn't running here (start it: riftpipe boards run, or its launchd/systemd service); last synced 2h ago
+saved here; not synced yet: riftboard-sync boards run isn't running here (start it: riftboard-sync boards run, or its launchd/systemd service); last synced 2h ago
 saved here; not synced yet: this device isn't approved on this board yet; approve it in the browser
 ```
 
@@ -115,7 +115,7 @@ the first peer it meets, including after a restart. `riftboard boards` shows eve
 (`sync: synced (1 peer)`, `sync: no peer connected, last synced 5m ago`, …), and `riftboard boards --json` gives
 `"sync": {"state", "ok", "peers", "lastSync", "why"}`. `state` is `synced`, `offline` (no peer connected),
 `held` (this device's edits aren't accepted yet), `stopped` (no riftpipe peer runs on the board) or `unknown`
-(the riftpipe running is too old to say: update it). `riftpipe boards status` shows the same per board
+(the riftpipe running is too old to say: update it). `riftboard-sync boards status` shows the same per board
 (`— connected to 2 peers for 30s`, or `— not running, last synced 300s ago` once its peer is gone).
 
 riftboard reads this from files riftpipe keeps, never the network: the peer's lock
@@ -158,10 +158,10 @@ Load it with `launchctl load ~/Library/LaunchAgents/dev.riftpipe.boards.plist`.
 
 ```ini
 [Unit]
-Description=riftpipe boards sync
+Description=riftboard-sync boards sync
 
 [Service]
-ExecStart=%h/.cargo/bin/riftpipe boards run
+ExecStart=%h/.cargo/bin/riftboard-sync boards run
 Restart=always
 RestartSec=5
 
@@ -179,7 +179,7 @@ session).
 
 - work only in your own board: always pass `<board>` and never use `--all`
   for writes; list available boards with `riftboard boards` (or add a new one
-  with `riftpipe boards host --name "…"`);
+  with `riftboard-sync boards host --name "…"`);
 - always set `--author` (or `$RIFTBOARD_AUTHOR`) to a name unique to you — one
   events log per author per machine;
 - don't touch other boards' dirs or `riftpipe.toml`.

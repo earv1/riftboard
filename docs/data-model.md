@@ -48,13 +48,13 @@ Each device keeps a **local, never-synced board list** that maps a local slug
 - **Browser:** stored in `riftpipe-secrets` (IndexedDB, sealed under a
   non-extractable WebCrypto AES-GCM key); OPFS holds each board's tree under
   `.boards/<topic>/`.
-- **Native:** `~/.config/riftpipe/boards.toml` (0600, managed by `riftpipe boards`;
+- **Native:** `~/.config/riftpipe/boards.toml` (0600, managed by `riftboard-sync boards`;
   secrets in the board dir are sealed with a device master key in the OS
   keychain or `<config>/keys/master`). Each entry stores the board's absolute
   `dir` (defaulting to `~/boards/<slug>/`).
 
 See the [README](../README.md#boards-one-tree-per-board) for routes, the
-switcher, and `riftpipe boards`.
+switcher, and `riftboard-sync boards`.
 
 ## Votes (removed)
 

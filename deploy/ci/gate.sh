@@ -4,13 +4,13 @@
 # Four lanes, each logging to $GATE_LOGS/<lane>.log (default /tmp/gate), timings in $GATE_LOGS/timeline:
 #   web    kanban-wasm against the pinned riftpipe (--no-opt + cached wasm-opt) → vite bundle → deno tests + check
 #   bin    the pinned riftpipe release binary (deploy/riftpipe.sh bin), checked to run
-#   tui    Rust workspace tests (riftboard-core + riftboard-tui), wasm32 check on riftboard-core, clippy -D warnings
+#   tui    Rust workspace tests (riftboard-core + riftboard-boards + riftboard-tui + riftboard-sync), wasm32 check on riftboard-core, clippy -D warnings
 #   smoke  the smoke e2e specs (e2e/run-suite.sh smoke) against the web lane's bundle, under deploy/ci/hermetic-net.sh
 #          with that binary as the local relay
 # web, bin, and tui run in parallel; smoke starts once web and bin passed. SMOKE_JOBS (run-suite.sh, default 6) sets spec
 # parallelism. A spec that passes only on retry is printed: quarantine it (deploy/ci/quarantine.txt).
-# --artifacts: after a pass, a tar on stdout for deploy/riftboard.Dockerfile: riftpipe (the binary the smoke specs
-# used), riftboard-layout.sh, web/ (the bundle they tested). Exit 0 = every lane passed.
+# --artifacts: after a pass, a tar on stdout for deploy/riftboard.Dockerfile: riftboard-sync (the native board sync daemon/CLI),
+# riftpipe (the pinned release binary the smoke specs used), riftboard-layout.sh, web/ (the bundle they tested). Exit 0 = every lane passed.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ARTIFACTS=0; [ "${1:-}" = "--artifacts" ] && ARTIFACTS=1
@@ -37,6 +37,9 @@ lane_tui() {
   cargo test --workspace --locked
   cargo check --target wasm32-unknown-unknown -p riftboard-core --locked
   cargo clippy --workspace --all-targets --locked -- -D warnings
+  if [ "$ARTIFACTS" = 1 ]; then
+    cargo build --release -p riftboard-sync --bin riftboard-sync --locked
+  fi
 }
 lane_smoke() {
   RIFTPIPE_BIN="$(cat "$LOGS/riftpipe-bin")"; export RIFTPIPE_BIN
@@ -92,6 +95,7 @@ echo "[gate] $([ "$FAIL" = 0 ] && echo PASSED || echo FAILED) in $((SECONDS - T0
 if [ "$ARTIFACTS" = 1 ]; then
   A=/tmp/gate-artifacts; rm -rf "$A"; mkdir -p "$A"
   cp "$(cat "$LOGS/riftpipe-bin")" "$A/riftpipe"
+  cp target/release/riftboard-sync "$A/riftboard-sync"
   cp deploy/riftboard-layout.sh "$A/riftboard-layout.sh"
   cp -R dist "$A/web"
   tar -C "$A" -c . >&3

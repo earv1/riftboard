@@ -356,7 +356,7 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
     if app.rows.is_empty() {
         let msg = if store.boards.is_empty() {
             format!(
-                "No boards found in {}. Run `riftpipe boards host|join` or pass --dir.",
+                "No boards found in {}. Run `riftboard-sync boards host|join` or pass --dir.",
                 store.config.boards_dir.display()
             )
         } else if !app.search_query.is_empty() {
@@ -596,7 +596,7 @@ fn render_decisions(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore
     if app.rows.is_empty() {
         let msg = if store.boards.is_empty() {
             format!(
-                "No boards found in {}. Run `riftpipe boards host|join` or pass --dir.",
+                "No boards found in {}. Run `riftboard-sync boards host|join` or pass --dir.",
                 store.config.boards_dir.display()
             )
         } else if !app.search_query.is_empty() {

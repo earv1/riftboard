@@ -10,7 +10,7 @@ if [ -f "$D/boards/.riftpipe-host" ] && [ ! -e "$D/boards/$S/.riftpipe-host" ]; 
   [ -f "$D/boards.ticket" ] && mv "$D/boards.ticket" "$D/boards/$S.ticket"
   echo "riftboard-layout: moved the board to $D/boards/$S"
 fi
-if [ -d "$D/boards/$S" ] && ! RIFTPIPE_CONFIG_DIR="$D/config" riftpipe boards list --json | grep -q "\"slug\":\"$S\""; then
+if [ -d "$D/boards/$S" ] && ! RIFTPIPE_CONFIG_DIR="$D/config" riftboard-sync boards list --json | grep -q "\"slug\":\"$S\""; then
   RIFTPIPE_CONFIG_DIR="$D/config" RIFTPIPE_BOARDS_DIR="$D/boards" \
-    riftpipe boards host "$S" --dir "$D/boards/$S" --access restricted --name "$S"
+    riftboard-sync boards host "$S" --dir "$D/boards/$S" --access restricted --name "$S"
 fi

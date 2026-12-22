@@ -15,8 +15,10 @@ the `kanban-wasm` crate's `riftpipe-web` dependency, the vendored
 
 - `riftpipe-web`'s `#[wasm_bindgen]` exports — the file API, sync/transport, auth — surfaced through
   [`wasm/src/lib.rs`](../wasm/src/lib.rs); and `rows.ts`.
-- The CLI verbs: `riftpipe boards join|run|host|list`, `requests`, `approve`, `members`, `access`,
-  `device-id`; in tests also `pkarr-relay`, `signal`, `webrtc-echo`.
+- The native board sync daemon & admin CLI (`riftboard-sync`, built in this workspace from
+  `crates/riftboard-sync` on top of the `riftpipe` library): `riftboard-sync boards join|run|host|list`,
+  `requests`, `approve`, `members`, `access`, `device-id`; in e2e tests `riftpipe` also provides
+  `pkarr-relay`, `signal`, `webrtc-echo`.
 - The env riftpipe reads: `RIFTPIPE_CONFIG_DIR`, `RIFTPIPE_BOARDS_DIR`, `RIFTPIPE_KEYSTORE`.
 
 ## 3. Compatibility
