@@ -1,5 +1,5 @@
 // End-to-end test of the library event log over the real sealed mesh:
-//   - the app's semantic events (card.create / card.move / comment.add) land;
+//   - the library's auto-captured file/record events (create / move / comment) land;
 //   - the library's auto events (auth.claim/request/grant, mesh.merge) land;
 //   - per-device logs MERGE across peers — B's history includes A's events.
 import { chromium } from "playwright";
@@ -25,7 +25,7 @@ try {
   await a.waitForFunction(() => !!globalThis.riftpipe?.boardLink?.(), { timeout: 40000 });
   const ticket = await a.evaluate(() => globalThis.riftpipe.boardLink());
 
-  // App semantic events: create a card, move it into Done, comment on it.
+  // Auto-captured events: create a card, move it into Done, comment on it.
   await addCard(a, "alpha");
   await a.locator(".card", { hasText: "alpha" }).dragTo(a.locator(".column", { has: a.locator(".column-title", { hasText: "Done" }) }));
   await a.locator(".card .title-link", { hasText: "alpha" }).click();
@@ -38,13 +38,17 @@ try {
   await wait(300);
 
   let aEvents = await events(a);
-  for (const k of ["card.create", "card.move", "comment.add"]) {
-    if (!aEvents.some((e) => e.kind === k)) fail(`A missing semantic event ${k}; have ${JSON.stringify(kinds(aEvents))}`);
+  for (const k of ["record.create", "record.update", "file.create"]) {
+    if (!aEvents.some((e) => e.kind === k)) fail(`A missing auto-captured event ${k}; have ${JSON.stringify(kinds(aEvents))}`);
   }
-  const created = aEvents.find((e) => e.kind === "card.create");
-  if (created.title !== "alpha") fail(`card.create should carry title alpha, got ${JSON.stringify(created)}`);
+  const created = aEvents.find((e) => e.kind === "file.create" && typeof e.path === "string" && e.path.endsWith("/card.md"));
+  if (!created || created.heading !== "alpha") fail(`card file.create should carry heading alpha, got ${JSON.stringify(created)}`);
   if (!created.ts || !created.device) fail(`event missing ts/device: ${JSON.stringify(created)}`);
-  console.log("✓ app semantic events logged:", JSON.stringify(kinds(aEvents)));
+  const moved = aEvents.find((e) => e.kind === "record.update" && e.set?.column?.to === "Done");
+  if (!moved) fail(`missing card move record.update to Done; have ${JSON.stringify(aEvents)}`);
+  const commented = aEvents.find((e) => e.kind === "file.create" && typeof e.path === "string" && e.path.includes("/comments/"));
+  if (!commented) fail(`missing comment file.create; have ${JSON.stringify(aEvents)}`);
+  console.log("✓ auto-captured app events logged:", JSON.stringify(kinds(aEvents)));
 
   // Second peer joins; run the auth flow so auth.* events fire.
   const b = await (await browser.newContext()).newPage();
@@ -85,7 +89,7 @@ try {
   // B's own auth.request, plus mesh.merge (B received A's files).
   const bEvents = await events(b);
   const bk = kinds(bEvents);
-  for (const k of ["card.create", "auth.claim", "auth.grant", "auth.request", "mesh.merge"]) {
+  for (const k of ["record.create", "file.create", "record.update", "auth.claim", "auth.grant", "auth.request", "mesh.merge"]) {
     if (!bEvents.some((e) => e.kind === k)) fail(`B's merged history missing ${k}; have ${JSON.stringify(bk)}`);
   }
   // Two distinct device logs are represented in the merged view.

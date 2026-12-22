@@ -31,7 +31,6 @@ import {
 import { attachmentTooLarge } from "./attachments.ts";
 import { Table, isValidId, parseRow, type FileApi } from "../vendor/riftpipe/rows.ts";
 import { TICKETS, structuralChanges } from "./ticketRow.ts";
-import { createEditSettler, EDIT_SETTLE_MS } from "./editSettle.ts";
 import { retitleBoardMd } from "./projects.ts";
 import { ARCHIVE_DIR, ARCHIVED_AT, sortArchived, type ArchivedCard, type ArchivedCardDetail } from "./archive.ts";
 import { cleanTags, tagChanges, tagRowFields, tagsFromRow } from "./tags.ts";
@@ -96,10 +95,12 @@ export interface BoardFs extends FileApi {
 export interface BoardDeps {
   /** The file API of board `project`, paths relative to that board's root. */
   fsOf(project: string): BoardFs;
-  /** Append an event to `project`'s log (`""` = the tree-level log). */
-  logEvent(kind: string, data: Record<string, unknown>, project: string): Promise<void>;
-  /** The board (synced tree) writes land on; a pending card.edit typed on another is dropped. */
-  boardId(): string;
+  /** Group multi-file mutations on `project` into one atomic auto-capture batch. */
+  withBatch?<T>(project: string, fn: () => Promise<T>): Promise<T>;
+  /** Flush any pending unsettled auto-capture edits (e.g. debounced card.md writes). */
+  flushCapture?(project?: string): Promise<void>;
+  /** The board (synced tree) writes land on. */
+  boardId?(): string;
 }
 
 /** `editCard`'s changes; an absent field is left as it is. */
@@ -140,6 +141,8 @@ export function createBoard(deps: BoardDeps) {
   const ticketsOf = (project: string): Table =>
     new Table(deps.fsOf(project), { ...TICKETS, dir: "tickets" });
   const tp = (id: string, rel?: string) => (rel ? `tickets/${id}/${rel}` : `tickets/${id}`);
+  const runBatch = <T>(project: string, fn: () => Promise<T>): Promise<T> =>
+    deps.withBatch ? deps.withBatch(project, fn) : fn();
 
   /** The last queued edit of each card (`<project>/<id>`), settled either way. */
   const cardEditQueues = new Map<string, Promise<void>>();
@@ -366,31 +369,18 @@ export function createBoard(deps: BoardDeps) {
     const finalTitle = title && title.length ? title : id;
     const tags = cleanTags(opts.tags ?? []);
     const assignee = cleanAssignee(opts.assignee ?? "");
-    await measured("add:writeCard", () => deps.fsOf(project).write(tp(id, "card.md"), cardMd(finalTitle, opts.description ?? "")));
     const done = isDoneColumn(columns, col);
-    await measured("add:writeRow", () => ticketsOf(project).put(id, { column: col, position: maxPos + 1, done, ...tagRowFields(tags), ...(assignee === null ? {} : { [ASSIGNEE_FIELD]: assignee }) }));
-    await measured("add:logEvent", () => deps.logEvent("card.create", { id, column: col, title: finalTitle, ...(tags.length > 0 ? { tags } : {}), ...(assignee === null ? {} : { assignee }) }, project));
+    await runBatch(project, async () => {
+      await measured("add:writeCard", () => deps.fsOf(project).write(tp(id, "card.md"), cardMd(finalTitle, opts.description ?? "")));
+      await measured("add:writeRow", () => ticketsOf(project).put(id, { column: col, position: maxPos + 1, done, ...tagRowFields(tags), ...(assignee === null ? {} : { [ASSIGNEE_FIELD]: assignee }) }));
+    });
     const description = opts.description ?? "";
     return { id, title: finalTitle, column: col, position: maxPos + 1, done, tags, assignee, description, subtasks: subtaskProgress(description) };
   }
 
-  /** Edit settlers, one per project: live saves fire per keystroke; history records ONE
-   *  card.edit per field once typing settles (`editSettle.ts`) — on the board it was typed on,
-   *  or not at all. */
-  const settlers = new Map<string, ReturnType<typeof createEditSettler>>();
-  const settlerOf = (project: string) => {
-    let s = settlers.get(project);
-    if (!s) {
-      s = createEditSettler({ settleMs: EDIT_SETTLE_MS, board: deps.boardId, log: (data) => deps.logEvent("card.edit", data, project) });
-      settlers.set(project, s);
-    }
-    return s;
-  };
-
-  /** Write pending (unsettled) card.edit events now, before the page switches
-   *  boards or goes away. */
+  /** Flush any pending unsettled auto-capture edits before the page switches boards or goes away. */
   const flushPendingEdits = async (): Promise<void> => {
-    for (const s of settlers.values()) await s.flush();
+    await deps.flushCapture?.();
   };
 
   // On an archived card (an open drawer, a peer's late edit) this writes tickets/<id>/: a late edit the archived card reads through (decision: maintainer/plans/plan-archive.md rule 5).
@@ -431,15 +421,17 @@ export function createBoard(deps: BoardDeps) {
     // fields — a peer's concurrent edit, extra fields a CLI user added — are left untouched); only
     // re-serialize card.md when title or description changed (avoids prose drift).
     const rowChanges = structuralChanges({ column: patch.column, position: repaired ? card.position : patch.position, done: moved ? card.done : undefined });
-    if (Object.keys(rowChanges).length) await ticketsOf(project).patch(id, rowChanges);
-    if (touchedText) await bfs.write(tp(id, "card.md"), cardMd(card.title, description));
-
-    // Record semantic history — the same events the old server logged. A move into or out of
-    // the Done column is just the move (no separate card.check).
-    if (moved) await deps.logEvent("card.move", { id, from: before.column, to: card.column }, project);
-    if (card.title !== before.title) settlerOf(project).queue(id, "title", before.title, card.title);
-    if (patch.description !== undefined && description !== oldDescription) {
-      settlerOf(project).queue(id, "description", oldDescription, description);
+    const hasRow = Object.keys(rowChanges).length > 0;
+    // Only batch when BOTH row.toml and card.md change, so single-file card.md keystrokes
+    // flow through auto-capture's settle_ms debounce instead of flushing on every keystroke.
+    if (hasRow && touchedText) {
+      await runBatch(project, async () => {
+        await ticketsOf(project).patch(id, rowChanges);
+        await bfs.write(tp(id, "card.md"), cardMd(card.title, description));
+      });
+    } else {
+      if (hasRow) await ticketsOf(project).patch(id, rowChanges);
+      if (touchedText) await bfs.write(tp(id, "card.md"), cardMd(card.title, description));
     }
     return card;
   });
@@ -492,18 +484,19 @@ export function createBoard(deps: BoardDeps) {
       ...tags.changes,
       ...(reassigned ? { [ASSIGNEE_FIELD]: assignee } : {}),
     };
-    if (Object.keys(rowChanges).length) await ticketsOf(project).patch(id, rowChanges);
+    const hasRow = Object.keys(rowChanges).length > 0;
     const newTitle = title ?? before.title;
     const newDescription = description ?? oldDescription;
-    if (newTitle !== before.title || newDescription !== oldDescription) {
-      await bfs.write(tp(id, "card.md"), cardMd(newTitle, newDescription));
+    const touchedText = newTitle !== before.title || newDescription !== oldDescription;
+    if (hasRow && touchedText) {
+      await runBatch(project, async () => {
+        await ticketsOf(project).patch(id, rowChanges);
+        await bfs.write(tp(id, "card.md"), cardMd(newTitle, newDescription));
+      });
+    } else {
+      if (hasRow) await ticketsOf(project).patch(id, rowChanges);
+      if (touchedText) await bfs.write(tp(id, "card.md"), cardMd(newTitle, newDescription));
     }
-
-    if (moved) await deps.logEvent("card.move", { id, from: before.column, to: target }, project);
-    if (tags.added.length || tags.removed.length) await deps.logEvent("card.tag", { id, added: tags.added, removed: tags.removed }, project);
-    if (reassigned) await deps.logEvent("card.assign", { id, assignee }, project);
-    if (newTitle !== before.title) settlerOf(project).queue(id, "title", before.title, newTitle);
-    if (newDescription !== oldDescription) settlerOf(project).queue(id, "description", oldDescription, newDescription);
     const { rowProblem, ...rest } = before;
     return {
       ...rest,
@@ -529,7 +522,6 @@ export function createBoard(deps: BoardDeps) {
     const { changes, added, removed } = tagChanges(card.tags, add, remove);
     if (added.length || removed.length) {
       await ticketsOf(project).patch(id, changes);
-      await deps.logEvent("card.tag", { id, added, removed }, project);
     }
     return { ...card, tags: [...card.tags.filter((t) => !removed.includes(t)), ...added].sort() };
   });
@@ -540,7 +532,6 @@ export function createBoard(deps: BoardDeps) {
     const ts = isoNow();
     const name = `${ts}__${auth}`;
     await deps.fsOf(project).write(tp(id, `comments/${name}.md`), clean);
-    await deps.logEvent("comment.add", { id, comment: name }, project);
     return { id: name, author: auth, ts, text: clean };
   }
 
@@ -591,10 +582,7 @@ export function createBoard(deps: BoardDeps) {
    *  under tickets/<id>/ (a legacy meta.toml included), row.toml last. Throws for an archived card. */
   async function deleteCard(project: string, id: string): Promise<void> {
     await refuseArchived(project, id);
-    const { columns } = parseBoardMd(await boardText(project));
-    const title = (await readCardIfPresent(project, id, columns))?.title ?? id;
-    await ticketsOf(project).delete(id);
-    await deps.logEvent("card.delete", { id, title }, project);
+    await runBatch(project, () => ticketsOf(project).delete(id));
   }
 
   /** Remove the leftover files of a deleted card (`Board.leftovers`): everything under
@@ -679,30 +667,31 @@ export function createBoard(deps: BoardDeps) {
     const rowPath = ticketsOf(project).rowPath(id);
     const cardPath = tp(id, "card.md");
     const sources = await filesUnder(project, tp(id));
-    // An interrupted reopen leaves archive/<id>/ files behind (its card.md, deleted first, is gone):
-    // remove those the card no longer has, so archiving it again doesn't bring them back.
-    const rels = new Set(sources.map((p) => p.slice(tp(id).length + 1)));
-    for (const p of await filesUnder(project, ap(id))) if (!rels.has(p.slice(ap(id).length + 1))) await bfs.remove(p);
-    /** Each tickets/<id>/ file the move copied, with the content it copied. */
-    const copied = new Map<string, string | Uint8Array>();
-    for (const p of sources) {
-      if (p === rowPath || p === cardPath) continue;
-      const content = await copyFile(project, p, ap(id, p.slice(tp(id).length + 1)));
-      if (content !== null) copied.set(p, content);
-    }
-    const rowText = await bfs.read(rowPath);
-    const fields = rowText === null ? {} : parseRow(rowText, TICKETS);
-    await archiveOf(project).put(id, { ...fields, column: card.column, done: true, [ARCHIVED_AT]: archivedAt });
-    const cardText = (await bfs.read(cardPath)) ?? "";
-    await bfs.write(ap(id, "card.md"), cardText);
+    await runBatch(project, async () => {
+      // An interrupted reopen leaves archive/<id>/ files behind (its card.md, deleted first, is gone):
+      // remove those the card no longer has, so archiving it again doesn't bring them back.
+      const rels = new Set(sources.map((p) => p.slice(tp(id).length + 1)));
+      for (const p of await filesUnder(project, ap(id))) if (!rels.has(p.slice(ap(id).length + 1))) await bfs.remove(p);
+      /** Each tickets/<id>/ file the move copied, with the content it copied. */
+      const copied = new Map<string, string | Uint8Array>();
+      for (const p of sources) {
+        if (p === rowPath || p === cardPath) continue;
+        const content = await copyFile(project, p, ap(id, p.slice(tp(id).length + 1)));
+        if (content !== null) copied.set(p, content);
+      }
+      const rowText = await bfs.read(rowPath);
+      const fields = rowText === null ? {} : parseRow(rowText, TICKETS);
+      await archiveOf(project).put(id, { ...fields, column: card.column, done: true, [ARCHIVED_AT]: archivedAt });
+      const cardText = (await bfs.read(cardPath)) ?? "";
+      await bfs.write(ap(id, "card.md"), cardText);
 
-    if (await stillHolds(project, cardPath, cardText)) await bfs.remove(cardPath);
-    for (const [p, content] of [...copied].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-      // `.wal` logs are append-only and stay (as Table.delete keeps them).
-      if (!p.endsWith(".wal") && (await stillHolds(project, p, content))) await bfs.remove(p);
-    }
-    if (rowText !== null && (await stillHolds(project, rowPath, rowText))) await bfs.remove(rowPath);
-    await deps.logEvent("card.archive", { id, title: card.title }, project);
+      if (await stillHolds(project, cardPath, cardText)) await bfs.remove(cardPath);
+      for (const [p, content] of [...copied].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+        // `.wal` logs are append-only and stay (as Table.delete keeps them).
+        if (!p.endsWith(".wal") && (await stillHolds(project, p, content))) await bfs.remove(p);
+      }
+      if (rowText !== null && (await stillHolds(project, rowPath, rowText))) await bfs.remove(rowPath);
+    });
     return { ...card, done: true, archivedAt };
   }
 
@@ -731,21 +720,22 @@ export function createBoard(deps: BoardDeps) {
     const target = columnForDone(b.columns, doneColumn(b.columns) ?? card.column, undefined, false);
     const position = b.cards.filter((c) => inColumn(c, target)).reduce((m, c) => Math.max(m, c.position), 0) + 1;
     const bfs = deps.fsOf(project);
-    for (const p of await filesUnder(project, ap(id))) {
-      const rel = p.slice(ap(id).length + 1);
-      if (rel === "card.md" || rel === "row.toml" || (await bfs.isFile(tp(id, rel)))) continue;
-      await copyFile(project, p, tp(id, rel));
-    }
-    if ((await ticketsOf(project).get(id)) !== null) {
-      await ticketsOf(project).patch(id, { column: target, position, done: false, [ARCHIVED_AT]: null });
-    } else {
-      const fields = { ...((await archiveOf(project).get(id))?.fields ?? {}) };
-      delete fields[ARCHIVED_AT];
-      await ticketsOf(project).put(id, { ...fields, column: target, position, done: false });
-    }
-    if (!(await bfs.isFile(tp(id, "card.md")))) await bfs.write(tp(id, "card.md"), (await bfs.read(ap(id, "card.md"))) ?? "");
-    await archiveOf(project).delete(id);
-    await deps.logEvent("card.unarchive", { id, title: card.title, to: target }, project);
+    await runBatch(project, async () => {
+      for (const p of await filesUnder(project, ap(id))) {
+        const rel = p.slice(ap(id).length + 1);
+        if (rel === "card.md" || rel === "row.toml" || (await bfs.isFile(tp(id, rel)))) continue;
+        await copyFile(project, p, tp(id, rel));
+      }
+      if ((await ticketsOf(project).get(id)) !== null) {
+        await ticketsOf(project).patch(id, { column: target, position, done: false, [ARCHIVED_AT]: null });
+      } else {
+        const fields = { ...((await archiveOf(project).get(id))?.fields ?? {}) };
+        delete fields[ARCHIVED_AT];
+        await ticketsOf(project).put(id, { ...fields, column: target, position, done: false });
+      }
+      if (!(await bfs.isFile(tp(id, "card.md")))) await bfs.write(tp(id, "card.md"), (await bfs.read(ap(id, "card.md"))) ?? "");
+      await archiveOf(project).delete(id);
+    });
     const { archivedAt: _, ...rest } = card;
     return { ...rest, column: target, position, done: false };
   }
@@ -771,7 +761,6 @@ export function createBoard(deps: BoardDeps) {
     const tooLarge = attachmentTooLarge(clean, bytes.length);
     if (tooLarge) throw new Error(tooLarge);
     const synced = await deps.fsOf(project).writeBytes(tp(id, `attachments/${clean}`), bytes);
-    await deps.logEvent("attachment.add", { id, name: clean }, project);
     return { name: clean, synced };
   }
 
@@ -784,14 +773,12 @@ export function createBoard(deps: BoardDeps) {
   async function deleteAttachment(project: string, id: string, name: string): Promise<void> {
     await refuseArchived(project, id);
     await deps.fsOf(project).remove(tp(id, `attachments/${name}`));
-    await deps.logEvent("attachment.delete", { id, name }, project);
   }
 
   /** Delete one comment of card `id`. Throws for an archived card. */
   async function deleteComment(project: string, id: string, commentId: string): Promise<void> {
     await refuseArchived(project, id);
     await deps.fsOf(project).remove(tp(id, `comments/${commentId}.md`));
-    await deps.logEvent("comment.delete", { id, comment: commentId }, project);
   }
 
   /** Every board in `projects`, loaded. */
@@ -828,22 +815,24 @@ export function createBoard(deps: BoardDeps) {
   const renameBoard = async (project: string, raw: string): Promise<string> => {
     const name = cleanBoardName(raw);
     const bfs = deps.fsOf(project);
-    await bfs.write(BOARD_NAME_FILE, boardNameToml(name));
-    const md = await bfs.read("board.md");
-    if (md !== null) await bfs.write("board.md", retitleBoardMd(md, name));
-    await deps.logEvent("board.rename", { name }, project);
+    await runBatch(project, async () => {
+      await bfs.write(BOARD_NAME_FILE, boardNameToml(name));
+      const md = await bfs.read("board.md");
+      if (md !== null) await bfs.write("board.md", retitleBoardMd(md, name));
+    });
     return name;
   };
 
-  /** Initialize a new board: write `riftpipe-board.toml`, `board.md` if absent, log `board.create`. */
+  /** Initialize a new board: write `riftpipe-board.toml`, `board.md` if absent. */
   const initBoard = async (project: string, raw: string, columns: string[] = DEFAULT_COLUMNS): Promise<string> => {
     const name = cleanBoardName(raw);
     const bfs = deps.fsOf(project);
-    await bfs.write(BOARD_NAME_FILE, boardNameToml(name));
-    if ((await bfs.read("board.md")) === null) {
-      await bfs.write("board.md", boardMd(name, columns));
-    }
-    await deps.logEvent("board.create", { name, columns }, project);
+    await runBatch(project, async () => {
+      await bfs.write(BOARD_NAME_FILE, boardNameToml(name));
+      if ((await bfs.read("board.md")) === null) {
+        await bfs.write("board.md", boardMd(name, columns));
+      }
+    });
     return name;
   };
 
@@ -871,7 +860,6 @@ export function createBoard(deps: BoardDeps) {
     const next = addColumnTo(columns, name);
     checkDoneKept(columns, next);
     await writeColumns(project, text, next);
-    await deps.logEvent("column.add", { column: name }, project);
     return next;
   };
 
@@ -886,13 +874,14 @@ export function createBoard(deps: BoardDeps) {
     if (name === from) return next;
     checkDoneKept(columns, next, { from, to: name });
     const moving = (await allCards(project, columns)).cards.filter((c) => inColumn(c, from));
-    await writeColumns(project, text, next);
-    const done = isDoneColumn(next, name);
-    for (const c of moving) {
-      await migrateLegacyMeta(project, c.id);
-      await ticketsOf(project).patch(c.id, structuralChanges({ column: name, done }));
-    }
-    await deps.logEvent("column.rename", { from, to: name, cards: moving.length }, project);
+    await runBatch(project, async () => {
+      await writeColumns(project, text, next);
+      const done = isDoneColumn(next, name);
+      for (const c of moving) {
+        await migrateLegacyMeta(project, c.id);
+        await ticketsOf(project).patch(c.id, structuralChanges({ column: name, done }));
+      }
+    });
     return next;
   };
 
@@ -905,7 +894,6 @@ export function createBoard(deps: BoardDeps) {
     if (next.every((c, i) => c === columns[i])) return next;
     checkDoneKept(columns, next);
     await writeColumns(project, text, next);
-    await deps.logEvent("column.move", { column, to: next.indexOf(column) }, project);
     return next;
   };
 
@@ -920,7 +908,6 @@ export function createBoard(deps: BoardDeps) {
       throw new Error(`“${column}” still holds ${n === 1 ? "a card: move or archive it first" : `${n} cards: move or archive them first`}`);
     }
     await writeColumns(project, text, next);
-    await deps.logEvent("column.remove", { column }, project);
     return next;
   };
 

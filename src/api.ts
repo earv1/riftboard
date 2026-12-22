@@ -52,7 +52,7 @@ import {
 } from "../wasm/pkg/kanban_wasm.js";
 import type { BoardInvite, InviteAskState, InviteRequest, InviteTarget } from "./invites/invite.ts";
 import type { ServerHeadCheck } from "./server.ts";
-import { isDeleted, list, listQuarantine, read, ready, remove, restoreQuarantine, walAppend, walEntries, watch, write } from "./fs.ts";
+import { flushCapture, isDeleted, list, listQuarantine, read, ready, remove, restoreQuarantine, walAppend, walEntries, watch, write } from "./fs.ts";
 import { logEvent, readEvents } from "./history/events.ts";
 import { parseSiteConfig, type SiteConfig } from "./siteConfig.ts";
 
@@ -66,7 +66,7 @@ export * from "./invites/invite.ts";
 export * from "./server.ts";
 // The file-tree change subscription: fires on local writes, remote merges, and
 // sibling-tab edits. The app calls `watch(() => refresh())` once.
-export { watch, read as readFile, write as writeFile, list as listDir, remove as deleteFile, listQuarantine, restoreQuarantine, boardId, readBytes, writeBytes, isFile, linkTopic, ready } from "./fs.ts";
+export { watch, read as readFile, write as writeFile, list as listDir, remove as deleteFile, listQuarantine, restoreQuarantine, boardId, readBytes, writeBytes, isFile, linkTopic, ready, withBatch, flushCapture } from "./fs.ts";
 export * from "./attachments.ts";
 // The synced, cross-peer event log (history + debugging).
 export { logEvent, readEvents, onEvent, type RiftEvent } from "./history/events.ts";
@@ -101,6 +101,7 @@ export function onMeshCatchUpHold(cb: (topic: string, held: boolean) => void): v
 // pure history helpers (labels, relative time, describe, filters) it's built on.
 export { events as historyEvents, now as historyNow, startHistory } from "./history/historyStore.ts";
 export * from "./history/history.ts";
+export { projectEvents } from "./history/project.ts";
 import { sanitizeMarkdownHtml } from "./markdown/index.tsx";
 
 // The auth surface, backed entirely by the lib (wasm). Also on window.riftpipe
@@ -300,6 +301,7 @@ export function onAuthChange(cb: () => void): void {
   // Anti-entropy + outbound-queue counters (diagnostics; see the lib's `meshStats`).
   meshStats: () => JSON.parse(wasmMeshStats()),
   logEvent: (kind: string, data: Record<string, unknown> = {}, project?: string) => logEvent(kind, data, project),
+  flushCapture: () => flushCapture(),
   listDir: (p: string) => list(p),
   readFile: (p: string) => read(p),
   writeFile: (p: string, text: string) => write(p, text),

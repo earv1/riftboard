@@ -167,10 +167,24 @@ try {
   if (JSON.stringify(await colNames()) !== JSON.stringify(["Todo", "Doing", "Done"])) fail(`columns after = ${JSON.stringify(await colNames())}`);
   console.log("✓ dragging a card out writes a whole row; the empty Unknown column goes");
 
-  const moves = (await p.evaluate(() => window.riftpipe.readEvents()))
-    .filter((e) => e.kind === "card.move" && e.from === "Unknown").map((e) => e.to).sort();
-  if (JSON.stringify(moves) !== JSON.stringify(["Doing", "Doing", "Done", "Todo"])) fail(`card.move events from Unknown = ${JSON.stringify(moves)}`);
-  console.log("✓ each repair is in the Activity log as a move from Unknown");
+  await p.evaluate(() => window.riftpipe.flushCapture());
+  const evs = await p.evaluate(() => window.riftpipe.readEvents());
+  const rowMoves = evs
+    .filter((e) => e.kind === "record.update" && e.set?.column?.to)
+    .map((e) => [e.path, e.set.column.from ?? "Unknown", e.set.column.to]);
+  const wantMoves = [
+    [rowPath(ids["Wiped row"]), "Unknown", "Doing"],
+    [rowPath(ids["Bogus column"]), "Nowhere", "Done"],
+    [rowPath(ids["Garbled row"]), "Unknown", "Doing"],
+  ];
+  for (const want of wantMoves) {
+    if (!rowMoves.some((m) => JSON.stringify(m) === JSON.stringify(want))) {
+      fail(`missing row repair event ${JSON.stringify(want)}; got ${JSON.stringify(rowMoves)}`);
+    }
+  }
+  const deletedRowCreates = evs.filter((e) => e.kind === "record.create" && e.path === rowPath(ids["Row deleted"]) && e.fields?.column === "Todo");
+  if (deletedRowCreates.length < 2) fail(`expected recreated row.toml event for Row deleted, got ${deletedRowCreates.length}`);
+  console.log("✓ each repair is recorded in the event log");
 } finally {
   await browser.close();
 }

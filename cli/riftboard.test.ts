@@ -3,6 +3,8 @@ import { deviceIdFor, installId } from "./cliEvents.ts";
 import { createBoard } from "../src/boardCore.ts";
 import { denoFs } from "./denoFs.ts";
 import { run, type Io } from "./riftboard.ts";
+import { projectEvents } from "../src/history/project.ts";
+import type { HistoryEvent } from "../src/history/history.ts";
 
 interface Fixture {
   dir: string;
@@ -14,7 +16,6 @@ async function makeFixture(): Promise<Fixture> {
   const board = createBoard({
     fsOf: (p) => denoFs(`${dir}/${p}`),
     boardId: () => "fixture",
-    logEvent: async () => {},
   });
   await board.initBoard("alpha", "Alpha");
   await board.initBoard("beta", "Beta");
@@ -197,8 +198,12 @@ Deno.test("riftboard create — ungroomed by default, tags, author event, no tre
 
     const device = await deviceIdFor("agent-1", await installId({ HOME: dir }));
     const log = await Deno.readTextFile(`${dir}/alpha/events/${device}.jsonl`);
-    const lines = log.trim().split("\n").map((l) => JSON.parse(l));
-    const created = lines.find((l) => l.kind === "card.create");
+    const lines: HistoryEvent[] = log.trim().split("\n").map((l) => ({ device, ...JSON.parse(l) }));
+    assert.ok(lines.some((l) => l.kind === "record.create" && l.path === `tickets/${id}/row.toml`));
+    assert.ok(lines.some((l) => l.kind === "file.create" && l.path === `tickets/${id}/card.md`));
+    const projected = projectEvents(lines);
+    const created = projected.find((l) => l.kind === "card.create");
+    assert.ok(created);
     assert.equal(created.author, "agent-1");
     assert.equal("project" in created, false);
     await assert.rejects(() => Deno.stat(`${dir}/events`));
@@ -260,7 +265,7 @@ Deno.test("riftboard done / reopen — move into the Done column and back to the
 
 Deno.test("riftboard reopen — to the first column that isn't Done, even when Done comes first; an error on a Done-only board", async () => {
   await withFixture(async ({ dir }) => {
-    const board = createBoard({ fsOf: (p) => denoFs(`${dir}/${p}`), boardId: () => "fixture", logEvent: async () => {} });
+    const board = createBoard({ fsOf: (p) => denoFs(`${dir}/${p}`), boardId: () => "fixture" });
     await board.initBoard("gamma", "Gamma", ["Done", "Todo", "Doing"]);
     await board.initBoard("solo", "Solo", ["Done"]);
     const g = await board.addCard("gamma", "Done", "g");
@@ -361,13 +366,19 @@ Deno.test("riftboard edit — full groom in one command", async () => {
     for (const key of ["column", "position", "done"]) assert.equal(pick(after, key), pick(before, key));
 
     const device = await deviceIdFor("agent-1", await installId({ HOME: dir }));
-    const lines = (await Deno.readTextFile(`${dir}/alpha/events/${device}.jsonl`)).trim().split("\n").map((l) => JSON.parse(l));
-    const editTitle = lines.find((l) => l.kind === "card.edit" && l.field === "title");
+    const lines: HistoryEvent[] = (await Deno.readTextFile(`${dir}/alpha/events/${device}.jsonl`)).trim().split("\n").map((l) => ({ device, ...JSON.parse(l) }));
+    assert.ok(lines.some((l) => l.kind === "file.update" && l.path === `tickets/${ids.a1}/card.md`));
+    assert.ok(lines.some((l) => l.kind === "record.update" && l.path === `tickets/${ids.a1}/row.toml`));
+    const projected = projectEvents(lines);
+    const editTitle = projected.find((l) => l.kind === "card.edit" && l.field === "title");
+    assert.ok(editTitle);
     assert.equal(editTitle.value, "A1 groomed");
     assert.equal(editTitle.author, "agent-1");
-    const editDescription = lines.find((l) => l.kind === "card.edit" && l.field === "description");
+    const editDescription = projected.find((l) => l.kind === "card.edit" && l.field === "description");
+    assert.ok(editDescription);
     assert.equal(editDescription.author, "agent-1");
-    const tagged = lines.find((l) => l.kind === "card.tag");
+    const tagged = projected.find((l) => l.kind === "card.tag");
+    assert.ok(tagged);
     assert.deepEqual(tagged.added, ["p1"]);
     assert.deepEqual(tagged.removed, ["ungroomed"]);
     assert.equal(tagged.author, "agent-1");
@@ -403,8 +414,10 @@ Deno.test("riftboard edit — a tag-only edit leaves card.md untouched, no card.
     assert.equal(code, 0);
     assert.equal(await Deno.readTextFile(`${dir}/alpha/tickets/${ids.a1}/card.md`), before);
     const device = await deviceIdFor("agent-1", await installId({ HOME: dir }));
-    const lines = (await Deno.readTextFile(`${dir}/alpha/events/${device}.jsonl`)).trim().split("\n").map((l) => JSON.parse(l));
-    assert.ok(!lines.some((l) => l.kind === "card.edit"));
+    const lines: HistoryEvent[] = (await Deno.readTextFile(`${dir}/alpha/events/${device}.jsonl`)).trim().split("\n").map((l) => ({ device, ...JSON.parse(l) }));
+    assert.ok(lines.some((l) => l.kind === "record.update" && l.path === `tickets/${ids.a1}/row.toml`));
+    assert.ok(!lines.some((l) => l.path === `tickets/${ids.a1}/card.md`));
+    assert.ok(!projectEvents(lines).some((l) => l.kind === "card.edit"));
   });
 });
 
@@ -494,8 +507,9 @@ Deno.test("riftboard rename — rewrites both files and logs board.rename", asyn
     assert.ok(text.includes("- Todo"));
 
     const device = await deviceIdFor("agent-1", await installId({ HOME: dir }));
-    const lines = (await Deno.readTextFile(`${dir}/alpha/events/${device}.jsonl`)).trim().split("\n").map((l) => JSON.parse(l));
-    assert.ok(lines.some((l) => l.kind === "board.rename" && l.name === "Alpha 2"));
+    const lines: HistoryEvent[] = (await Deno.readTextFile(`${dir}/alpha/events/${device}.jsonl`)).trim().split("\n").map((l) => ({ device, ...JSON.parse(l) }));
+    assert.ok(lines.some((l) => l.kind === "record.update" && l.path === "riftpipe-board.toml"));
+    assert.ok(projectEvents(lines).some((l) => l.kind === "board.rename" && l.name === "Alpha 2"));
 
     const { code: noName } = await runCli(dir, ["rename", "alpha", "--author", "agent-1"]);
     assert.equal(noName, 2);
@@ -514,7 +528,6 @@ Deno.test("riftboard boards — includes a board only in boards.toml and list wo
       const b = createBoard({
         fsOf: (p) => denoFs(`${tmp2}/${p}`),
         boardId: () => "ext",
-        logEvent: async () => {},
       });
       await b.initBoard("gamma", "Gamma External");
       await b.addCard("gamma", "Todo", "g1");
@@ -684,11 +697,12 @@ Deno.test("riftboard attach — --json output", async () => {
 });
 
 
-/** The kinds of `author`'s events in board `slug`'s log, in order. */
+/** The projected canonical kinds of `author`'s events in board `slug`'s log, in order. */
 async function eventKinds(dir: string, slug: string, author: string): Promise<string[]> {
   const device = await deviceIdFor(author, await installId({ HOME: dir }));
   const log = await Deno.readTextFile(`${dir}/${slug}/events/${device}.jsonl`);
-  return log.trim().split("\n").map((l) => JSON.parse(l).kind);
+  const raw: HistoryEvent[] = log.trim().split("\n").map((l) => ({ device, ...JSON.parse(l) }));
+  return projectEvents(raw).map((e) => e.kind);
 }
 
 Deno.test("riftboard subtask — add makes ## Subtasks, lists numbered, done/undo by number or text, logs card.edit", async () => {
@@ -993,10 +1007,13 @@ Deno.test("riftboard create --assign / edit --assign / --unassign — the row's 
     assert.ok(r.out.includes("assignee: (none)"), r.out.join("\n"));
 
     const device = await deviceIdFor("agent-1", await installId({ HOME: dir }));
-    const lines = (await Deno.readTextFile(`${dir}/alpha/events/${device}.jsonl`)).trim().split("\n").map((l) => JSON.parse(l));
-    assert.equal(lines.find((l) => l.kind === "card.create").assignee, "unseen");
+    const lines: HistoryEvent[] = (await Deno.readTextFile(`${dir}/alpha/events/${device}.jsonl`)).trim().split("\n").map((l) => ({ device, ...JSON.parse(l) }));
+    assert.ok(lines.some((l) => l.kind === "record.create"));
+    assert.ok(lines.some((l) => l.kind === "record.update"));
+    const projected = projectEvents(lines);
+    assert.equal(projected.find((l) => l.kind === "card.create")?.assignee, "unseen");
     assert.deepEqual(
-      lines.filter((l) => l.kind === "card.assign").map((l) => [l.id, l.assignee]),
+      projected.filter((l) => l.kind === "card.assign").map((l) => [l.id, l.assignee]),
       [[ids.a1, "pi riftpipe 2"], [ids.a1, null]],
     );
   });

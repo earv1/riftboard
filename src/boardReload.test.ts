@@ -11,7 +11,7 @@ const settle = () => new Promise((r) => setTimeout(r, 0));
  *  set, runs inside the next read before it returns: a change landing mid-reload. */
 function boardSource() {
   const fs = memFs();
-  const b = createBoard({ fsOf: (p) => subdirFs(fs, p), boardId: () => "b1", logEvent: async () => {} });
+  const b = createBoard({ fsOf: (p) => subdirFs(fs, p), boardId: () => "b1" });
   const log: string[] = [];
   const painted: LoadedBoard[] = [];
   let scope: [string] | null = ["alpha"];

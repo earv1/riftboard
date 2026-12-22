@@ -88,3 +88,28 @@ Deno.test("reviewCount and tabTitle", () => {
   assert.equal(tabTitle("riftpipe", 0), "riftpipe");
   assert.equal(tabTitle("", 2), "riftpipe kanban");
 });
+
+Deno.test("lastChangeByOthers — handles auto-captured, mixed streams, and ignores bulk column.rename batches", () => {
+  const evs = [
+    // Legacy event on card a
+    { ts: "2026-12-01T09:00:00.000Z", device: "peer", kind: "card.create", id: "a", column: "Todo" },
+    // Own auto-captured edit on card a (ignored)
+    { ts: "2026-12-01T10:00:00.000Z", device: "me", kind: "file.update", path: "tickets/a/card.md", bodyChanged: true },
+    // Peer auto-captured comment on card b
+    { ts: "2026-12-01T11:00:00.000Z", device: "peer", kind: "file.create", path: "tickets/b/comments/c1.md", bytes: 10 },
+    // Peer bulk column rename batch touching both a and b (must NOT bump unread timestamps!)
+    { ts: "2026-12-01T12:00:00.000Z", device: "peer", kind: "file.update", path: "board.md", batch: "b-col", sections: { from: ["Todo", "Done"], to: ["Backlog", "Done"] } },
+    { ts: "2026-12-01T12:00:00.000Z", device: "peer", kind: "record.update", path: "tickets/a/row.toml", batch: "b-col", set: { column: { from: "Todo", to: "Backlog" } } },
+    { ts: "2026-12-01T12:00:00.000Z", device: "peer", kind: "record.update", path: "tickets/b/row.toml", batch: "b-col", set: { column: { from: "Todo", to: "Backlog" } } },
+    // Peer bulk column rename batch using listItems (must also NOT bump unread timestamps!)
+    { ts: "2026-12-01T13:00:00.000Z", device: "peer", kind: "file.update", path: "board.md", batch: "b-col-li", listItems: { from: ["Backlog", "Done"], to: ["Queue", "Done"] } },
+    { ts: "2026-12-01T13:00:00.000Z", device: "peer", kind: "record.update", path: "tickets/a/row.toml", batch: "b-col-li", set: { column: { from: "Backlog", to: "Queue" } } },
+  ];
+  assert.deepEqual(
+    lastChangeByOthers(evs, "me"),
+    new Map([
+      ["a", "2026-12-01T09:00:00.000Z"],
+      ["b", "2026-12-01T11:00:00.000Z"],
+    ]),
+  );
+});

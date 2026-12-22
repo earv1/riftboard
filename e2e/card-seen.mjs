@@ -40,6 +40,15 @@ try {
   await title("(1) My Board", "one left in Review");
   console.log("✓ the tab title counts the cards in Review");
 
+  await p.evaluate(async () => {
+    await window.riftpipe.flushCapture();
+    const localPath = `events/${window.riftpipe.deviceId()}.jsonl`;
+    const localLog = await window.riftpipe.readFile(localPath);
+    if (localLog) {
+      const kept = localLog.split("\n").filter((l) => !l.includes("tk_seen")).join("\n");
+      await window.riftpipe.writeFile(localPath, kept);
+    }
+  });
   await peerEvents(["tk_seen0001", "tk_seen0002", "tk_seen0003", "tk_seen0004"].map((id) => ({ ts: new Date(Date.now() - 5.5 * DAY).toISOString(), kind: "card.create", id, column: "Todo", title: id })));
   await tile("Quiet card").locator(".stale").waitFor({ timeout: TIMEOUT });
   await noDot("Review one", "changes from before the first visit");

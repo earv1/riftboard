@@ -566,7 +566,7 @@ fn phase3_quick_actions_links_and_editor_handoff() {
         .iter()
         .filter_map(|e| e.get("kind").and_then(|v| v.as_str()))
         .collect();
-    for expected in ["comment.add", "card.edit", "card.move", "card.tag", "card.create"] {
+    for expected in ["file.create", "file.update", "record.create", "record.update"] {
         assert!(kinds.contains(&expected), "missing {expected} in {kinds:?}");
     }
 
