@@ -62,7 +62,6 @@ const mk = (init = {}) => {
       if (project !== undefined) await cache.get(project)?.flushCapture();
       else for (const f of cache.values()) await f.flushCapture();
     },
-    boardId: () => "b1",
   });
   const events = () => projectTestEvents(rawEvents);
   const clearEvents = () => { rawEvents.length = 0; };
@@ -364,7 +363,7 @@ Deno.test("patchCard — title change rewrites card.md, settles one card.edit ev
   const card = await b.addCard("alpha", "Todo", "x");
   clearEvents();
   await b.patchCard("alpha", card.id, { title: "y" });
-  await b.flushPendingEdits();
+  await b.flushCapture();
   assert.equal(fs.files.get(`alpha/tickets/${card.id}/card.md`), "# y\n");
   assert.deepEqual(events(), [{ kind: "card.edit", data: { id: card.id, field: "title", value: "y" }, project: "alpha" }]);
 });
@@ -526,7 +525,6 @@ Deno.test("ticketsOf — uses current deps.fsOf(project) when it switches betwee
   let writable = false;
   const b = createBoard({
     fsOf: () => (writable ? rwFs : roFs),
-    boardId: () => "b1",
   });
 
   // Read first while read-only, then try to write -> refused

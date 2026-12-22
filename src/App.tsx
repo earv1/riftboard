@@ -5,7 +5,7 @@ import {
   addCard,
   patchCard,
   editCard,
-  flushPendingEdits,
+  flushCapture,
   connectPeer,
   startNewBoard,
   loadSiteConfig,
@@ -1124,7 +1124,7 @@ export function App() {
   const refresh = () => reload.full();
 
   const navigate = (next: View) => {
-    void flushPendingEdits();
+    void flushCapture();
     setBoardLinkNotice(null);
     flushFilterUrl();
     history.pushState(null, "", location.pathname + filterSearch(archiveSearch(cardSearch(viewSearch(location.search, next), null), false), NO_FILTER) + keptHash());
@@ -1223,9 +1223,9 @@ export function App() {
     // The last board's invites and requests: the refresh after the connect reads this board's.
     setInviteRequests([]);
     setLiveInvites([]);
-    // A board switch is coming: settle pending card.edit events on the board
-    // they were typed on (they're dropped if it has already switched).
-    await flushPendingEdits();
+    // A board switch is coming: flush any unsettled auto-capture edits on the
+    // current board before switching away.
+    await flushCapture();
     let res = { connected: false, hostTicket: null as string | null };
     try {
       res = await measured("open:connect", () => connectPeer(link));
@@ -1350,7 +1350,7 @@ export function App() {
     let name: string;
     try { name = cleanBoardName(raw); } catch (e) { return e instanceof Error ? e.message : String(e); }
     const slug = freeSlug(loadList(secretKV()), slugifyBoardName(name) || "board");
-    await flushPendingEdits();
+    await flushCapture();
     try { startNewBoard(); } catch (e) { return e instanceof Error ? e.message : String(e); }
     setLiveBoard(null);
     const ticket = (await connect(""))?.hostTicket ?? ""; // this browser hosts a fresh board

@@ -13,7 +13,6 @@ Deno.test("readOnlyFs — reads board and cards, rejects writes with ReadOnlyBoa
   const ro = readOnlyFs(m, "b");
   const board = createBoard({
     fsOf: () => ro,
-    boardId: () => "x",
   });
 
   const got = await board.getBoard("b");

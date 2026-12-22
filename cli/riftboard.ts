@@ -379,7 +379,6 @@ export async function run(argv: string[], io: Io): Promise<number> {
         for (const f of capturedCache.values()) await f.flushCapture();
       }
     },
-    boardId: () => "riftboard",
   });
 
   /** `slug`'s sync state at `now` (unix s), from the files riftpipe leaves (syncState.ts). */
@@ -658,7 +657,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
           const { name } = await board.addAttachment(boardSlug, id, flags.name ?? file.slice(file.lastIndexOf("/") + 1), bytes);
           const linked = !flags.noLink && isInlineImageName(name);
           if (linked) await board.editCard(boardSlug, id, { description: (cur) => appendImageLink(cur, name) });
-          await board.flushPendingEdits();
+          await board.flushCapture();
           if (flags.json) io.out(JSON.stringify({ board: boardSlug, id, attachment: name, linked }));
           else io.out(`attached ${name} to ${boardSlug}/${id}${linked ? " and showed it in the description" : isInlineImageName(name) ? "" : " (not in the description: only png/jpg/gif/webp show inline)"}`);
           return 0;
@@ -733,7 +732,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
             assignee,
           });
 
-          await board.flushPendingEdits();
+          await board.flushCapture();
           await printShow(boardSlug, id);
           return 0;
         }
@@ -757,7 +756,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
               : (cur: string) => setSubtaskDone(cur, findSubtask(parseSubtasks(cur), arg), action === "done");
             await board.backfillBoardName(boardSlug);
             await board.editCard(boardSlug, id, { description: change });
-            await board.flushPendingEdits();
+            await board.flushCapture();
           }
           const items = parseSubtasks((await card(boardSlug, id)).description);
           const done = items.filter((s) => s.done).length;
@@ -803,7 +802,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
           throw new UsageError(`unknown command "${command}"`);
       }
     })();
-    await board.flushPendingEdits();
+    await board.flushCapture();
     if (code === 0 && isWrite(command, rest) && !wroteNothing) {
       try {
         io.err(syncLine(await syncReport(rest[0], Math.floor(Date.now() / 1000))));
@@ -813,7 +812,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
     }
     return code;
   } catch (e) {
-    await board.flushPendingEdits().catch(() => {});
+    await board.flushCapture().catch(() => {});
     if (e instanceof UsageError) {
       io.err(`riftboard: ${e.message}`);
       printUsage(io.err);
