@@ -22,26 +22,33 @@ version() { sed -n 's/^riftpipe-web = .*tag = "\([^"]*\)".*/\1/p' "$ROOT/wasm/Ca
 # lock. Both run in wasm/, like the wasm-pack build: cargo reads .cargo/config.toml (the patch) from the directory
 # it runs in, not from --manifest-path's.
 pkgid() { (cd "$ROOT/wasm" && cargo metadata --quiet --format-version 1 >/dev/null && cargo pkgid --quiet riftpipe-web); }
-# fetch <tag> <asset> <dir>: downloads a release asset into <dir>. A 404 names the likely cause: the tag's release isn't
-# published yet (its Release workflow is still running or failed, or someone left it a draft: drafts serve nothing).
-fetch() {
+# fetch_opt <tag> <asset> <dir>: downloads a release asset into <dir>. Returns 0 on HTTP 200, 4 on HTTP 404,
+# and exits 1 on transport/other HTTP errors.
+fetch_opt() {
   local url="$CLI_REPO/releases/download/$1/$2" code
   code="$(curl -sSL -o "$3/$2" -w '%{http_code}' "$url")" || { echo "riftpipe.sh: downloading $url failed" >&2; exit 1; }
   case "$code" in
-    200) ;;
-    404) rm -f "$3/$2"
-         echo "riftpipe.sh: $url is 404: riftpipe-cli $1 has no published release with $2. Its Release workflow may" \
-           "still be running or have failed, or the release is still a draft: gh release view $1 -R ${CLI_REPO#https://github.com/}" >&2
-         exit 1 ;;
+    200) return 0 ;;
+    404) rm -f "$3/$2"; return 4 ;;
     *) rm -f "$3/$2"; echo "riftpipe.sh: downloading $url: HTTP $code" >&2; exit 1 ;;
   esac
 }
-triple() {
+# fetch <tag> <asset> <dir>: like fetch_opt, but treats 404 as fatal with a diagnostic message.
+fetch() {
+  if ! fetch_opt "$1" "$2" "$3"; then
+    local url="$CLI_REPO/releases/download/$1/$2"
+    echo "riftpipe.sh: $url is 404: riftpipe-cli $1 has no published release with $2. Its Release workflow may" \
+      "still be running or have failed, or the release is still a draft: gh release view $1 -R ${CLI_REPO#https://github.com/}" >&2
+    exit 1
+  fi
+}
+# triples: preferred release targets in order (static musl first on Linux, falling back to legacy glibc releases).
+triples() {
   case "$(uname -s)-$(uname -m)" in
-    Linux-x86_64) echo x86_64-unknown-linux-gnu ;;
-    Linux-aarch64|Linux-arm64) echo aarch64-unknown-linux-gnu ;;
-    Darwin-arm64) echo aarch64-apple-darwin ;;
-    Darwin-x86_64) echo x86_64-apple-darwin ;;
+    Linux-x86_64) echo "x86_64-unknown-linux-musl x86_64-unknown-linux-gnu" ;;
+    Linux-aarch64|Linux-arm64) echo "aarch64-unknown-linux-musl aarch64-unknown-linux-gnu" ;;
+    Darwin-arm64) echo "aarch64-apple-darwin" ;;
+    Darwin-x86_64) echo "x86_64-apple-darwin" ;;
     *) echo "riftpipe.sh: no riftpipe release for $(uname -s)-$(uname -m): set RIFTPIPE_BIN" >&2; exit 1 ;;
   esac
 }
@@ -57,16 +64,34 @@ case "${1:-}" in
       ( cd "$RIFTPIPE_SRC" && cargo build --quiet --bin riftpipe ) >&2
       echo "$(cd "$RIFTPIPE_SRC" && pwd)/target/debug/riftpipe"; exit 0
     fi
-    v="${RIFTPIPE_CLI_VERSION:-$(version)}"; t="$(triple)"; d="$ROOT/target/riftpipe-cli/$v"; name="riftpipe-$t"
-    if [ ! -x "$d/$name/riftpipe" ]; then
-      mkdir -p "$d"
-      fetch "$v" "$name.tar.gz" "$d"; fetch "$v" "$name.tar.gz.sha256" "$d"
-      want="$(cut -d' ' -f1 "$d/$name.tar.gz.sha256")"
-      got="$( { sha256sum "$d/$name.tar.gz" 2>/dev/null || shasum -a 256 "$d/$name.tar.gz"; } | cut -d' ' -f1)"
-      [ "$want" = "$got" ] || { rm -f "$d/$name.tar.gz"; echo "riftpipe.sh: $name.tar.gz checksum mismatch" >&2; exit 1; }
-      tar -xzf "$d/$name.tar.gz" -C "$d"
+    v="${RIFTPIPE_CLI_VERSION:-$(version)}"; d="$ROOT/target/riftpipe-cli/$v"
+    read -r -a candidates <<<"$(triples)"
+    for t in "${candidates[@]}"; do
+      if [ -x "$d/riftpipe-$t/riftpipe" ]; then
+        echo "$d/riftpipe-$t/riftpipe"; exit 0
+      fi
+    done
+    mkdir -p "$d"
+    chosen=""
+    for t in "${candidates[@]}"; do
+      name="riftpipe-$t"
+      if fetch_opt "$v" "$name.tar.gz" "$d"; then
+        chosen="$name"
+        break
+      fi
+    done
+    if [ -z "$chosen" ]; then
+      name="riftpipe-${candidates[0]}"
+      echo "riftpipe.sh: $CLI_REPO/releases/download/$v/$name.tar.gz is 404: riftpipe-cli $v has no published release for (${candidates[*]}). Its Release workflow may" \
+        "still be running or have failed, or the release is still a draft: gh release view $v -R ${CLI_REPO#https://github.com/}" >&2
+      exit 1
     fi
-    echo "$d/$name/riftpipe" ;;
+    fetch "$v" "$chosen.tar.gz.sha256" "$d"
+    want="$(cut -d' ' -f1 "$d/$chosen.tar.gz.sha256")"
+    got="$( { sha256sum "$d/$chosen.tar.gz" 2>/dev/null || shasum -a 256 "$d/$chosen.tar.gz"; } | cut -d' ' -f1)"
+    [ "$want" = "$got" ] || { rm -f "$d/$chosen.tar.gz"; echo "riftpipe.sh: $chosen.tar.gz checksum mismatch" >&2; exit 1; }
+    tar -xzf "$d/$chosen.tar.gz" -C "$d"
+    echo "$d/$chosen/riftpipe" ;;
   link-src)
     if [ -n "${RIFTPIPE_SRC:-}" ]; then
       src="$(cd "$RIFTPIPE_SRC" && pwd -P)"; want="path+file://$src/web#"
