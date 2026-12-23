@@ -11,8 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 riftboard-boards = { path = "../riftboard-boards" }
-riftpipe = { git = "https://github.com/earv1/riftpipe", tag = "v0.1.26", default-features = false, features = ["mesh", "tree", "events", "manifest", "dht"] }
-riftpipe-core = { git = "https://github.com/earv1/riftpipe", tag = "v0.1.26", features = ["manifest"] }
+riftpipe = { git = "https://github.com/earv1/riftpipe", tag = "v0.2.0", default-features = false, features = ["mesh", "tree", "events", "manifest", "dht"] }
+riftpipe-core = { git = "https://github.com/earv1/riftpipe", tag = "v0.2.0", features = ["manifest"] }
 serde_json = "1"
 tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
 url = "2"
