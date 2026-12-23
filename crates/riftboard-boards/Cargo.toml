@@ -7,8 +7,8 @@ description = "Local board list, metadata, and run-status primitives for riftboa
 
 [dependencies]
 rand = "0.10.1"
-riftpipe = { git = "https://github.com/earv1/riftpipe", tag = "v0.1.26", default-features = false, features = ["tree", "manifest", "events", "mesh"] }
-riftpipe-core = { git = "https://github.com/earv1/riftpipe", tag = "v0.1.26", features = ["manifest"] }
+riftpipe = { git = "https://github.com/earv1/riftpipe", tag = "v0.2.0", default-features = false, features = ["tree", "manifest", "events", "mesh"] }
+riftpipe-core = { git = "https://github.com/earv1/riftpipe", tag = "v0.2.0", features = ["manifest"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "1.2", default-features = false, features = ["std", "parse", "display", "serde"] }
