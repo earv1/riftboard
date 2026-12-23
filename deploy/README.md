@@ -60,8 +60,8 @@ Stages, in order, each printed with its own elapsed time:
    `<commit>-dirty`); a dirty build can never go live — only `--staging` or `--no-deploy` accept it.
 2. **Gate** — `deploy/ci/gate.sh` through hal-check (normal tier: on nas-worker when its slot is free,
    else hal), under `HAL_SLOT=riftboard-fastloop` so it gets its own source and target volumes on each daemon and
-   never queues behind another worktree's `hal-check` runs. A passing gate hands back the pinned
-   riftpipe release binary and the bundle it just tested (`--artifacts`).
+   never queues behind another worktree's `hal-check` runs. A passing gate hands back the compiled
+   `riftboard-sync` binary and the bundle it just tested (`--artifacts`).
 3. **Image** — `deploy/riftboard.Dockerfile` built `FROM` those artifacts (no second compile, no
    cache-mount staleness) and pushed as `riftboard:<tag>`. The default tag is the highest all-digit
    tag already in the registry, plus one; pushing over an existing tag needs `FORCE=1`.
@@ -93,6 +93,6 @@ the same deploy stage `fastloop.sh` runs, pointed at a tag already in the regist
 ## The image
 
 `deploy/riftboard.Dockerfile` never compiles anything: it's built `FROM` the artifacts a passing gate
-handed back (`riftboard-sync`, `riftpipe`, `riftboard-layout.sh`, the `web` bundle), so the image holds exactly what the
+handed back (`riftboard-sync`, `riftboard-layout.sh`, the `web` bundle), so the image holds exactly what the
 gate tested. `/version.txt` in the image is the riftboard commit it was built from (`curl
 https://riftboard.<tailnet>/version.txt`), not a riftpipe commit.

@@ -72,7 +72,7 @@ G=$((SECONDS - T0)); echo "[fastloop] gate passed: ${G}s" >&2
 if [ "$IMAGE_STAGE" = 0 ]; then echo "[fastloop] done (--no-image): total ${G}s" >&2; exit 0; fi
 
 mkdir "$WORK/ctx"; tar -xf "$WORK/artifacts.tar" -C "$WORK/ctx"
-[ -x "$WORK/ctx/riftpipe" ] && [ -f "$WORK/ctx/web/index.html" ] || { echo "[fastloop] the gate passed but its artifacts are incomplete" >&2; exit 1; }
+[ -x "$WORK/ctx/riftboard-sync" ] && [ -f "$WORK/ctx/web/index.html" ] || { echo "[fastloop] the gate passed but its artifacts are incomplete" >&2; exit 1; }
 # Its own build-queue slot, on hal or nas-worker, whichever is free (deploy/riftboard-image.sh).
 deploy/riftboard-image.sh "$WORK/ctx" "$TAG" "$COMMIT" "$WORK/image.log"
 I=$((SECONDS - T0)); echo "[fastloop] pushed $IMAGE (commit $COMMIT): image $((I - G))s" >&2
