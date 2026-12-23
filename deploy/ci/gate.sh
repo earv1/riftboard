@@ -10,7 +10,7 @@
 # web, bin, and tui run in parallel; smoke starts once web and bin passed. SMOKE_JOBS (run-suite.sh, default 6) sets spec
 # parallelism. A spec that passes only on retry is printed: quarantine it (deploy/ci/quarantine.txt).
 # --artifacts: after a pass, a tar on stdout for deploy/riftboard.Dockerfile: riftboard-sync (the native board sync daemon/CLI),
-# riftpipe (the pinned release binary the smoke specs used), riftboard-layout.sh, web/ (the bundle they tested). Exit 0 = every lane passed.
+# riftboard-layout.sh, web/ (the bundle the smoke specs tested). Exit 0 = every lane passed.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ARTIFACTS=0; [ "${1:-}" = "--artifacts" ] && ARTIFACTS=1
@@ -94,7 +94,6 @@ echo "[gate] $([ "$FAIL" = 0 ] && echo PASSED || echo FAILED) in $((SECONDS - T0
 
 if [ "$ARTIFACTS" = 1 ]; then
   A=/tmp/gate-artifacts; rm -rf "$A"; mkdir -p "$A"
-  cp "$(cat "$LOGS/riftpipe-bin")" "$A/riftpipe"
   cp target/release/riftboard-sync "$A/riftboard-sync"
   cp deploy/riftboard-layout.sh "$A/riftboard-layout.sh"
   cp -R dist "$A/web"

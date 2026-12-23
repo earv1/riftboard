@@ -8,8 +8,9 @@ registry package: riftboard vendors the pieces it needs and tracks one tagged ri
 
 The tag in [`wasm/Cargo.toml`](../wasm/Cargo.toml) (`deploy/riftpipe.sh version`) decides which riftpipe:
 the `kanban-wasm` crate's `riftpipe-web` dependency, the vendored
-[`vendor/riftpipe/rows.ts`](../vendor/riftpipe/rows.ts), and the binary the gate, e2e and image use
-(`deploy/riftpipe.sh bin`) are all pinned to the same tag.
+[`vendor/riftpipe/rows.ts`](../vendor/riftpipe/rows.ts), and the generic `riftpipe` CLI binary the gate
+and e2e specs use (`deploy/riftpipe.sh bin`, downloaded from [earv1/riftpipe-cli](https://github.com/earv1/riftpipe-cli))
+are all pinned to the same tag (override CLI tag with `RIFTPIPE_CLI_VERSION`).
 
 ## 2. What riftboard uses
 
@@ -38,8 +39,9 @@ release.
 ## 5. Against a riftpipe trunk checkout
 
 `RIFTPIPE_SRC=<riftpipe checkout>` makes `deploy/riftpipe.sh link-src` patch the wasm build to that
-checkout's `web/`, and `bin` build its riftpipe, instead of the pinned release — riftpipe's own periodic
-run against this repo uses this to catch a breaking change before it reaches a tag.
+checkout's `web/` instead of the pinned release — riftpipe's own periodic run against this repo uses this
+to catch a breaking change before it reaches a tag. Set `RIFTPIPE_CLI_SRC=<riftpipe-cli checkout>` to also
+build the e2e `riftpipe` binary from a local `earv1/riftpipe-cli` checkout.
 
 Cargo uses that patch only when the checkout's `riftpipe-web` version is the one `wasm/Cargo.lock` holds; otherwise
 it warns "Patch … was not used in the crate graph" and builds the pinned tag. So when the versions differ (riftpipe's
@@ -50,5 +52,6 @@ resolves the dependencies in `wasm/` as the build will (`cargo metadata`, then `
 `web/` (or, without `RIFTPIPE_SRC`, the pinned tag). The gate's `web` lane and `e2e/run-suite.sh periodic` run it
 before every wasm build. `deploy/ci/test-riftpipe-link-src.sh` tests it with a checkout one version ahead of the pin.
 
-The pinned tag's binary comes from its GitHub release. riftpipe's release workflow publishes that release once all
-its archives are attached; until then (or if it was left a draft) `bin` fails with a 404 that names the tag.
+The pinned tag's e2e `riftpipe` binary comes from `earv1/riftpipe-cli`'s GitHub release. Its release workflow
+publishes the release once both Linux archives are attached (and attaches macOS archives after); until then
+(or if it was left a draft) `bin` fails with a 404 that names the tag.

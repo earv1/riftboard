@@ -10,25 +10,22 @@
 #                                                init container
 #   riftboard-sync requests|approve|members|access <board>   admin commands, via kubectl exec into `peer`
 # Build + push + deploy: deploy/fastloop.sh (deploy/README.md). The build context is the tar deploy/ci/gate.sh --artifacts
-# streams out of a passing gate — riftboard-sync, riftpipe (transitional pinned release, deploy/riftpipe.sh bin), riftboard-layout.sh, web/ (the kanban bundle) — so the image holds
+# streams out of a passing gate — riftboard-sync, riftboard-layout.sh, web/ (the kanban bundle) — so the image holds
 # exactly what the gate tested, with no compile here (and no cache mount that could ship an old binary).
 FROM debian:bookworm-slim
 # curl: the pod's heartbeat sidecar pushes to Uptime Kuma. coreutils (stat, date, sha256sum) is already in the base.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 COPY riftboard-sync /usr/local/bin/riftboard-sync
-COPY riftpipe /usr/local/bin/riftpipe
 COPY riftboard-layout.sh /usr/local/bin/riftboard-layout
-RUN chmod 0755 /usr/local/bin/riftboard-sync /usr/local/bin/riftpipe /usr/local/bin/riftboard-layout
+RUN chmod 0755 /usr/local/bin/riftboard-sync /usr/local/bin/riftboard-layout
 COPY web /srv/riftboard/web
 # hal's site is join-only (tk_f088ac4d; README.md → Join-only sites): no New board, no first-board
 # form; board links and the boards already on a device still open. The gate's bundle and local builds have no config.json.
 RUN echo '{"newBoards": false}' > /srv/riftboard/web/config.json
-# Smoke test: both binaries run on this libc.
+# Smoke test: riftboard-sync runs on this libc.
 RUN riftboard-sync device-id /tmp/smoke >/dev/null && rm -r /tmp/smoke
 RUN RIFTPIPE_CONFIG_DIR=/tmp/c RIFTPIPE_BOARDS_DIR=/tmp/b RIFTPIPE_KEYSTORE=file riftboard-sync boards host smoke && RIFTPIPE_CONFIG_DIR=/tmp/c riftboard-sync boards list | grep -q smoke && rm -r /tmp/c /tmp/b
-RUN riftpipe device-id /tmp/smoke >/dev/null && rm -r /tmp/smoke
-RUN RIFTPIPE_CONFIG_DIR=/tmp/c RIFTPIPE_BOARDS_DIR=/tmp/b RIFTPIPE_KEYSTORE=file riftpipe boards host smoke && RIFTPIPE_CONFIG_DIR=/tmp/c riftpipe boards list | grep -q smoke && rm -r /tmp/c /tmp/b
 ARG RIFTBOARD_COMMIT=unknown
 ARG RIFTPIPE_VERSION=unknown
 LABEL org.opencontainers.image.revision=$RIFTBOARD_COMMIT \
@@ -38,4 +35,4 @@ LABEL org.opencontainers.image.revision=$RIFTBOARD_COMMIT \
 # Served as /version.txt, so `curl https://riftboard.<tailnet>/version.txt` shows what is deployed.
 RUN echo "$RIFTBOARD_COMMIT" > /srv/riftboard/web/version.txt
 USER 1000:1000
-CMD ["riftpipe"]
+CMD ["riftboard-sync"]

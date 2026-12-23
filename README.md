@@ -15,9 +15,9 @@ coding agents. No server holds your board. riftboard itself is a thin UI layer o
 ## Quick start (no Rust needed)
 
 1. Open https://earv1.github.io/riftboard/ and create a board; copy its share link.
-2. Install `riftpipe` (https://github.com/earv1/riftpipe/releases) and `riftboard`
-   (https://github.com/earv1/riftboard/releases): download the tarball for your machine, check the
-   `.sha256`, put the binary on `PATH`.
+2. Install `riftboard-sync` and `riftboard` (https://github.com/earv1/riftboard/releases):
+   download the tarball for your machine, check the `.sha256`, put the binary on `PATH`
+   (or install `riftboard-sync` from source with `cargo install --path crates/riftboard-sync`).
 3. Keep a synced copy on disk — copy the two commands from [`docs/riftboard-cli.md`](docs/riftboard-cli.md)
    §4 verbatim: `riftboard-sync boards join - [--as <slug>]` (paste the link) and `riftboard-sync boards run`.
 4. Use it from a terminal or an agent: `riftboard boards`, `riftboard list <board>`,

@@ -29,8 +29,9 @@ Option B — from source (reinstall after a `git pull`):
 deno task riftboard:compile && install -m 755 dist-cli/riftboard ~/.local/bin/riftboard
 ```
 
-Install `riftpipe` itself (the sync process, see §4) the same way, from
-https://github.com/earv1/riftpipe/releases, or with `cargo install --path .` from a riftpipe checkout.
+Install `riftboard-sync` (the board sync daemon/CLI, see §4) with
+`cargo install --path crates/riftboard-sync` from a riftboard checkout (or install the generic
+`riftpipe` CLI from https://github.com/earv1/riftpipe-cli/releases for non-board folder/file sync).
 
 ## 3. Where the boards dir is
 
