@@ -5,6 +5,16 @@ All notable changes to riftboard are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-25
+
+### Added
+- `riftboard-tui`: single-board lock mode (`--only-board <slug>`, or `--board <slug> --only` / `--lock-board`) for both board and `--decisions` panes — loads and watches only the locked board, defaults board TUI to the Board view, disables `b` board switching and cross-board chrome, hides `--decisions` board-filter pills, and shows `⚖ Decisions · <slug>` (`riftpipe/tk_9814c528`).
+- Migrated `riftboard-boards` crate and `riftboard-sync` binary into `riftboard` (#68, `riftpipe/tk_88cacdb7`).
+
+### Changed
+- Switched Web, CLI, and TUI event recording to `riftpipe` auto-capture (#66, `riftpipe/tk_214fe44b`) and retired `src/editSettle.ts` (#67, `riftpipe/tk_56d31e5a`).
+- Upgraded `riftpipe` / `riftpipe-core` dependencies to `v0.2.0` (#70), switched `deploy/riftpipe.sh` to download from `earv1/riftpipe-cli` (#69), and added static `musl` Linux archive preference with `gnu` fallback (#71).
+
 ## [0.2.5] - 2026-12-21
 
 ### Added
