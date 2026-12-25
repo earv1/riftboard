@@ -75,7 +75,7 @@ Deno.test("riftboard --version — prints the version", async () => {
   await withFixture(async ({ dir }) => {
     const { code, out } = await runCli(dir, ["--version"]);
     assert.equal(code, 0);
-    assert.deepEqual(out, ["riftboard 0.2.8"]);
+    assert.deepEqual(out, ["riftboard 0.2.9"]);
   });
 });
 

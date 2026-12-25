@@ -154,17 +154,30 @@ pub struct CardViewItem {
     pub has_open_decision: bool,
 }
 
-/// Whether `card` needs the owner's attention: open (`!done`, `!archived`) and tagged
-/// `#for-owner` / `#owner-decision` or holding an open `## Decision` block.
+/// Whether `card` needs the owner's attention: open (`!done`, `!archived`) and any of:
+/// - holds an open `## Decision` block
+/// - sits in the `Review` column (case-insensitive)
+/// - carries `#for-owner` or any `#owner-*` tag (`#owner-decision`, `#owner-grooms`, …)
+/// - is assigned to `earv1` or `owner` (case-insensitive)
 pub fn card_needs_me(card: &CardViewItem) -> bool {
     if card.done || card.archived {
         return false;
     }
-    card.has_open_decision
-        || card
-            .tags
-            .iter()
-            .any(|t| t == "for-owner" || t == "owner-decision")
+    if card.has_open_decision || card.column.eq_ignore_ascii_case("review") {
+        return true;
+    }
+    if card.tags.iter().any(|t| {
+        t.eq_ignore_ascii_case("for-owner")
+            || (t.len() > "owner-".len()
+                && t.get(.."owner-".len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("owner-")))
+    }) {
+        return true;
+    }
+    card.assignee.as_deref().is_some_and(|a| {
+        let trimmed = a.trim();
+        trimmed.eq_ignore_ascii_case("earv1") || trimmed.eq_ignore_ascii_case("owner")
+    })
 }
 
 /// Live incremental search matcher (parity with `matchesBoardSearch` in `src/boardSearch.ts`).
@@ -663,6 +676,54 @@ group_by = "column"
         };
         assert!(card_needs_me(&owner_dec));
 
+        let owner_grooms = CardViewItem {
+            tags: vec!["owner-grooms".into()],
+            ..base.clone()
+        };
+        assert!(card_needs_me(&owner_grooms));
+
+        let owner_upper = CardViewItem {
+            tags: vec!["OWNER-REVIEW".into()],
+            ..base.clone()
+        };
+        assert!(card_needs_me(&owner_upper));
+
+        let bare_owner_prefix = CardViewItem {
+            tags: vec!["owner-".into(), "🚀owner-test".into()],
+            ..base.clone()
+        };
+        assert!(!card_needs_me(&bare_owner_prefix));
+
+        let in_review = CardViewItem {
+            column: "Review".into(),
+            ..base.clone()
+        };
+        assert!(card_needs_me(&in_review));
+
+        let in_review_lower = CardViewItem {
+            column: "review".into(),
+            ..base.clone()
+        };
+        assert!(card_needs_me(&in_review_lower));
+
+        let assigned_earv1 = CardViewItem {
+            assignee: Some("earv1".into()),
+            ..base.clone()
+        };
+        assert!(card_needs_me(&assigned_earv1));
+
+        let assigned_owner = CardViewItem {
+            assignee: Some(" Owner ".into()),
+            ..base.clone()
+        };
+        assert!(card_needs_me(&assigned_owner));
+
+        let assigned_agent = CardViewItem {
+            assignee: Some("pi-riftpipe".into()),
+            ..base.clone()
+        };
+        assert!(!card_needs_me(&assigned_agent));
+
         let open_dec = CardViewItem {
             has_open_decision: true,
             ..base.clone()
@@ -671,7 +732,9 @@ group_by = "column"
 
         let done_for_owner = CardViewItem {
             done: true,
-            tags: vec!["for-owner".into()],
+            column: "Review".into(),
+            tags: vec!["for-owner".into(), "owner-grooms".into()],
+            assignee: Some("earv1".into()),
             has_open_decision: true,
             ..base.clone()
         };
@@ -679,7 +742,9 @@ group_by = "column"
 
         let archived_for_owner = CardViewItem {
             archived: true,
-            tags: vec!["for-owner".into()],
+            column: "Review".into(),
+            tags: vec!["for-owner".into(), "owner-grooms".into()],
+            assignee: Some("owner".into()),
             has_open_decision: true,
             ..base.clone()
         };

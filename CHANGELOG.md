@@ -5,6 +5,11 @@ All notable changes to riftboard are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-25
+
+### Fixed
+- `riftboard-tui`: broaden the `f` (**Needs me**) filter to include open (`!done`, `!archived`) cards in the `Review` column (case-insensitive), any `#owner-*` tag (such as `#owner-grooms` and `#owner-decision`) in addition to `#for-owner`, and cards assigned to `earv1` or `owner`, alongside open `## Decision` blocks (`riftpipe/tk_0ac0db54`).
+
 ## [0.2.8] - 2026-12-25
 
 ### Changed
