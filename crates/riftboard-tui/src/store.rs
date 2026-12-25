@@ -2300,7 +2300,8 @@ mod tests {
         let tui_path = cfg.tui_config_path.clone();
 
         let mut store = BoardStore::load(cfg);
-        assert_eq!(store.tui_config.views.len(), 4);
+        assert_eq!(store.tui_config.views.len(), 1);
+        assert_eq!(store.tui_config.views[0].name, "Board");
 
         fs::write(
             &tui_path,

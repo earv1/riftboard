@@ -11,7 +11,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::layout::Rect;
 use riftboard_core::board_format::UNKNOWN_COLUMN;
 use riftboard_core::decisions::DecisionOption;
-use riftboard_core::views::{apply_view, filter_cards, GroupBy, ViewConfig, ViewKind};
+use riftboard_core::views::{
+    apply_view, card_needs_me, filter_cards, matches_search, sort_cards, GroupBy, SortBy,
+    ViewConfig, ViewKind,
+};
 
 use crate::store::{BoardStore, DecisionAnswerInput, PostedDecision};
 
@@ -621,6 +624,8 @@ pub struct App {
     pub active_board: Option<String>,
     pub active_column: usize,
     pub search_query: String,
+    pub needs_me_only: bool,
+    pub needs_me_count: usize,
     pub selected_row: usize,
     pub collapsed_groups: BTreeSet<(usize, String)>,
     pub rows: Vec<ListRow>,
@@ -671,6 +676,8 @@ impl App {
             active_board,
             active_column: 0,
             search_query: String::new(),
+            needs_me_only: false,
+            needs_me_count: 0,
             selected_row: 0,
             collapsed_groups: BTreeSet::new(),
             rows: Vec::new(),
@@ -698,6 +705,8 @@ impl App {
             active_board: initial_board.clone(),
             active_column: 0,
             search_query: String::new(),
+            needs_me_only: false,
+            needs_me_count: 0,
             selected_row: 0,
             collapsed_groups: BTreeSet::new(),
             rows: Vec::new(),
@@ -851,6 +860,15 @@ impl App {
         let items = store.view_items();
         let col_order = store.column_order();
 
+        // Ambient count of cards on the active board that need the owner's attention.
+        self.needs_me_count = match self.active_board.as_deref() {
+            Some(slug) => items
+                .iter()
+                .filter(|c| c.board == slug && card_needs_me(c))
+                .count(),
+            None => 0,
+        };
+
         // Tab counts (Board view omits count to stay compact, matching docs/tui-design.md §5).
         self.view_counts = store
             .tui_config
@@ -870,21 +888,40 @@ impl App {
         if let Some(view) = store.tui_config.views.get(self.active_view) {
             if view.kind == ViewKind::Board {
                 if let Some(slug) = self.active_board.as_deref() {
-                    let active_col = cols.get(self.active_column).cloned();
-                    let mut scoped = view.clone();
-                    scoped.boards = vec![slug.to_string()];
-                    scoped.group_by = GroupBy::None;
-                    if let Some(col) = active_col {
-                        scoped.columns = vec![col];
-                    }
-                    let groups = apply_view(&items, &scoped, &self.search_query, &col_order);
-                    for g in groups {
-                        for card in g.cards {
+                    if self.needs_me_only {
+                        let mut matched: Vec<_> = items
+                            .iter()
+                            .filter(|c| {
+                                c.board == slug
+                                    && card_needs_me(c)
+                                    && matches_search(c, &self.search_query)
+                            })
+                            .collect();
+                        sort_cards(&mut matched, SortBy::Updated, true, &col_order);
+                        for card in matched {
                             self.rows.push(ListRow::Card {
                                 board: card.board.clone(),
                                 card_id: card.id.clone(),
                                 group_key: None,
                             });
+                        }
+                    } else {
+                        let active_col = cols.get(self.active_column).cloned();
+                        let mut scoped = view.clone();
+                        scoped.boards = vec![slug.to_string()];
+                        scoped.group_by = GroupBy::None;
+                        if let Some(col) = active_col {
+                            scoped.columns = vec![col];
+                        }
+                        let groups = apply_view(&items, &scoped, &self.search_query, &col_order);
+                        for g in groups {
+                            for card in g.cards {
+                                self.rows.push(ListRow::Card {
+                                    board: card.board.clone(),
+                                    card_id: card.id.clone(),
+                                    group_key: None,
+                                });
+                            }
                         }
                     }
                 }
@@ -1599,9 +1636,18 @@ impl App {
             KeyCode::Char('/') => {
                 self.input_mode = InputMode::Search;
             }
+            KeyCode::Char('f') if is_board_view => {
+                self.needs_me_only = !self.needs_me_only;
+                self.rebuild(store);
+                self.select_first_card();
+            }
             KeyCode::Esc => {
                 if !self.search_query.is_empty() {
                     self.search_query.clear();
+                    self.rebuild(store);
+                    self.select_first_card();
+                } else if is_board_view && self.needs_me_only {
+                    self.needs_me_only = false;
                     self.rebuild(store);
                     self.select_first_card();
                 } else {
@@ -1609,7 +1655,7 @@ impl App {
                 }
             }
             KeyCode::Tab => {
-                if num_views > 0 {
+                if num_views > 1 {
                     self.pending_confirm = None;
                     self.active_view = (self.active_view + 1) % num_views;
                     self.rebuild(store);
@@ -1617,7 +1663,7 @@ impl App {
                 }
             }
             KeyCode::BackTab => {
-                if num_views > 0 {
+                if num_views > 1 {
                     self.pending_confirm = None;
                     self.active_view = (self.active_view + num_views - 1) % num_views;
                     self.rebuild(store);
@@ -1707,7 +1753,7 @@ impl App {
                             }
                         }
                     }
-                } else {
+                } else if num_views > 1 {
                     let idx = (c as usize) - ('1' as usize);
                     if idx < num_views {
                         self.pending_confirm = None;
@@ -1735,15 +1781,17 @@ impl App {
             }
             KeyCode::Char('h') | KeyCode::Left => {
                 if is_board_view {
-                    let cols = self.active_board_columns(store);
-                    if !cols.is_empty() {
-                        self.active_column = if self.active_column == 0 {
-                            cols.len() - 1
-                        } else {
-                            self.active_column - 1
-                        };
-                        self.rebuild(store);
-                        self.select_first_card();
+                    if !self.needs_me_only {
+                        let cols = self.active_board_columns(store);
+                        if !cols.is_empty() {
+                            self.active_column = if self.active_column == 0 {
+                                cols.len() - 1
+                            } else {
+                                self.active_column - 1
+                            };
+                            self.rebuild(store);
+                            self.select_first_card();
+                        }
                     }
                 } else {
                     self.set_selected_group_collapsed(true, store);
@@ -1751,11 +1799,13 @@ impl App {
             }
             KeyCode::Char('l') | KeyCode::Right => {
                 if is_board_view {
-                    let cols = self.active_board_columns(store);
-                    if !cols.is_empty() {
-                        self.active_column = (self.active_column + 1) % cols.len();
-                        self.rebuild(store);
-                        self.select_first_card();
+                    if !self.needs_me_only {
+                        let cols = self.active_board_columns(store);
+                        if !cols.is_empty() {
+                            self.active_column = (self.active_column + 1) % cols.len();
+                            self.rebuild(store);
+                            self.select_first_card();
+                        }
                     }
                 } else {
                     self.set_selected_group_collapsed(false, store);
@@ -2647,7 +2697,12 @@ mod tests {
         let tui_toml = root.join("config/tui.toml");
         write_file(
             &tui_toml,
-            &format!("default_view = \"decisions\"\nconfirm_decision = {confirm_decision}\n"),
+            &format!(
+                "default_view = \"decisions\"\nconfirm_decision = {confirm_decision}\n\n\
+                 [[view]]\nid = \"decisions\"\nname = \"Dec\"\nkind = \"decisions\"\n\
+                 any_tags = [\"owner-decision\"]\ndone = false\nsort = \"updated\"\ndesc = true\n\n\
+                 [[view]]\nid = \"board\"\nname = \"Board\"\nkind = \"board\"\n"
+            ),
         );
 
         let cfg = ResolvedConfig {
@@ -2814,5 +2869,100 @@ mod tests {
             }
         );
         assert!(app.pending_confirm.is_none());
+    }
+
+    #[test]
+    fn needs_me_filter_toggles_sorts_across_columns_and_clears_on_esc() {
+        let tmp = TempDir::new("needs-me-filter");
+        let boards_dir = tmp.0.join("boards");
+        let b = boards_dir.join("alpha");
+        write_file(&b.join("board.md"), "# Alpha\n\n- Todo\n- Doing\n- Done\n");
+
+        // Regular card in Todo (does NOT need owner)
+        write_file(&b.join("tickets/tk_reg/card.md"), "# Regular task\n");
+        write_file(
+            &b.join("tickets/tk_reg/row.toml"),
+            "column = \"Todo\"\nposition = 0\nupdated = \"2026-12-25T10:00:00Z\"\n",
+        );
+        // Older #for-owner card in Todo
+        write_file(&b.join("tickets/tk_old/card.md"), "# Owner chore\n");
+        write_file(
+            &b.join("tickets/tk_old/row.toml"),
+            "column = \"Todo\"\nposition = 1\ntag-for-owner = true\nupdated = \"2026-12-24T10:00:00Z\"\n",
+        );
+        // Newer open decision card in Doing
+        write_file(
+            &b.join("tickets/tk_new/card.md"),
+            "# Open call\n\n## Decision\nShip?\n1. Yes\n2. No\n",
+        );
+        write_file(
+            &b.join("tickets/tk_new/row.toml"),
+            "column = \"Doing\"\nposition = 0\nupdated = \"2026-12-25T12:00:00Z\"\n",
+        );
+        // Done #for-owner card in Done (excluded)
+        write_file(&b.join("tickets/tk_done/card.md"), "# Already done\n");
+        write_file(
+            &b.join("tickets/tk_done/row.toml"),
+            "column = \"Done\"\ndone = true\nposition = 0\ntag-for-owner = true\nupdated = \"2026-12-25T13:00:00Z\"\n",
+        );
+
+        let cfg = ResolvedConfig {
+            boards_dir,
+            author: Some("tester".to_string()),
+            web_url: DEFAULT_WEB_URL.to_string(),
+            config_path: tmp.0.join("config/config.toml"),
+            riftboard_config_dir: tmp.0.join("config"),
+            seen_path: tmp.0.join("config/seen.json"),
+            tui_config_path: tmp.0.join("config/tui.toml"),
+            riftpipe_config_dir: tmp.0.join("riftpipe"),
+            initial_board: Some("alpha".to_string()),
+            locked_board: None,
+            initial_view: None,
+        };
+        let store = BoardStore::load(cfg);
+        let mut app = App::new(&store);
+
+        assert!(!app.needs_me_only);
+        assert_eq!(app.needs_me_count, 2);
+        assert_eq!(app.active_column, 0);
+        // Todo column initially shows tk_reg and tk_old
+        assert_eq!(app.visible_card_count(), 2);
+
+        // Press `f` to toggle Needs me filter: shows tk_new (newer, Doing) then tk_old (older, Todo).
+        app.handle_key(key('f'), &store);
+        assert!(app.needs_me_only);
+        let ids: Vec<&str> = app
+            .rows
+            .iter()
+            .filter_map(|r| match r {
+                ListRow::Card { card_id, .. } => Some(card_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, vec!["tk_new", "tk_old"]);
+
+        // `h`/`l` do not change active_column while Needs me filter is active.
+        app.handle_key(key('l'), &store);
+        assert_eq!(app.active_column, 0);
+
+        // Search narrows within Needs me; first Esc clears search, second Esc clears Needs me.
+        app.handle_key(key('/'), &store);
+        for ch in "chore".chars() {
+            app.handle_key(key(ch), &store);
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &store);
+        assert_eq!(app.visible_card_count(), 1);
+        assert_eq!(app.selected_card(), Some(("alpha", "tk_old")));
+
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &store);
+        assert!(app.search_query.is_empty());
+        assert!(app.needs_me_only, "first Esc clears search only");
+        assert_eq!(app.visible_card_count(), 2);
+
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &store);
+        assert!(!app.needs_me_only, "second Esc exits Needs me filter");
+        assert_eq!(app.active_column, 0);
+        assert_eq!(app.visible_card_count(), 2);
+        assert_eq!(app.selected_card(), Some(("alpha", "tk_reg")));
     }
 }
