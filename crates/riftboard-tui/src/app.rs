@@ -638,7 +638,18 @@ impl App {
             .initial_view
             .as_deref()
             .and_then(|id| store.tui_config.views.iter().position(|v| v.id == id))
-            .unwrap_or_else(|| store.tui_config.default_view_index());
+            .unwrap_or_else(|| {
+                if store.locked_board().is_some() {
+                    store
+                        .tui_config
+                        .views
+                        .iter()
+                        .position(|v| v.kind == ViewKind::Board)
+                        .unwrap_or_else(|| store.tui_config.default_view_index())
+                } else {
+                    store.tui_config.default_view_index()
+                }
+            });
 
         let active_board = if let Some(locked) = store.locked_board() {
             Some(locked.to_string())

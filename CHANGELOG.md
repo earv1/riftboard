@@ -5,6 +5,11 @@ All notable changes to riftboard are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-25
+
+### Fixed
+- `riftboard-tui`: default single-board lock mode (`--only-board <slug>` / `--board <slug> --only`) to the **Board** view when `--view` is omitted (`riftpipe/tk_9814c528`).
+
 ## [0.2.6] - 2026-12-25
 
 ### Added

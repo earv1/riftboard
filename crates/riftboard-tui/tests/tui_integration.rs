@@ -1060,12 +1060,25 @@ fn single_board_lock_mode_hides_other_boards_and_switching() {
     let store = BoardStore::load(cfg);
     assert_eq!(store.board_slugs(), vec!["alpha"]);
 
-    // 1. Standard TUI view: only alpha cards, `b` does NOT open board picker, help omits board switching.
+    // 1. Standard TUI view: defaults to Board view when --view is omitted, only alpha cards,
+    //    `b` does NOT open board picker, help omits board switching.
     let mut app = App::new(&store);
+    assert_eq!(
+        store.tui_config.views[app.active_view].kind,
+        riftboard_core::views::ViewKind::Board,
+        "locked mode without --view should default to Board view"
+    );
     let frame = render_text(&app, &store, 80, 24);
     assert!(frame.contains("alpha"), "expected locked board slug in header:\n{frame}");
     assert!(!frame.contains("beta") && !frame.contains("tk_b1") && !frame.contains("tk_bdec"), "beta must not appear:\n{frame}");
     assert!(!frame.contains("1 board"), "locked summary should not show board count:\n{frame}");
+
+    // Switching to Me view in locked mode also omits cross-board counts.
+    app.handle_key(key(KeyCode::Char('2')), &store);
+    let me_frame = render_text(&app, &store, 80, 24);
+    assert!(me_frame.contains("alpha · Me"), "expected locked Me header:\n{me_frame}");
+    assert!(!me_frame.contains("1 board"), "locked Me summary should not show board count:\n{me_frame}");
+    app.handle_key(key(KeyCode::Char('4')), &store);
 
     app.handle_key(key(KeyCode::Char('b')), &store);
     assert_eq!(app.overlay, Overlay::None, "`b` must not open BoardPicker when locked");
