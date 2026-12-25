@@ -1360,6 +1360,11 @@ impl BoardStore {
         self.boards.get(board_slug)?.cards.get(card_id)
     }
 
+    /// Locked single-board slug when running with `--only-board` / `--only`.
+    pub fn locked_board(&self) -> Option<&str> {
+        self.config.locked_board.as_deref()
+    }
+
     /// Ordered list of board slugs.
     pub fn board_slugs(&self) -> Vec<String> {
         self.boards.keys().cloned().collect()
@@ -1429,7 +1434,12 @@ impl BoardStore {
             }
 
             if !matched_board && is_direct_child_of(path, &self.config.boards_dir) {
-                batch.reload_boards_list = true;
+                let relevant = self.config.locked_board.as_deref().is_none_or(|locked| {
+                    path.file_name().and_then(|n| n.to_str()) == Some(locked)
+                });
+                if relevant {
+                    batch.reload_boards_list = true;
+                }
             }
         }
 
@@ -1661,7 +1671,14 @@ pub fn discover_boards(config: &ResolvedConfig) -> Vec<DiscoveredBoard> {
     let mut by_slug: BTreeMap<String, DiscoveredBoard> = BTreeMap::new();
     let mut listed_canon_dirs: BTreeSet<PathBuf> = BTreeSet::new();
 
+    let locked = config.locked_board.as_deref();
+
     for entry in listed_entries {
+        if let Some(wanted) = locked {
+            if entry.slug != wanted {
+                continue;
+            }
+        }
         if let Ok(canon) = fs::canonicalize(&entry.dir) {
             listed_canon_dirs.insert(canon);
         }
@@ -1688,6 +1705,11 @@ pub fn discover_boards(config: &ResolvedConfig) -> Vec<DiscoveredBoard> {
             };
             if name.starts_with('.') {
                 continue;
+            }
+            if let Some(wanted) = locked {
+                if name != wanted {
+                    continue;
+                }
             }
             let sub = entry.path();
             if !is_board_dir(&sub) {
@@ -2090,6 +2112,7 @@ mod tests {
             riftpipe_config_dir: rp_cfg,
             seen_path: rb_cfg.join("seen.json"),
             initial_board: None,
+            locked_board: None,
             initial_view: None,
         }
     }
@@ -2729,5 +2752,45 @@ mod tests {
                 Some(env!("CARGO_PKG_VERSION"))
             );
         }
+    }
+    #[test]
+    fn discover_boards_and_classify_paths_respect_locked_board() {
+        let tmp = TempDir::new("locked-board");
+        let mut cfg = make_test_config(&tmp.0);
+        let alpha = cfg.boards_dir.join("alpha");
+        let beta = cfg.boards_dir.join("beta");
+        write_board(&alpha, "Alpha", &["Todo", "Doing", "Done"]);
+        write_board(&beta, "Beta", &["Todo", "Doing", "Done"]);
+        write_card(&alpha, "tk_a1", "Alpha card", "Body", "column = \"Todo\"\nposition = 0\n");
+        write_card(&beta, "tk_b1", "Beta card", "Body", "column = \"Todo\"\nposition = 0\n");
+
+        // Also register both boards in boards.toml so listed-board filtering is covered.
+        let list_toml = format!(
+            "[[boards]]\nslug = \"alpha\"\ndir = \"{}\"\n\n[[boards]]\nslug = \"beta\"\ndir = \"{}\"\n",
+            alpha.display(),
+            beta.display()
+        );
+        fs::write(cfg.riftpipe_config_dir.join(LIST_FILE), list_toml).unwrap();
+
+        cfg.initial_board = Some("beta".to_string());
+        cfg.locked_board = Some("beta".to_string());
+        let discovered = discover_boards(&cfg);
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].slug, "beta");
+
+        let store = BoardStore::load(cfg);
+        assert_eq!(store.board_slugs(), vec!["beta".to_string()]);
+        assert_eq!(store.locked_board(), Some("beta"));
+        assert!(store.get_card("alpha", "tk_a1").is_none());
+        assert!(store.get_card("beta", "tk_b1").is_some());
+
+        // Unrelated sibling board directory events do not trigger a boards-list reload.
+        let sibling_batch = store.classify_paths(std::slice::from_ref(&alpha));
+        assert!(!sibling_batch.reload_boards_list);
+        assert!(sibling_batch.board_paths.is_empty());
+
+        // Locked board card changes still classify normally.
+        let beta_batch = store.classify_paths(&[beta.join("tickets/tk_b1/card.md")]);
+        assert_eq!(beta_batch.board_paths.get("beta").map(Vec::len), Some(1));
     }
 }

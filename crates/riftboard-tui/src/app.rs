@@ -506,6 +506,10 @@ impl DecisionsState {
             )
         });
 
+        if let Some(locked) = store.locked_board() {
+            self.board_filter = Some(locked.to_string());
+        }
+
         let mut all_items: Vec<DecisionItem> = Vec::new();
         let mut counts_by_board: BTreeMap<String, usize> = BTreeMap::new();
 
@@ -636,13 +640,17 @@ impl App {
             .and_then(|id| store.tui_config.views.iter().position(|v| v.id == id))
             .unwrap_or_else(|| store.tui_config.default_view_index());
 
-        let active_board = store
-            .config
-            .initial_board
-            .as_deref()
-            .filter(|slug| store.boards.contains_key(*slug))
-            .map(str::to_string)
-            .or_else(|| store.boards.keys().next().cloned());
+        let active_board = if let Some(locked) = store.locked_board() {
+            Some(locked.to_string())
+        } else {
+            store
+                .config
+                .initial_board
+                .as_deref()
+                .filter(|slug| store.boards.contains_key(*slug))
+                .map(str::to_string)
+                .or_else(|| store.boards.keys().next().cloned())
+        };
 
         let mut app = Self {
             screen: Screen::List,
@@ -667,12 +675,16 @@ impl App {
     }
     /// Construct standalone full-screen Decisions inbox state (`riftboard-tui --decisions`).
     pub fn new_decisions(store: &BoardStore) -> Self {
+        let initial_board = store
+            .locked_board()
+            .map(str::to_string)
+            .or_else(|| store.config.initial_board.clone());
         let mut app = Self {
             screen: Screen::List,
             overlay: Overlay::None,
             input_mode: InputMode::Normal,
             active_view: 0,
-            active_board: store.config.initial_board.clone(),
+            active_board: initial_board.clone(),
             active_column: 0,
             search_query: String::new(),
             selected_row: 0,
@@ -682,7 +694,7 @@ impl App {
             status_message: store.last_warning.clone(),
             pending_confirm: None,
             undo_state: None,
-            decisions_mode: Some(DecisionsState::new(store.config.initial_board.clone())),
+            decisions_mode: Some(DecisionsState::new(initial_board)),
         };
         app.rebuild(store);
         app
@@ -773,8 +785,13 @@ impl App {
             self.active_view = 0;
         }
 
-        // Ensure active_board still exists.
-        if self
+        // Ensure active_board stays locked when single-board lock mode is active, otherwise valid.
+        if let Some(locked) = store.locked_board() {
+            if self.active_board.as_deref() != Some(locked) {
+                self.active_board = Some(locked.to_string());
+                self.active_column = 0;
+            }
+        } else if self
             .active_board
             .as_deref()
             .is_none_or(|slug| !store.boards.contains_key(slug))
@@ -862,7 +879,8 @@ impl App {
                 }
             } else {
                 let groups = apply_view(&items, view, &self.search_query, &col_order);
-                let show_headers = view.group_by != GroupBy::None;
+                let show_headers = view.group_by != GroupBy::None
+                    && !(store.locked_board().is_some() && view.group_by == GroupBy::Board);
                 for g in groups {
                     let collapsed = show_headers
                         && self
@@ -1733,14 +1751,16 @@ impl App {
                 }
             }
             KeyCode::Char('b') => {
-                let slugs = store.board_slugs();
-                if !slugs.is_empty() {
-                    let current = self
-                        .active_board
-                        .as_deref()
-                        .and_then(|s| slugs.iter().position(|x| x == s))
-                        .unwrap_or(0);
-                    self.overlay = Overlay::BoardPicker { selected: current };
+                if store.locked_board().is_none() {
+                    let slugs = store.board_slugs();
+                    if !slugs.is_empty() {
+                        let current = self
+                            .active_board
+                            .as_deref()
+                            .and_then(|s| slugs.iter().position(|x| x == s))
+                            .unwrap_or(0);
+                        self.overlay = Overlay::BoardPicker { selected: current };
+                    }
                 }
             }
             KeyCode::Enter => {
@@ -2435,18 +2455,20 @@ impl App {
                     return AppEffect::None;
                 }
 
-                // Click board filter pills.
-                for (pill_rect, pill_board) in &hit_map.board_pills {
-                    if rect_contains(*pill_rect) {
-                        if let Some(ref mut dec) = self.decisions_mode {
-                            if dec.board_filter != *pill_board {
-                                dec.board_filter = pill_board.clone();
-                                dec.selected_index = 0;
-                                dec.rebuild(store);
+                // Click board filter pills (disabled in single-board lock mode).
+                if store.locked_board().is_none() {
+                    for (pill_rect, pill_board) in &hit_map.board_pills {
+                        if rect_contains(*pill_rect) {
+                            if let Some(ref mut dec) = self.decisions_mode {
+                                if dec.board_filter != *pill_board {
+                                    dec.board_filter = pill_board.clone();
+                                    dec.selected_index = 0;
+                                    dec.rebuild(store);
+                                }
                             }
+                            self.status_message = None;
+                            return AppEffect::None;
                         }
-                        self.status_message = None;
-                        return AppEffect::None;
                     }
                 }
 
@@ -2627,6 +2649,7 @@ mod tests {
             tui_config_path: tui_toml,
             riftpipe_config_dir: root.join("riftpipe"),
             initial_board: None,
+            locked_board: None,
             initial_view: Some("decisions".to_string()),
         };
         BoardStore::load(cfg)

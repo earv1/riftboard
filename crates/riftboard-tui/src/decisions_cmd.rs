@@ -256,6 +256,7 @@ mod tests {
             riftpipe_config_dir: rp_cfg,
             seen_path: rb_cfg.join("seen.json"),
             initial_board: None,
+            locked_board: None,
             initial_view: None,
         })
     }

@@ -104,7 +104,7 @@ pub fn render(frame: &mut Frame, app: &App, store: &BoardStore) {
 
     match &app.overlay {
         Overlay::None => {}
-        Overlay::Help => render_help_overlay(frame, area),
+        Overlay::Help => render_help_overlay(frame, area, store.locked_board().is_some()),
         Overlay::BoardPicker { selected } => {
             render_board_picker_overlay(frame, area, app, store, *selected)
         }
@@ -129,6 +129,11 @@ pub(crate) fn sync_badge_style(badge: &SyncBadge) -> Style {
 fn active_sync_badge(app: &App, store: &BoardStore) -> SyncBadge {
     if let Screen::Detail { ref board, .. } = app.screen {
         return store.board_sync_badge(board);
+    }
+    if let Some(slug) = store.locked_board() {
+        if store.boards.contains_key(slug) {
+            return store.board_sync_badge(slug);
+        }
     }
     if app.current_view(store).map(|v| v.kind) == Some(ViewKind::Board) {
         if let Some(slug) = app.active_board.as_deref() {
@@ -245,7 +250,11 @@ fn render_context_bar(frame: &mut Frame, area: Rect, app: &App, store: &BoardSto
         ..
     } = app.screen
     {
-        let text = format!("← {board} / {card_id}");
+        let text = if store.locked_board().is_some() {
+            format!("← {card_id}")
+        } else {
+            format!("← {board} / {card_id}")
+        };
         let line = Line::from(Span::styled(
             truncate_width(&text, width),
             Style::default().fg(Color::Cyan),
@@ -257,8 +266,12 @@ fn render_context_bar(frame: &mut Frame, area: Rect, app: &App, store: &BoardSto
     // Board view: show board slug + column pills with counts.
     if app.current_view(store).map(|v| v.kind) == Some(ViewKind::Board) {
         let Some(slug) = app.active_board.as_deref() else {
+            let empty = match store.locked_board() {
+                Some(locked) => format!("Board \"{locked}\" not found"),
+                None => "No boards found".to_string(),
+            };
             let line = Line::from(Span::styled(
-                truncate_width("No boards found", width),
+                truncate_width(&empty, width),
                 Style::default().fg(Color::DarkGray),
             ));
             frame.render_widget(Paragraph::new(line), area);
@@ -319,7 +332,10 @@ fn render_context_bar(frame: &mut Frame, area: Rect, app: &App, store: &BoardSto
             .map(|v| v.name.as_str())
             .unwrap_or("Dec");
         let waiting = app.visible_card_count();
-        let summary = format!("{view_name} · {waiting} waiting · / to filter");
+        let summary = match store.locked_board() {
+            Some(slug) => format!("{slug} · {view_name} · {waiting} waiting · / to filter"),
+            None => format!("{view_name} · {waiting} waiting · / to filter"),
+        };
         let line = Line::from(Span::styled(
             truncate_width(&summary, width),
             Style::default().fg(Color::DarkGray),
@@ -333,13 +349,21 @@ fn render_context_bar(frame: &mut Frame, area: Rect, app: &App, store: &BoardSto
         .current_view(store)
         .map(|v| v.name.as_str())
         .unwrap_or("Cards");
-    let total_boards = store.boards.len();
     let visible = app.visible_card_count();
-    let summary = format!(
-        "{view_name} · {visible} card{} · {total_boards} board{}",
-        if visible == 1 { "" } else { "s" },
-        if total_boards == 1 { "" } else { "s" }
-    );
+    let summary = match store.locked_board() {
+        Some(slug) => format!(
+            "{slug} · {view_name} · {visible} card{}",
+            if visible == 1 { "" } else { "s" }
+        ),
+        None => {
+            let total_boards = store.boards.len();
+            format!(
+                "{view_name} · {visible} card{} · {total_boards} board{}",
+                if visible == 1 { "" } else { "s" },
+                if total_boards == 1 { "" } else { "s" }
+            )
+        }
+    };
     let line = Line::from(Span::styled(
         truncate_width(&summary, width),
         Style::default().fg(Color::DarkGray),
@@ -355,10 +379,17 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
 
     if app.rows.is_empty() {
         let msg = if store.boards.is_empty() {
-            format!(
-                "No boards found in {}. Run `riftboard-sync boards host|join` or pass --dir.",
-                store.config.boards_dir.display()
-            )
+            if let Some(slug) = store.locked_board() {
+                format!(
+                    "Board \"{slug}\" not found in {}.",
+                    store.config.boards_dir.display()
+                )
+            } else {
+                format!(
+                    "No boards found in {}. Run `riftboard-sync boards host|join` or pass --dir.",
+                    store.config.boards_dir.display()
+                )
+            }
         } else if !app.search_query.is_empty() {
             format!("No cards match \"{}\". Press Esc to clear.", app.search_query)
         } else {
@@ -445,10 +476,15 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
                         stored,
                         width,
                         is_selected,
-                        !is_board_view,
+                        !is_board_view && store.locked_board().is_none(),
                     ));
                     if is_selected {
-                        rendered.push(format_card_meta_line(board, stored, width));
+                        rendered.push(format_card_meta_line(
+                            board,
+                            stored,
+                            width,
+                            store.locked_board().is_some(),
+                        ));
                     }
                 }
             }
@@ -541,12 +577,19 @@ fn format_card_primary_line(
     ])
 }
 
-fn format_card_meta_line(board: &str, stored: &StoredCard, width: usize) -> Line<'static> {
+fn format_card_meta_line(
+    board: &str,
+    stored: &StoredCard,
+    width: usize,
+    is_locked: bool,
+) -> Line<'static> {
     let bg = Color::Rgb(40, 48, 66);
-    let mut parts: Vec<String> = vec![
-        format!("{board}/{}", stored.card.column),
-        stored.card.id.clone(),
-    ];
+    let loc = if is_locked {
+        stored.card.column.clone()
+    } else {
+        format!("{board}/{}", stored.card.column)
+    };
+    let mut parts: Vec<String> = vec![loc, stored.card.id.clone()];
     if !stored.card.tags.is_empty() {
         let tags = stored
             .card
@@ -595,10 +638,17 @@ fn render_decisions(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore
 
     if app.rows.is_empty() {
         let msg = if store.boards.is_empty() {
-            format!(
-                "No boards found in {}. Run `riftboard-sync boards host|join` or pass --dir.",
-                store.config.boards_dir.display()
-            )
+            if let Some(slug) = store.locked_board() {
+                format!(
+                    "Board \"{slug}\" not found in {}.",
+                    store.config.boards_dir.display()
+                )
+            } else {
+                format!(
+                    "No boards found in {}. Run `riftboard-sync boards host|join` or pass --dir.",
+                    store.config.boards_dir.display()
+                )
+            }
         } else if !app.search_query.is_empty() {
             format!("No decisions match \"{}\". Press Esc to clear.", app.search_query)
         } else {
@@ -1368,15 +1418,20 @@ fn render_inline_prompt(
     frame.render_widget(Paragraph::new(Line::from(spans)).style(footer_bg), area);
 }
 
-fn render_help_overlay(frame: &mut Frame, area: Rect) {
+fn render_help_overlay(frame: &mut Frame, area: Rect, locked_board: bool) {
     let popup = centered_rect(area, 62, 24);
     frame.render_widget(Clear, popup);
 
+    let nav_line = if locked_board {
+        "h/l  /      Column / fold · search"
+    } else {
+        "h/l  b  /   Column / fold · switch board · search"
+    };
     let lines = vec![
         Line::from("Tab/S-Tab   Next/prev view (or subtask in Detail)"),
         Line::from("1..9        Jump tab (or option in Dec / col in m)"),
         Line::from("j/k  g/G    Move / scroll · top / bottom"),
-        Line::from("h/l  b  /   Column / fold · switch board · search"),
+        Line::from(nav_line),
         Line::from("Enter Esc   Open card / toggle group · back/cancel"),
         Line::from("y           Accept recommended decision (Dec)"),
         Line::from("a           Custom decision answer (Dec)"),
@@ -1600,6 +1655,7 @@ mod tests {
             tui_config_path: root.join("config/tui.toml"),
             riftpipe_config_dir: root.join("riftpipe"),
             initial_board: Some("alpha".to_string()),
+            locked_board: None,
             initial_view: Some("board".to_string()),
         };
         BoardStore::load(cfg)
@@ -1696,6 +1752,7 @@ mod tests {
             tui_config_path: root.join("config/tui.toml"),
             riftpipe_config_dir: root.join("riftpipe"),
             initial_board: None,
+            locked_board: None,
             initial_view: None,
         };
         let store = BoardStore::load(cfg);
@@ -1758,6 +1815,7 @@ mod tests {
             tui_config_path: tui_toml,
             riftpipe_config_dir: root.join("riftpipe"),
             initial_board: None,
+            locked_board: None,
             initial_view: Some("decisions".to_string()),
         };
         let mut store = BoardStore::load(cfg);
@@ -1856,6 +1914,7 @@ mod tests {
             tui_config_path: root.join("config/tui.toml"),
             riftpipe_config_dir: root.join("riftpipe"),
             initial_board: Some("alpha".to_string()),
+            locked_board: None,
             initial_view: Some("board".to_string()),
         };
         let store = BoardStore::load(cfg);
@@ -1979,6 +2038,7 @@ mod tests {
             tui_config_path: root.join("config/tui.toml"),
             riftpipe_config_dir: root.join("riftpipe"),
             initial_board: Some("alpha".to_string()),
+            locked_board: None,
             initial_view: Some("board".to_string()),
         };
         let store = BoardStore::load(cfg);

@@ -56,6 +56,7 @@ fn make_config(root: &Path) -> ResolvedConfig {
         tui_config_path: root.join("config/tui.toml"),
         riftpipe_config_dir: root.join("riftpipe"),
         initial_board: None,
+        locked_board: None,
         initial_view: None,
     }
 }
@@ -1035,6 +1036,71 @@ fn standalone_decisions_mouse_clicks_and_scroll() {
     assert_eq!(app.decisions_mode.as_ref().unwrap().selected_index, 1);
     app.handle_mouse_at(mouse_scroll(true, q_area.x + 2, q_area.y + 2), &store, t0);
     assert_eq!(app.decisions_mode.as_ref().unwrap().selected_index, 2);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn single_board_lock_mode_hides_other_boards_and_switching() {
+    let root = temp_dir("lock_board");
+    let _ = seed_two_boards(&root);
+    // Add an open decision on `beta` as well to prove it is never surfaced when locked to `alpha`.
+    write_file(
+        &root.join("boards/beta/tickets/tk_bdec/card.md"),
+        "# Beta hidden decision\n\n## Decision\nPick beta option?\n\n1. Beta One (recommended)\n2. Beta Two\n",
+    );
+    write_file(
+        &root.join("boards/beta/tickets/tk_bdec/row.toml"),
+        "column = \"Todo\"\nposition = 1\ntag-owner-decision = true\n",
+    );
+
+    let mut cfg = make_config(&root);
+    cfg.initial_board = Some("alpha".to_string());
+    cfg.locked_board = Some("alpha".to_string());
+    let store = BoardStore::load(cfg);
+    assert_eq!(store.board_slugs(), vec!["alpha"]);
+
+    // 1. Standard TUI view: only alpha cards, `b` does NOT open board picker, help omits board switching.
+    let mut app = App::new(&store);
+    let frame = render_text(&app, &store, 80, 24);
+    assert!(frame.contains("alpha"), "expected locked board slug in header:\n{frame}");
+    assert!(!frame.contains("beta") && !frame.contains("tk_b1") && !frame.contains("tk_bdec"), "beta must not appear:\n{frame}");
+    assert!(!frame.contains("1 board"), "locked summary should not show board count:\n{frame}");
+
+    app.handle_key(key(KeyCode::Char('b')), &store);
+    assert_eq!(app.overlay, Overlay::None, "`b` must not open BoardPicker when locked");
+
+    app.handle_key(key(KeyCode::Char('?')), &store);
+    let help = render_text(&app, &store, 80, 24);
+    assert!(!help.contains("switch board"), "help overlay should omit board switching when locked:\n{help}");
+    app.handle_key(key(KeyCode::Esc), &store);
+
+    // 2. Standalone `--decisions` mode: header shows `Decisions · alpha`, pills hidden, beta excluded.
+    let dec_app = App::new_decisions(&store);
+    let dec_state = dec_app.decisions_mode.as_ref().unwrap();
+    assert_eq!(dec_state.board_filter.as_deref(), Some("alpha"));
+    assert_eq!(dec_state.items.len(), 1);
+    assert_eq!(dec_state.items[0].board, "alpha");
+    assert_eq!(dec_state.items[0].card_id, "tk_a1");
+
+    let dec_frame = render_text(&dec_app, &store, 80, 24);
+    assert!(dec_frame.contains("Decisions · alpha"), "expected locked decisions title:\n{dec_frame}");
+    assert!(!dec_frame.contains("All ("), "board filter pills must be hidden when locked:\n{dec_frame}");
+    assert!(!dec_frame.contains("beta") && !dec_frame.contains("tk_bdec"), "beta decision must not appear:\n{dec_frame}");
+    assert!(dec_state.hit_map.borrow().board_pills.is_empty(), "board pill hit rects must be empty when locked");
+
+    // 3. Locked board with zero open decisions shows clean single-board empty state without `[All]` hint.
+    let mut cfg_beta = make_config(&root);
+    cfg_beta.initial_board = Some("gamma".to_string());
+    cfg_beta.locked_board = Some("gamma".to_string());
+    write_file(&root.join("boards/gamma/board.md"), "# Gamma\n\n- Todo\n");
+    let store_gamma = BoardStore::load(cfg_beta);
+    let dec_gamma = App::new_decisions(&store_gamma);
+    let empty_frame = render_text(&dec_gamma, &store_gamma, 80, 24);
+    assert!(empty_frame.contains("Decisions · gamma"), "expected locked empty title:\n{empty_frame}");
+    assert!(empty_frame.contains("No open decisions on \"gamma\""), "expected single-board empty text:\n{empty_frame}");
+    assert!(!empty_frame.contains("Click [All]"), "must not mention [All] when locked:\n{empty_frame}");
+    assert!(!empty_frame.contains("click board pills"), "footer must not mention board pills when locked:\n{empty_frame}");
 
     let _ = fs::remove_dir_all(&root);
 }

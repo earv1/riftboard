@@ -58,32 +58,37 @@ pub fn render_standalone(frame: &mut Frame, app: &App, store: &BoardStore) {
         || app.undo_state.is_some()
         || app.status_message.is_some();
 
+    let is_locked = store.locked_board().is_some();
+    let pills_h = if is_locked { 0 } else { 1 };
+
     let chunks = if has_toast {
         Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(1), // title + progress + sync badge
-                Constraint::Length(1), // board filter pills
-                Constraint::Min(3),    // main body
-                Constraint::Length(1), // undo toast / confirm / status
-                Constraint::Length(1), // footer key hints
+                Constraint::Length(1),       // title + progress + sync badge
+                Constraint::Length(pills_h), // board filter pills (hidden when locked)
+                Constraint::Min(3),          // main body
+                Constraint::Length(1),       // undo toast / confirm / status
+                Constraint::Length(1),       // footer key hints
             ])
             .split(area)
     } else {
         Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(1), // title + progress + sync badge
-                Constraint::Length(1), // board filter pills
-                Constraint::Min(3),    // main body
-                Constraint::Length(0), // no toast
-                Constraint::Length(1), // footer key hints
+                Constraint::Length(1),       // title + progress + sync badge
+                Constraint::Length(pills_h), // board filter pills (hidden when locked)
+                Constraint::Min(3),          // main body
+                Constraint::Length(0),       // no toast
+                Constraint::Length(1),       // footer key hints
             ])
             .split(area)
     };
 
     render_top_header(frame, chunks[0], state, store);
-    render_board_pills(frame, chunks[1], state, &mut hit_map);
+    if !is_locked {
+        render_board_pills(frame, chunks[1], state, &mut hit_map);
+    }
 
     let is_wide = chunks[2].width >= WIDE_BREAKPOINT;
     let mut overflow = ScrollOverflow::default();
@@ -96,7 +101,7 @@ pub fn render_standalone(frame: &mut Frame, app: &App, store: &BoardStore) {
             .direction(Direction::Horizontal)
             .constraints([Constraint::Length(queue_w), Constraint::Min(40)])
             .split(chunks[2]);
-        render_queue_pane(frame, panes[0], state, true, &mut hit_map);
+        render_queue_pane(frame, panes[0], state, true, is_locked, &mut hit_map);
         overflow = render_detail_pane(frame, panes[1], state, store, &mut hit_map);
     } else if state.queue_expanded {
         let queue_h = (state.items.len() as u16 + 2)
@@ -106,7 +111,7 @@ pub fn render_standalone(frame: &mut Frame, app: &App, store: &BoardStore) {
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(queue_h), Constraint::Min(4)])
             .split(chunks[2]);
-        render_queue_pane(frame, panes[0], state, false, &mut hit_map);
+        render_queue_pane(frame, panes[0], state, false, is_locked, &mut hit_map);
         hit_map.queue_toggle_bar = Some(Rect::new(panes[0].x, panes[0].y, panes[0].width, 1));
         overflow = render_detail_pane(frame, panes[1], state, store, &mut hit_map);
     } else {
@@ -114,14 +119,14 @@ pub fn render_standalone(frame: &mut Frame, app: &App, store: &BoardStore) {
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(1), Constraint::Min(4)])
             .split(chunks[2]);
-        render_compact_queue_bar(frame, panes[0], state, &mut hit_map);
+        render_compact_queue_bar(frame, panes[0], state, is_locked, &mut hit_map);
         overflow = render_detail_pane(frame, panes[1], state, store, &mut hit_map);
     }
 
     if has_toast && chunks[3].height > 0 {
         render_toast_bar(frame, chunks[3], app, &mut hit_map);
     }
-    render_footer(frame, chunks[4], app, state, is_wide, overflow);
+    render_footer(frame, chunks[4], app, state, is_wide, is_locked, overflow);
 
     if state.context_open {
         if let Some(item) = state.selected_item() {
@@ -147,7 +152,10 @@ fn render_top_header(frame: &mut Frame, area: Rect, state: &DecisionsState, stor
     let badge_text = format!(" {} ", badge.label());
     let badge_w = UnicodeWidthStr::width(badge_text.as_str());
 
-    let title = " ⚖ Decisions ";
+    let title = match store.locked_board() {
+        Some(slug) => format!(" ⚖ Decisions · {slug} "),
+        None => " ⚖ Decisions ".to_string(),
+    };
     let remaining = state.items.len();
     let progress = if state.answered_session > 0 {
         format!(
@@ -161,7 +169,7 @@ fn render_top_header(frame: &mut Frame, area: Rect, state: &DecisionsState, stor
     };
 
     let left_budget = width.saturating_sub(badge_w + 1);
-    let title_w = UnicodeWidthStr::width(title);
+    let title_w = UnicodeWidthStr::width(title.as_str());
     let prog_trunc = truncate_width(&progress, left_budget.saturating_sub(title_w));
     let used = title_w + UnicodeWidthStr::width(prog_trunc.as_str());
     let pad = width.saturating_sub(used + badge_w);
@@ -289,9 +297,20 @@ fn render_empty_state(
     lines.push(Line::from(""));
 
     let subtitle = if store.boards.is_empty() {
+        if let Some(slug) = store.locked_board() {
+            format!(
+                "Board \"{slug}\" not found in {}.",
+                store.config.boards_dir.display()
+            )
+        } else {
+            format!(
+                "No boards found in {}. Pass --dir or join a board.",
+                store.config.boards_dir.display()
+            )
+        }
+    } else if let Some(slug) = store.locked_board() {
         format!(
-            "No boards found in {}. Pass --dir or join a board.",
-            store.config.boards_dir.display()
+            "No open decisions on \"{slug}\". Watching live for new #owner-decision cards…"
         )
     } else if let Some(ref slug) = state.board_filter {
         format!(
@@ -341,6 +360,7 @@ fn render_queue_pane(
     area: Rect,
     state: &DecisionsState,
     wide: bool,
+    is_locked: bool,
     hit_map: &mut DecisionsHitMap,
 ) {
     hit_map.queue_area = area;
@@ -421,7 +441,11 @@ fn render_queue_pane(
         if wide && item_h >= 2 {
             // Line 1: marker + board/card_id + (i/N) + ★
             let suffix = format!("{multi_badge}{rec_badge}");
-            let id_str = format!("{}/{}", item.board, item.card_id);
+            let id_str = if is_locked {
+                item.card_id.clone()
+            } else {
+                format!("{}/{}", item.board, item.card_id)
+            };
             let id_budget = width.saturating_sub(
                 UnicodeWidthStr::width(marker)
                     + 1
@@ -488,9 +512,14 @@ fn render_queue_pane(
             frame.render_widget(Paragraph::new(vec![line1, line2]), item_rect);
         } else {
             // Compact 1-line row for narrow stacked mode.
+            let card_ref = if is_locked {
+                item.card_id.clone()
+            } else {
+                format!("{}/{}", item.board, item.card_id)
+            };
             let label = match item.slug.as_deref() {
-                Some(s) => format!("{}/{} [{s}] {}", item.board, item.card_id, single_line(&item.card_title)),
-                None => format!("{}/{} {}", item.board, item.card_id, single_line(&item.card_title)),
+                Some(s) => format!("{card_ref} [{s}] {}", single_line(&item.card_title)),
+                None => format!("{card_ref} {}", single_line(&item.card_title)),
             };
             let suffix = format!("{multi_badge}{rec_badge}");
             let budget = width.saturating_sub(2 + UnicodeWidthStr::width(suffix.as_str()));
@@ -524,6 +553,7 @@ fn render_compact_queue_bar(
     frame: &mut Frame,
     area: Rect,
     state: &DecisionsState,
+    is_locked: bool,
     hit_map: &mut DecisionsHitMap,
 ) {
     hit_map.queue_area = area;
@@ -541,9 +571,16 @@ fn render_compact_queue_bar(
     let left_prefix = format!(" Queue {idx}/{total}");
     let item_summary = state
         .selected_item()
-        .map(|item| match item.slug.as_deref() {
-            Some(s) => format!(" · {}/{} [{s}]", item.board, item.card_id),
-            None => format!(" · {}/{}", item.board, item.card_id),
+        .map(|item| {
+            let card_ref = if is_locked {
+                item.card_id.clone()
+            } else {
+                format!("{}/{}", item.board, item.card_id)
+            };
+            match item.slug.as_deref() {
+                Some(s) => format!(" · {card_ref} [{s}]"),
+                None => format!(" · {card_ref}"),
+            }
         })
         .unwrap_or_default();
 
@@ -633,7 +670,11 @@ fn build_card_header_lines(
 
     let ctx_btn = " [v] Card context ";
     let ctx_w = UnicodeWidthStr::width(ctx_btn);
-    let id_text = format!("{}/{}", item.board, item.card_id);
+    let id_text = if store.locked_board().is_some() {
+        item.card_id.clone()
+    } else {
+        format!("{}/{}", item.board, item.card_id)
+    };
     let col_text = format!(" [{}]", item.column);
     let title_clean = single_line(&item.card_title);
 
@@ -1441,6 +1482,7 @@ fn render_footer(
     app: &App,
     state: &DecisionsState,
     is_wide: bool,
+    is_locked: bool,
     overflow: ScrollOverflow,
 ) {
     let width = area.width as usize;
@@ -1451,7 +1493,11 @@ fn render_footer(
     } else if app.pending_confirm.is_some() {
         " y/Enter confirm · n/Esc cancel "
     } else if state.items.is_empty() {
-        " u undo · r rescan · click board pills · q quit "
+        if is_locked {
+            " u undo · r rescan · q quit "
+        } else {
+            " u undo · r rescan · click board pills · q quit "
+        }
     } else if is_wide {
         " a-c/1-9 pick · ↑↓/jk/PgDn scroll · y rec · s custom · ←→/Tab next · v ctx · u undo · q quit "
     } else {
@@ -1873,6 +1919,7 @@ mod tests {
             tui_config_path: root.join("config/tui.toml"),
             riftpipe_config_dir: root.join("riftpipe"),
             initial_board: None,
+            locked_board: None,
             initial_view: None,
         };
         BoardStore::load(cfg)
@@ -2307,6 +2354,7 @@ mod tests {
             riftpipe_config_dir: rp_cfg,
             seen_path: rb_cfg.join("seen.json"),
             initial_board: None,
+            locked_board: None,
             initial_view: None,
         });
 

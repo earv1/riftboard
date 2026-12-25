@@ -37,6 +37,8 @@ coding agents. No server holds your board. riftboard itself is a thin UI layer o
   `1`–`9` numbered option, `a` free-text, `u` undo within 10 s); manage cards with `c` (comment),
   `Space` (done), `Tab` (subtasks), `[`/`]`/`m` (move column), `x` (archive), `t` (tags), `n` (new),
   `o`/`O` (copy/open card link), and `e` (`$EDITOR` on `card.md`).
+- **Single-board lock:** pass `--only-board <slug>` (or `--board <slug> --only`) to lock either the
+  board pane or `--decisions` pane strictly to one board with no cross-board pills or switching.
 - **Non-TTY listing:** run `riftboard-tui decisions [--json]` to inspect open decisions across
   boards from scripts or agents.
 

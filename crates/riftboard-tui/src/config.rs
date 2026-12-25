@@ -28,6 +28,7 @@ pub struct CliArgs {
     pub author: Option<String>,
     pub views: Option<PathBuf>,
     pub board: Option<String>,
+    pub lock_board: bool,
     pub view: Option<String>,
     pub log_file: Option<String>,
     pub decisions_only: bool,
@@ -54,6 +55,14 @@ impl CliArgs {
                 "decisions" if !is_decisions => is_decisions = true,
                 "--json" => json = true,
                 "--decisions" | "--decisions-only" => out.decisions_only = true,
+                "--only" | "--lock-board" => out.lock_board = true,
+                "--only-board" => {
+                    let val = iter
+                        .next()
+                        .ok_or_else(|| "missing value for --only-board".to_string())?;
+                    out.board = Some(val);
+                    out.lock_board = true;
+                }
                 "--dir" => {
                     let val = iter
                         .next()
@@ -99,6 +108,9 @@ impl CliArgs {
                         out.views = Some(PathBuf::from(val));
                     } else if let Some(val) = other.strip_prefix("--board=") {
                         out.board = Some(val.to_string());
+                    } else if let Some(val) = other.strip_prefix("--only-board=") {
+                        out.board = Some(val.to_string());
+                        out.lock_board = true;
                     } else if let Some(val) = other.strip_prefix("--view=") {
                         out.view = Some(val.to_string());
                     } else if let Some(val) = other.strip_prefix("--log-file=") {
@@ -116,6 +128,12 @@ impl CliArgs {
         if is_decisions && out.decisions_only {
             return Err("cannot combine 'decisions' subcommand with --decisions".to_string());
         }
+        if out.lock_board && non_empty(out.board.as_deref()).is_none() {
+            return Err(
+                "--only / --lock-board requires --board <slug> (or use --only-board <slug>)"
+                    .to_string(),
+            );
+        }
         if is_decisions {
             out.subcommand = CliSubcommand::Decisions { json };
         }
@@ -130,7 +148,8 @@ pub fn usage_text() -> String {
         "riftboard-tui {} — native terminal client for riftboard\n\n\
          USAGE:\n\
          \x20   riftboard-tui [OPTIONS]\n\
-         \x20   riftboard-tui --decisions [--board <slug>] [--dir <boards>]\n\
+         \x20   riftboard-tui --only-board <slug> [--dir <boards>]\n\
+         \x20   riftboard-tui --decisions [--board <slug>] [--only] [--dir <boards>]\n\
          \x20   riftboard-tui decisions [--json] [--board <slug>] [--dir <boards>]\n\n\
          SUBCOMMANDS:\n\
          \x20   decisions          List open decisions across boards (non-TTY)\n\n\
@@ -140,6 +159,8 @@ pub fn usage_text() -> String {
          \x20   --author <name>    Author name for attribution & device id\n\
          \x20   --views <path>     Path to tui.toml saved-views config\n\
          \x20   --board <slug>     Initial active board (TUI) or board filter (decisions)\n\
+         \x20   --only             Lock TUI to --board <slug> only (alias: --lock-board)\n\
+         \x20   --only-board <slug>  Shorthand for --board <slug> --only\n\
          \x20   --view <id>        Initial saved view id (overrides default_view)\n\
          \x20   --log-file <path>  Diagnostic log file path (or 'off'; env: RIFTBOARD_TUI_LOG)\n\
          \x20   --json             Emit structured JSON (with `decisions` subcommand)\n\
@@ -170,6 +191,8 @@ pub struct ResolvedConfig {
     pub seen_path: PathBuf,
     /// Optional startup board slug override (`--board`).
     pub initial_board: Option<String>,
+    /// Optional strict single-board lock (`--only-board <slug>` or `--board <slug> --only`).
+    pub locked_board: Option<String>,
     /// Optional startup view id override (`--view`).
     pub initial_view: Option<String>,
 }
@@ -306,6 +329,13 @@ where
 
     let seen_path = riftboard_config_dir.join("seen.json");
 
+    let initial_board = non_empty(args.board.as_deref());
+    let locked_board = if args.lock_board {
+        initial_board.clone()
+    } else {
+        None
+    };
+
     ResolvedConfig {
         boards_dir,
         author,
@@ -315,7 +345,8 @@ where
         tui_config_path,
         riftpipe_config_dir,
         seen_path,
-        initial_board: args.board.clone(),
+        initial_board,
+        locked_board,
         initial_view: args.view.clone(),
     }
 }
@@ -507,5 +538,45 @@ web_url = "https://board.example.test/"
         assert!(CliArgs::parse(["decisions", "--decisions"]).is_err());
         assert!(usage_text().contains("--decisions"));
         assert!(usage_text().contains("--decisions-only"));
+    }
+
+    #[test]
+    fn cli_args_parse_single_board_lock_flags() {
+        let a = CliArgs::parse(["--only-board", "riftpipe"]).unwrap();
+        assert_eq!(a.board.as_deref(), Some("riftpipe"));
+        assert!(a.lock_board);
+
+        let b = CliArgs::parse(["--only-board=homeserver", "--decisions"]).unwrap();
+        assert_eq!(b.board.as_deref(), Some("homeserver"));
+        assert!(b.lock_board);
+        assert!(b.decisions_only);
+
+        let c = CliArgs::parse(["--board", "riftpipe", "--only"]).unwrap();
+        assert_eq!(c.board.as_deref(), Some("riftpipe"));
+        assert!(c.lock_board);
+
+        let d = CliArgs::parse(["--board=riftpipe", "--lock-board"]).unwrap();
+        assert_eq!(d.board.as_deref(), Some("riftpipe"));
+        assert!(d.lock_board);
+
+        // Validation errors.
+        assert!(CliArgs::parse(["--only"]).is_err());
+        assert!(CliArgs::parse(["--lock-board"]).is_err());
+        assert!(CliArgs::parse(["--only-board"]).is_err());
+        assert!(CliArgs::parse(["--only-board="]).is_err());
+        assert!(CliArgs::parse(["--board", "  ", "--only"]).is_err());
+
+        let resolved = resolve_config_with(&a, |_| None, |_| None);
+        assert_eq!(resolved.initial_board.as_deref(), Some("riftpipe"));
+        assert_eq!(resolved.locked_board.as_deref(), Some("riftpipe"));
+
+        let unlocked = CliArgs::parse(["--board", "riftpipe"]).unwrap();
+        let resolved_unlocked = resolve_config_with(&unlocked, |_| None, |_| None);
+        assert_eq!(resolved_unlocked.initial_board.as_deref(), Some("riftpipe"));
+        assert_eq!(resolved_unlocked.locked_board, None);
+
+        assert!(usage_text().contains("--only-board"));
+        assert!(usage_text().contains("--only"));
+        assert!(usage_text().contains("--lock-board"));
     }
 }
