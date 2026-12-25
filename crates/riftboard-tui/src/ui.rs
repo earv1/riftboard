@@ -64,25 +64,39 @@ pub fn render(frame: &mut Frame, app: &App, store: &BoardStore) {
         return;
     }
 
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1), // header
-            Constraint::Length(1), // context / search bar
-            Constraint::Min(1),    // body
-            Constraint::Length(1), // footer
-        ])
-        .split(area);
-
-    render_header(frame, chunks[0], app, store);
-    render_context_bar(frame, chunks[1], app, store);
+    let show_view_tabs = store.tui_config.views.len() > 1;
+    let (body_area, footer_area) = if show_view_tabs {
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(1), // header (view tabs + sync badge)
+                Constraint::Length(1), // context / search bar
+                Constraint::Min(1),    // body
+                Constraint::Length(1), // footer
+            ])
+            .split(area);
+        render_header(frame, chunks[0], app, store);
+        render_context_bar(frame, chunks[1], app, store, false);
+        (chunks[2], chunks[3])
+    } else {
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(1), // single-line header (context / search bar + sync badge)
+                Constraint::Min(1),    // body
+                Constraint::Length(1), // footer
+            ])
+            .split(area);
+        render_context_bar(frame, chunks[0], app, store, true);
+        (chunks[1], chunks[2])
+    };
 
     match &app.screen {
         Screen::List => {
             if app.is_decisions_view(store) {
-                render_decisions(frame, chunks[2], app, store);
+                render_decisions(frame, body_area, app, store);
             } else {
-                render_list(frame, chunks[2], app, store);
+                render_list(frame, body_area, app, store);
             }
         }
         Screen::Detail {
@@ -92,7 +106,7 @@ pub fn render(frame: &mut Frame, app: &App, store: &BoardStore) {
             focused_subtask,
         } => render_detail(
             frame,
-            chunks[2],
+            body_area,
             store,
             board,
             card_id,
@@ -100,7 +114,7 @@ pub fn render(frame: &mut Frame, app: &App, store: &BoardStore) {
             *focused_subtask,
         ),
     }
-    render_footer(frame, chunks[3], app, store);
+    render_footer(frame, footer_area, app, store);
 
     match &app.overlay {
         Overlay::None => {}
@@ -207,8 +221,46 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
     );
 }
 
-fn render_context_bar(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
+fn render_context_bar(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    store: &BoardStore,
+    include_sync_badge: bool,
+) {
     let width = area.width as usize;
+    let badge = if include_sync_badge {
+        Some(active_sync_badge(app, store))
+    } else {
+        None
+    };
+    let badge_text = badge.as_ref().map(|b| format!(" {}", b.label()));
+    let badge_w = badge_text
+        .as_deref()
+        .map(UnicodeWidthStr::width)
+        .unwrap_or(0);
+    let content_width = if include_sync_badge {
+        width.saturating_sub(badge_w + 1)
+    } else {
+        width
+    };
+
+    let finish = |frame: &mut Frame, mut spans: Vec<Span<'static>>, used: usize| {
+        if let (Some(ref b), Some(ref text)) = (&badge, &badge_text) {
+            let pad = width.saturating_sub(used + badge_w);
+            if pad > 0 {
+                spans.push(Span::raw(" ".repeat(pad)));
+            }
+            spans.push(Span::styled(text.clone(), sync_badge_style(b)));
+            frame.render_widget(
+                Paragraph::new(Line::from(spans))
+                    .style(Style::default().bg(Color::Rgb(24, 24, 32))),
+                area,
+            );
+        } else {
+            frame.render_widget(Paragraph::new(Line::from(spans)), area);
+        }
+    };
 
     // Search mode or active search query takes precedence on List screen.
     if matches!(app.screen, Screen::List)
@@ -220,27 +272,39 @@ fn render_context_bar(frame: &mut Frame, area: Rect, app: &App, store: &BoardSto
         } else {
             ""
         };
-        let count_hint = format!(" ({})", app.visible_card_count());
-        let query_budget = width.saturating_sub(
+        let count_hint = if app.needs_me_only {
+            format!(" ({} · Needs me)", app.visible_card_count())
+        } else {
+            format!(" ({})", app.visible_card_count())
+        };
+        let query_budget = content_width.saturating_sub(
             UnicodeWidthStr::width(prefix)
                 + UnicodeWidthStr::width(cursor)
                 + UnicodeWidthStr::width(count_hint.as_str())
                 + 1,
         );
         let q = truncate_width(&app.search_query, query_budget);
-        let line = Line::from(vec![
-            Span::styled(
-                prefix,
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(" "),
-            Span::styled(q, Style::default().fg(Color::White)),
-            Span::styled(cursor, Style::default().fg(Color::Yellow)),
-            Span::styled(count_hint, Style::default().fg(Color::DarkGray)),
-        ]);
-        frame.render_widget(Paragraph::new(line), area);
+        let used = UnicodeWidthStr::width(prefix)
+            + 1
+            + UnicodeWidthStr::width(q.as_str())
+            + UnicodeWidthStr::width(cursor)
+            + UnicodeWidthStr::width(count_hint.as_str());
+        finish(
+            frame,
+            vec![
+                Span::styled(
+                    prefix,
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(" "),
+                Span::styled(q, Style::default().fg(Color::White)),
+                Span::styled(cursor, Style::default().fg(Color::Yellow)),
+                Span::styled(count_hint, Style::default().fg(Color::DarkGray)),
+            ],
+            used,
+        );
         return;
     }
 
@@ -255,33 +319,35 @@ fn render_context_bar(frame: &mut Frame, area: Rect, app: &App, store: &BoardSto
         } else {
             format!("← {board} / {card_id}")
         };
-        let line = Line::from(Span::styled(
-            truncate_width(&text, width),
-            Style::default().fg(Color::Cyan),
-        ));
-        frame.render_widget(Paragraph::new(line), area);
+        let trunc = truncate_width(&text, content_width);
+        let used = UnicodeWidthStr::width(trunc.as_str());
+        finish(
+            frame,
+            vec![Span::styled(trunc, Style::default().fg(Color::Cyan))],
+            used,
+        );
         return;
     }
 
-    // Board view: show board slug + column pills with counts.
+    // Board view: show board slug + Needs me badge (when filtered) or column pills with counts.
     if app.current_view(store).map(|v| v.kind) == Some(ViewKind::Board) {
         let Some(slug) = app.active_board.as_deref() else {
             let empty = match store.locked_board() {
                 Some(locked) => format!("Board \"{locked}\" not found"),
                 None => "No boards found".to_string(),
             };
-            let line = Line::from(Span::styled(
-                truncate_width(&empty, width),
-                Style::default().fg(Color::DarkGray),
-            ));
-            frame.render_widget(Paragraph::new(line), area);
+            let trunc = truncate_width(&empty, content_width);
+            let used = UnicodeWidthStr::width(trunc.as_str());
+            finish(
+                frame,
+                vec![Span::styled(trunc, Style::default().fg(Color::DarkGray))],
+                used,
+            );
             return;
         };
-        let cols = app.active_board_columns(store);
-        let board = store.boards.get(slug);
 
-        let mut spans: Vec<Span> = Vec::new();
-        let board_prefix = format!("{slug} ");
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        let board_prefix = truncate_width(&format!("{slug} "), content_width);
         let mut used = UnicodeWidthStr::width(board_prefix.as_str());
         spans.push(Span::styled(
             board_prefix,
@@ -290,19 +356,39 @@ fn render_context_bar(frame: &mut Frame, area: Rect, app: &App, store: &BoardSto
                 .add_modifier(Modifier::BOLD),
         ));
 
+        if app.needs_me_only {
+            let pill = format!(" Needs me ({}) ", app.needs_me_count);
+            let rem = content_width.saturating_sub(used);
+            if rem >= 3 {
+                let trunc = truncate_width(&pill, rem);
+                used += UnicodeWidthStr::width(trunc.as_str());
+                spans.push(Span::styled(
+                    trunc,
+                    Style::default()
+                        .fg(Color::Black)
+                        .bg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            }
+            finish(frame, spans, used);
+            return;
+        }
+
+        let cols = app.active_board_columns(store);
+        let board = store.boards.get(slug);
+
         for (i, col) in cols.iter().enumerate() {
             let count = board
                 .map(|b| b.cards.values().filter(|c| c.card.column == *col).count())
                 .unwrap_or(0);
             let pill = format!(" {col}({count}) ");
             let pill_w = UnicodeWidthStr::width(pill.as_str());
-            if used + pill_w > width {
-                let rem = width.saturating_sub(used);
+            if used + pill_w > content_width {
+                let rem = content_width.saturating_sub(used);
                 if rem >= 3 {
-                    spans.push(Span::styled(
-                        truncate_width(&pill, rem),
-                        Style::default().fg(Color::DarkGray),
-                    ));
+                    let trunc = truncate_width(&pill, rem);
+                    used += UnicodeWidthStr::width(trunc.as_str());
+                    spans.push(Span::styled(trunc, Style::default().fg(Color::DarkGray)));
                 }
                 break;
             }
@@ -316,12 +402,12 @@ fn render_context_bar(frame: &mut Frame, area: Rect, app: &App, store: &BoardSto
             };
             spans.push(Span::styled(pill, style));
             used += pill_w;
-            if used < width {
+            if used < content_width {
                 spans.push(Span::raw(" "));
                 used += 1;
             }
         }
-        frame.render_widget(Paragraph::new(Line::from(spans)), area);
+        finish(frame, spans, used);
         return;
     }
 
@@ -336,39 +422,44 @@ fn render_context_bar(frame: &mut Frame, area: Rect, app: &App, store: &BoardSto
             Some(slug) => format!("{slug} · {view_name} · {waiting} waiting · / to filter"),
             None => format!("{view_name} · {waiting} waiting · / to filter"),
         };
-        let line = Line::from(Span::styled(
-            truncate_width(&summary, width),
-            Style::default().fg(Color::DarkGray),
-        ));
-        frame.render_widget(Paragraph::new(line), area);
+        let trunc = truncate_width(&summary, content_width);
+        let used = UnicodeWidthStr::width(trunc.as_str());
+        finish(
+            frame,
+            vec![Span::styled(trunc, Style::default().fg(Color::DarkGray))],
+            used,
+        );
         return;
     }
 
-    // Default saved view summary bar.
+    // Custom saved view summary bar.
     let view_name = app
         .current_view(store)
         .map(|v| v.name.as_str())
         .unwrap_or("Cards");
     let visible = app.visible_card_count();
+    let me_suffix = if app.needs_me_only { " · Needs me" } else { "" };
     let summary = match store.locked_board() {
         Some(slug) => format!(
-            "{slug} · {view_name} · {visible} card{}",
+            "{slug} · {view_name}{me_suffix} · {visible} card{}",
             if visible == 1 { "" } else { "s" }
         ),
         None => {
             let total_boards = store.boards.len();
             format!(
-                "{view_name} · {visible} card{} · {total_boards} board{}",
+                "{view_name}{me_suffix} · {visible} card{} · {total_boards} board{}",
                 if visible == 1 { "" } else { "s" },
                 if total_boards == 1 { "" } else { "s" }
             )
         }
     };
-    let line = Line::from(Span::styled(
-        truncate_width(&summary, width),
-        Style::default().fg(Color::DarkGray),
-    ));
-    frame.render_widget(Paragraph::new(line), area);
+    let trunc = truncate_width(&summary, content_width);
+    let used = UnicodeWidthStr::width(trunc.as_str());
+    finish(
+        frame,
+        vec![Span::styled(trunc, Style::default().fg(Color::DarkGray))],
+        used,
+    );
 }
 fn render_list(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
     let height = area.height as usize;
@@ -392,6 +483,8 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
             }
         } else if !app.search_query.is_empty() {
             format!("No cards match \"{}\". Press Esc to clear.", app.search_query)
+        } else if app.needs_me_only {
+            "No cards need you right now. Press f or Esc to show all.".to_string()
         } else {
             "No cards in this view.".to_string()
         };
@@ -435,11 +528,10 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
                 if let ListRow::Card { board, card_id, .. } = row {
                     if let Some(stored) = store.get_card(board, card_id) {
                         rendered.push(format_card_primary_line(
-                            board,
                             stored,
                             width,
                             true,
-                            !is_board_view,
+                            None,
                         ));
                     }
                 }
@@ -471,12 +563,18 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
             }
             ListRow::Card { board, card_id, .. } => {
                 if let Some(stored) = store.get_card(board, card_id) {
+                    let context_suffix = if is_board_view && app.needs_me_only {
+                        Some(stored.card.column.as_str())
+                    } else if !is_board_view && store.locked_board().is_none() {
+                        Some(board.as_str())
+                    } else {
+                        None
+                    };
                     rendered.push(format_card_primary_line(
-                        board,
                         stored,
                         width,
                         is_selected,
-                        !is_board_view && store.locked_board().is_none(),
+                        context_suffix,
                     ));
                     if is_selected {
                         rendered.push(format_card_meta_line(
@@ -495,11 +593,10 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
 }
 
 fn format_card_primary_line(
-    board: &str,
     stored: &StoredCard,
     width: usize,
     selected: bool,
-    show_context_suffix: bool,
+    context_suffix: Option<&str>,
 ) -> Line<'static> {
     let bg = if selected {
         Color::Rgb(40, 48, 66)
@@ -540,10 +637,9 @@ fn format_card_primary_line(
         String::new()
     };
 
-    let suffix = if show_context_suffix && !selected {
-        format!("{progress_suffix} {board}")
-    } else {
-        progress_suffix
+    let suffix = match context_suffix {
+        Some(ctx) if !selected => format!("{progress_suffix} {ctx}"),
+        _ => progress_suffix,
     };
 
     let prefix_w = UnicodeWidthStr::width(marker) + 1; // marker + space
@@ -1268,30 +1364,6 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
         return;
     }
 
-    let hints: String = match (&app.overlay, &app.screen, &app.input_mode) {
-        (Overlay::Help, _, _) => "Esc/? close".to_string(),
-        (Overlay::BoardPicker { .. }, _, _) => "j/k move · Enter select · Esc close".to_string(),
-        (Overlay::ColumnPicker { .. }, _, _) => {
-            "j/k/1-9 move · Enter select · Esc cancel".to_string()
-        }
-        (Overlay::None, Screen::Detail { .. }, _) => {
-            "Space task · c/m/x/t/e · o link · Esc back · ? help".to_string()
-        }
-        (Overlay::None, Screen::List, InputMode::Search) => {
-            "type to filter · Enter done · Esc clear".to_string()
-        }
-        (Overlay::None, Screen::List, InputMode::Normal) => {
-            match app.current_view(store).map(|v| v.kind) {
-                Some(ViewKind::Decisions) => decisions_footer_hints(app, store),
-                Some(ViewKind::Board) => {
-                    "j/k · h/l col · n new · c/m/x/t/e · / · ? help".to_string()
-                }
-                _ => "j/k · Tab view · n new · c/m/x/t/e · / · ? help".to_string(),
-            }
-        }
-        (Overlay::None, Screen::List, _) => String::new(),
-    };
-
     let badge = active_sync_badge(app, store);
     let right = app
         .status_message
@@ -1302,9 +1374,6 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
     let right_w = UnicodeWidthStr::width(right);
     let right_reserved = if right.is_empty() { 0 } else { right_w + 1 };
     let hints_budget = width.saturating_sub(right_reserved);
-    let hints_trunc = truncate_width(&hints, hints_budget);
-    let hints_w = UnicodeWidthStr::width(hints_trunc.as_str());
-    let pad = width.saturating_sub(hints_w + right_w);
 
     let right_style = if app.status_message.is_some() {
         Style::default().fg(Color::Yellow)
@@ -1312,11 +1381,85 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
         sync_badge_style(&badge)
     };
 
-    let line = Line::from(vec![
-        Span::styled(hints_trunc, Style::default().fg(Color::DarkGray)),
-        Span::raw(" ".repeat(pad)),
-        Span::styled(right.to_string(), right_style),
-    ]);
+    let list_normal_filter_view = matches!(
+        (&app.overlay, &app.screen, &app.input_mode),
+        (Overlay::None, Screen::List, InputMode::Normal)
+    ) && !app.is_decisions_view(store);
+
+    let line = if list_normal_filter_view {
+        let (f_label, f_style, rest) = if app.needs_me_only {
+            let rest = if store.tui_config.views.len() > 1 {
+                " · Esc all · j/k · Tab view · n · c/m/x/t/e · / · ?"
+            } else {
+                " · Esc all · j/k · n new · c/m/x/t/e · / · ? help"
+            };
+            (
+                "f:me ON".to_string(),
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+                rest,
+            )
+        } else {
+            let rest = match app.current_view(store).map(|v| v.kind) {
+                Some(ViewKind::Board) => " · j/k · h/l col · n · c/m/x/t/e · / · ?",
+                _ => " · j/k · Tab view · n · c/m/x/t/e · / · ?",
+            };
+            if app.needs_me_count > 0 {
+                (
+                    format!("f:me({})", app.needs_me_count),
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                    rest,
+                )
+            } else {
+                (
+                    "f:me".to_string(),
+                    Style::default().fg(Color::DarkGray),
+                    rest,
+                )
+            }
+        };
+        let f_trunc = truncate_width(&f_label, hints_budget);
+        let f_w = UnicodeWidthStr::width(f_trunc.as_str());
+        let rest_trunc = truncate_width(rest, hints_budget.saturating_sub(f_w));
+        let rest_w = UnicodeWidthStr::width(rest_trunc.as_str());
+        let pad = width.saturating_sub(f_w + rest_w + right_w);
+        Line::from(vec![
+            Span::styled(f_trunc, f_style),
+            Span::styled(rest_trunc, Style::default().fg(Color::DarkGray)),
+            Span::raw(" ".repeat(pad)),
+            Span::styled(right.to_string(), right_style),
+        ])
+    } else {
+        let hints: String = match (&app.overlay, &app.screen, &app.input_mode) {
+            (Overlay::Help, _, _) => "Esc/? close".to_string(),
+            (Overlay::BoardPicker { .. }, _, _) => {
+                "j/k move · Enter select · Esc close".to_string()
+            }
+            (Overlay::ColumnPicker { .. }, _, _) => {
+                "j/k/1-9 move · Enter select · Esc cancel".to_string()
+            }
+            (Overlay::None, Screen::Detail { .. }, _) => {
+                "Space task · c/m/x/t/e · o link · Esc back · ? help".to_string()
+            }
+            (Overlay::None, Screen::List, InputMode::Search) => {
+                "type to filter · Enter done · Esc clear".to_string()
+            }
+            (Overlay::None, Screen::List, InputMode::Normal) => decisions_footer_hints(app, store),
+            (Overlay::None, Screen::List, _) => String::new(),
+        };
+        let hints_trunc = truncate_width(&hints, hints_budget);
+        let hints_w = UnicodeWidthStr::width(hints_trunc.as_str());
+        let pad = width.saturating_sub(hints_w + right_w);
+        Line::from(vec![
+            Span::styled(hints_trunc, Style::default().fg(Color::DarkGray)),
+            Span::raw(" ".repeat(pad)),
+            Span::styled(right.to_string(), right_style),
+        ])
+    };
     frame.render_widget(Paragraph::new(line).style(footer_bg), area);
 }
 
@@ -1432,6 +1575,7 @@ fn render_help_overlay(frame: &mut Frame, area: Rect, locked_board: bool) {
         Line::from("1..9        Jump tab (or option in Dec / col in m)"),
         Line::from("j/k  g/G    Move / scroll · top / bottom"),
         Line::from(nav_line),
+        Line::from("f           Toggle Needs me filter (!done + me/dec)"),
         Line::from("Enter Esc   Open card / toggle group · back/cancel"),
         Line::from("y           Accept recommended decision (Dec)"),
         Line::from("a           Custom decision answer (Dec)"),
@@ -1698,12 +1842,21 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE), &store);
 
         let frame_64 = render_to_string(&app, &store, 64, 24);
-        assert!(frame_64.contains("Board"), "header should show Board tab:\n{frame_64}");
-        assert!(frame_64.contains("alpha"), "context bar should show board slug:\n{frame_64}");
-        assert!(frame_64.contains("Doing(1)"), "context bar should show Doing(1):\n{frame_64}");
+        let first_line = frame_64.lines().next().unwrap_or("");
+        assert!(!first_line.contains("Board"), "single-view mode should collapse view-tab bar:\n{frame_64}");
+        assert!(first_line.contains("alpha"), "single-line header should show board slug:\n{frame_64}");
+        assert!(first_line.contains("Doing(1)"), "single-line header should show Doing(1):\n{frame_64}");
+        assert!(frame_64.contains("f:me(1)"), "footer should show f:me(1) count hint:\n{frame_64}");
         assert!(frame_64.contains("tk_001"), "selected 2-line card should show id:\n{frame_64}");
         assert!(frame_64.contains("1 decision"), "selected meta should show open decision:\n{frame_64}");
 
+        // Toggle `f` to activate Needs me filter and verify header pill + footer badge.
+        app.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE), &store);
+        let me_frame_64 = render_to_string(&app, &store, 64, 24);
+        let me_first_line = me_frame_64.lines().next().unwrap_or("");
+        assert!(me_first_line.contains("Needs me (1)"), "needs-me header pill:\n{me_frame_64}");
+        assert!(me_frame_64.contains("f:me ON"), "needs-me active footer:\n{me_frame_64}");
+        app.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE), &store);
         let frame_80 = render_to_string(&app, &store, 80, 40);
         assert!(frame_80.contains("Ship narrow pane TUI"));
         assert!(frame_80.contains("#tui"));
@@ -1802,7 +1955,9 @@ mod tests {
         let tui_toml = root.join("config/tui.toml");
         write_file(
             &tui_toml,
-            "default_view = \"decisions\"\nconfirm_decision = true\n",
+            "default_view = \"decisions\"\nconfirm_decision = true\n\n\
+             [[view]]\nid = \"decisions\"\nname = \"Dec\"\nkind = \"decisions\"\nany_tags = [\"owner-decision\"]\ndone = false\nsort = \"updated\"\ndesc = true\n\n\
+             [[view]]\nid = \"board\"\nname = \"Board\"\nkind = \"board\"\nsort = \"board\"\ngroup_by = \"column\"\n",
         );
 
         let cfg = ResolvedConfig {
@@ -2028,6 +2183,14 @@ mod tests {
             "Looks **great** with `markdown`!\n",
         );
 
+        let tui_toml = root.join("config/tui.toml");
+        write_file(
+            &tui_toml,
+            "default_view = \"board\"\n\n\
+             [[view]]\nid = \"decisions\"\nname = \"Dec\"\nkind = \"decisions\"\nany_tags = [\"owner-decision\"]\ndone = false\nsort = \"updated\"\ndesc = true\n\n\
+             [[view]]\nid = \"board\"\nname = \"Board\"\nkind = \"board\"\nsort = \"board\"\ngroup_by = \"column\"\n",
+        );
+
         let cfg = ResolvedConfig {
             boards_dir,
             author: Some("tester".to_string()),
@@ -2035,7 +2198,7 @@ mod tests {
             config_path: root.join("config/config.toml"),
             riftboard_config_dir: root.join("config"),
             seen_path: root.join("config/seen.json"),
-            tui_config_path: root.join("config/tui.toml"),
+            tui_config_path: tui_toml,
             riftpipe_config_dir: root.join("riftpipe"),
             initial_board: Some("alpha".to_string()),
             locked_board: None,

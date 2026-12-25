@@ -114,16 +114,22 @@ fn render_text(app: &App, store: &BoardStore, w: u16, h: u16) -> String {
 #[test]
 fn app_navigation_search_folding_picker_detail_and_quit() {
     let root = temp_dir("app-nav");
+    // Seed a custom multi-view tui.toml to verify Tab/BackTab switching and grouped folding.
+    write_file(
+        &root.join("config/tui.toml"),
+        "default_view = \"board\"\n\n\
+         [[view]]\nid = \"board\"\nname = \"Board\"\nkind = \"board\"\nsort = \"board\"\ngroup_by = \"column\"\n\n\
+         [[view]]\nid = \"grouped\"\nname = \"All\"\nkind = \"list\"\nsort = \"updated\"\ndesc = true\ngroup_by = \"board\"\n",
+    );
     let mut store = seed_two_boards(&root);
     let mut app = App::new(&store);
 
-    // Default view is Needs me (index 0) or first built-in view; switch through tabs.
+    // Default view is Board (index 0); switch through tabs.
     let initial_view = app.active_view;
     app.handle_key(key(KeyCode::Tab), &store);
     assert_ne!(app.active_view, initial_view);
     app.handle_key(key(KeyCode::BackTab), &store);
     assert_eq!(app.active_view, initial_view);
-
     // Jump to "All" or a grouped view by number (4 = All in default builtins, or find grouped view).
     let grouped_idx = store
         .tui_config
@@ -1073,12 +1079,19 @@ fn single_board_lock_mode_hides_other_boards_and_switching() {
     assert!(!frame.contains("beta") && !frame.contains("tk_b1") && !frame.contains("tk_bdec"), "beta must not appear:\n{frame}");
     assert!(!frame.contains("1 board"), "locked summary should not show board count:\n{frame}");
 
-    // Switching to Me view in locked mode also omits cross-board counts.
-    app.handle_key(key(KeyCode::Char('2')), &store);
+    let first_line = frame.lines().next().unwrap_or("");
+    assert!(!first_line.contains("Board"), "single-view locked mode collapses view-tab bar:\n{frame}");
+    assert!(frame.contains("f:me(1)"), "footer should show f:me(1) for alpha's open decision:\n{frame}");
+
+    // Toggling `f` Needs me filter in locked mode stays scoped to `alpha` and never surfaces `beta`.
+    app.handle_key(key(KeyCode::Char('f')), &store);
     let me_frame = render_text(&app, &store, 80, 24);
-    assert!(me_frame.contains("alpha · Me"), "expected locked Me header:\n{me_frame}");
-    assert!(!me_frame.contains("1 board"), "locked Me summary should not show board count:\n{me_frame}");
-    app.handle_key(key(KeyCode::Char('4')), &store);
+    assert!(me_frame.contains("alpha") && me_frame.contains("Needs me (1)"), "expected locked Needs me header:\n{me_frame}");
+    assert!(me_frame.contains("f:me ON"), "expected active f:me ON footer:\n{me_frame}");
+    assert!(!me_frame.contains("beta") && !me_frame.contains("tk_bdec"), "beta must not appear in Needs me:\n{me_frame}");
+    assert!(!me_frame.contains("1 board"), "locked Needs me should not show board count:\n{me_frame}");
+    app.handle_key(key(KeyCode::Esc), &store);
+    assert!(!app.needs_me_only);
 
     app.handle_key(key(KeyCode::Char('b')), &store);
     assert_eq!(app.overlay, Overlay::None, "`b` must not open BoardPicker when locked");

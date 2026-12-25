@@ -5,6 +5,14 @@ All notable changes to riftboard are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-25
+
+### Changed
+- `riftboard-tui`: drop `Dec`, `Me`, and `Rev` from built-in default views so only **Board** remains by default (`default_view = "board"`), and collapse the top view-tab bar when `views.len() <= 1` into a single-line header carrying board/column pills and the right-aligned sync badge (`riftpipe/tk_19673a02`).
+
+### Added
+- `riftboard-tui`: bottom-bar `f` shortcut to toggle a **Needs me** filter (`!done`, `!archived`, and `#for-owner` / `#owner-decision` or open `## Decision`), showing `f:me(N)` / `f:me ON` in the footer, `Needs me (N)` in the header, and column context suffixes while filtered (`Esc` clears search first, then exits the filter) (`riftpipe/tk_19673a02`).
+
 ## [0.2.7] - 2026-12-25
 
 ### Fixed

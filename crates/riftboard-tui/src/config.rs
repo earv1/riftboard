@@ -482,7 +482,7 @@ web_url = "https://board.example.test/"
         let missing = std::env::temp_dir().join("riftboard-tui-nonexistent-views.toml");
         let cfg = load_tui_config(&missing).unwrap();
         let names: Vec<&str> = cfg.views.iter().map(|v| v.name.as_str()).collect();
-        assert_eq!(names, vec!["Dec", "Me", "Rev", "Board"]);
+        assert_eq!(names, vec!["Board"]);
     }
 
     #[test]

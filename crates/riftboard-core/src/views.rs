@@ -13,7 +13,7 @@ use crate::seen::parse_iso_ms;
 /// Top-level `~/.config/riftboard/tui.toml` configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TuiConfig {
-    /// View `id` selected on startup. Defaults to `"for-me"`.
+    /// View `id` selected on startup. Defaults to `"board"`.
     #[serde(default = "default_view_id")]
     pub default_view: String,
     /// When `true`, prompt `[y/N]` before posting a 1-key decision answer.
@@ -25,7 +25,7 @@ pub struct TuiConfig {
 }
 
 fn default_view_id() -> String {
-    "for-me".to_string()
+    "board".to_string()
 }
 
 impl Default for TuiConfig {
@@ -124,52 +124,17 @@ pub struct ViewConfig {
     pub group_by: GroupBy,
 }
 
-/// Built-in default views (`Dec`, `Me`, `Rev`, `Board`) loaded when `tui.toml` is absent.
+/// Built-in default views (`Board` only) loaded when `tui.toml` is absent.
 pub fn builtin_views() -> Vec<ViewConfig> {
-    vec![
-        ViewConfig {
-            id: "decisions".into(),
-            name: "Dec".into(),
-            kind: ViewKind::Decisions,
-            any_tags: vec!["owner-decision".into()],
-            done: Some(false),
-            sort: SortBy::Updated,
-            desc: true,
-            group_by: GroupBy::None,
-            ..Default::default()
-        },
-        ViewConfig {
-            id: "for-me".into(),
-            name: "Me".into(),
-            kind: ViewKind::List,
-            any_tags: vec!["for-owner".into(), "owner-decision".into()],
-            done: Some(false),
-            sort: SortBy::Updated,
-            desc: true,
-            group_by: GroupBy::Board,
-            ..Default::default()
-        },
-        ViewConfig {
-            id: "review".into(),
-            name: "Rev".into(),
-            kind: ViewKind::List,
-            columns: vec!["Review".into()],
-            done: Some(false),
-            sort: SortBy::Updated,
-            desc: true,
-            group_by: GroupBy::Board,
-            ..Default::default()
-        },
-        ViewConfig {
-            id: "board".into(),
-            name: "Board".into(),
-            kind: ViewKind::Board,
-            sort: SortBy::Board,
-            desc: false,
-            group_by: GroupBy::Column,
-            ..Default::default()
-        },
-    ]
+    vec![ViewConfig {
+        id: "board".into(),
+        name: "Board".into(),
+        kind: ViewKind::Board,
+        sort: SortBy::Board,
+        desc: false,
+        group_by: GroupBy::Column,
+        ..Default::default()
+    }]
 }
 
 /// Card projection used by the view filter, search, sort, and grouping engine.
@@ -187,6 +152,19 @@ pub struct CardViewItem {
     pub assignee: Option<String>,
     pub updated: Option<String>,
     pub has_open_decision: bool,
+}
+
+/// Whether `card` needs the owner's attention: open (`!done`, `!archived`) and tagged
+/// `#for-owner` / `#owner-decision` or holding an open `## Decision` block.
+pub fn card_needs_me(card: &CardViewItem) -> bool {
+    if card.done || card.archived {
+        return false;
+    }
+    card.has_open_decision
+        || card
+            .tags
+            .iter()
+            .any(|t| t == "for-owner" || t == "owner-decision")
 }
 
 /// Live incremental search matcher (parity with `matchesBoardSearch` in `src/boardSearch.ts`).
@@ -511,13 +489,14 @@ mod tests {
     fn default_config_and_toml_parse() {
         let cfg = TuiConfig::default();
         let names: Vec<&str> = cfg.views.iter().map(|v| v.name.as_str()).collect();
-        assert_eq!(names, vec!["Dec", "Me", "Rev", "Board"]);
-        assert_eq!(cfg.default_view_index(), 1);
+        assert_eq!(names, vec!["Board"]);
+        assert_eq!(cfg.default_view_index(), 0);
         assert!(!cfg.confirm_decision);
 
         let parsed = TuiConfig::from_toml_str("confirm_decision = true\n").unwrap();
         assert!(parsed.confirm_decision);
-        assert_eq!(parsed.views.len(), 4);
+        assert_eq!(parsed.views.len(), 1);
+        assert_eq!(parsed.default_view, "board");
 
         let custom = r#"
 default_view = "todo"
@@ -578,8 +557,15 @@ group_by = "column"
         assert_eq!(ids, vec!["a1", "a2"]);
 
         // Decisions view includes both #owner-decision and cards with an open ## Decision block.
-        let dec = &builtin_views()[0];
-        let dec_ids: Vec<&str> = filter_cards(&cards, dec, "")
+        let dec = ViewConfig {
+            id: "decisions".into(),
+            name: "Dec".into(),
+            kind: ViewKind::Decisions,
+            any_tags: vec!["owner-decision".into()],
+            done: Some(false),
+            ..Default::default()
+        };
+        let dec_ids: Vec<&str> = filter_cards(&cards, &dec, "")
             .into_iter()
             .map(|c| c.id.as_str())
             .collect();
@@ -645,5 +631,58 @@ group_by = "column"
         assert_eq!(groups[0].cards.len(), 2);
         assert_eq!(groups[1].cards.len(), 1);
         assert_eq!(groups[2].cards.len(), 1);
+    }
+
+    #[test]
+    fn card_needs_me_matches_open_tags_and_decisions() {
+        let base = CardViewItem {
+            board: "alpha".into(),
+            id: "c1".into(),
+            title: "Base".into(),
+            description: String::new(),
+            column: "Todo".into(),
+            position: 0.0,
+            done: false,
+            archived: false,
+            tags: vec![],
+            assignee: None,
+            updated: None,
+            has_open_decision: false,
+        };
+        assert!(!card_needs_me(&base));
+
+        let for_owner = CardViewItem {
+            tags: vec!["for-owner".into()],
+            ..base.clone()
+        };
+        assert!(card_needs_me(&for_owner));
+
+        let owner_dec = CardViewItem {
+            tags: vec!["owner-decision".into()],
+            ..base.clone()
+        };
+        assert!(card_needs_me(&owner_dec));
+
+        let open_dec = CardViewItem {
+            has_open_decision: true,
+            ..base.clone()
+        };
+        assert!(card_needs_me(&open_dec));
+
+        let done_for_owner = CardViewItem {
+            done: true,
+            tags: vec!["for-owner".into()],
+            has_open_decision: true,
+            ..base.clone()
+        };
+        assert!(!card_needs_me(&done_for_owner));
+
+        let archived_for_owner = CardViewItem {
+            archived: true,
+            tags: vec!["for-owner".into()],
+            has_open_decision: true,
+            ..base.clone()
+        };
+        assert!(!card_needs_me(&archived_for_owner));
     }
 }
