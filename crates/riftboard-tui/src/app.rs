@@ -2965,4 +2965,72 @@ mod tests {
         assert_eq!(app.visible_card_count(), 2);
         assert_eq!(app.selected_card(), Some(("alpha", "tk_reg")));
     }
+
+    #[test]
+    fn needs_me_filter_includes_review_owner_tags_and_assignee() {
+        let tmp = TempDir::new("needs-me-broad");
+        let boards_dir = tmp.0.join("boards");
+        let b = boards_dir.join("alpha");
+        write_file(&b.join("board.md"), "# Alpha\n\n- Todo\n- Doing\n- Review\n- Done\n");
+
+        // Regular Todo card (excluded)
+        write_file(&b.join("tickets/tk_todo/card.md"), "# Regular\n");
+        write_file(
+            &b.join("tickets/tk_todo/row.toml"),
+            "column = \"Todo\"\nposition = 0\nupdated = \"2026-12-25T09:00:00Z\"\n",
+        );
+        // #owner-grooms in Todo (included)
+        write_file(&b.join("tickets/tk_groom/card.md"), "# Needs grooming\n");
+        write_file(
+            &b.join("tickets/tk_groom/row.toml"),
+            "column = \"Todo\"\nposition = 1\ntag-owner-grooms = true\nupdated = \"2026-12-25T10:00:00Z\"\n",
+        );
+        // Card in Review column with no owner tags (included)
+        write_file(&b.join("tickets/tk_rev/card.md"), "# Ready for review\n");
+        write_file(
+            &b.join("tickets/tk_rev/row.toml"),
+            "column = \"Review\"\nposition = 0\nupdated = \"2026-12-25T11:00:00Z\"\n",
+        );
+        // Card assigned to earv1 in Doing (included)
+        write_file(&b.join("tickets/tk_asg/card.md"), "# Assigned to owner\n");
+        write_file(
+            &b.join("tickets/tk_asg/row.toml"),
+            "column = \"Doing\"\nposition = 0\nassignee = \"earv1\"\nupdated = \"2026-12-25T12:00:00Z\"\n",
+        );
+        // Done card with owner tag and assignee (excluded)
+        write_file(&b.join("tickets/tk_done/card.md"), "# Closed card\n");
+        write_file(
+            &b.join("tickets/tk_done/row.toml"),
+            "column = \"Done\"\ndone = true\nposition = 0\ntag-owner-grooms = true\nassignee = \"earv1\"\nupdated = \"2026-12-25T13:00:00Z\"\n",
+        );
+
+        let cfg = ResolvedConfig {
+            boards_dir,
+            author: Some("tester".to_string()),
+            web_url: DEFAULT_WEB_URL.to_string(),
+            config_path: tmp.0.join("config/config.toml"),
+            riftboard_config_dir: tmp.0.join("config"),
+            seen_path: tmp.0.join("config/seen.json"),
+            tui_config_path: tmp.0.join("config/tui.toml"),
+            riftpipe_config_dir: tmp.0.join("riftpipe"),
+            initial_board: Some("alpha".to_string()),
+            locked_board: None,
+            initial_view: None,
+        };
+        let store = BoardStore::load(cfg);
+        let mut app = App::new(&store);
+
+        assert_eq!(app.needs_me_count, 3);
+        app.handle_key(key('f'), &store);
+        let mut ids: Vec<&str> = app
+            .rows
+            .iter()
+            .filter_map(|r| match r {
+                ListRow::Card { card_id, .. } => Some(card_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        ids.sort();
+        assert_eq!(ids, vec!["tk_asg", "tk_groom", "tk_rev"]);
+    }
 }

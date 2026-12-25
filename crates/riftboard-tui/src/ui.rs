@@ -1575,7 +1575,7 @@ fn render_help_overlay(frame: &mut Frame, area: Rect, locked_board: bool) {
         Line::from("1..9        Jump tab (or option in Dec / col in m)"),
         Line::from("j/k  g/G    Move / scroll · top / bottom"),
         Line::from(nav_line),
-        Line::from("f           Toggle Needs me filter (!done + me/dec)"),
+        Line::from("f           Toggle Needs me (!done: rev/dec/owner)"),
         Line::from("Enter Esc   Open card / toggle group · back/cancel"),
         Line::from("y           Accept recommended decision (Dec)"),
         Line::from("a           Custom decision answer (Dec)"),
