@@ -1217,3 +1217,293 @@ Deno.test("riftboard boards — shows each board's sync state; --json has it as 
     }
   });
 });
+
+Deno.test("riftboard decision create/list/show — standalone decision & question artifacts", async () => {
+  await withFixture(async ({ dir }) => {
+    const c1 = await runCli(dir, [
+      "decision",
+      "create",
+      "alpha",
+      "--title",
+      "Choose storage format",
+      "--body",
+      "Which format should we use?",
+      "--option",
+      "Separate decisions/ dir",
+      "--option",
+      "Keep inside tickets/",
+      "--recommended",
+      "1",
+      "--author",
+      "agent-1",
+      "--json",
+    ]);
+    assert.equal(c1.code, 0, c1.err.join("\n"));
+    const d1 = JSON.parse(c1.out[0]);
+    assert.match(d1.id, /^dc_[0-9a-f]{8}$/);
+    assert.equal(d1.kind, "decision");
+    assert.equal(d1.status, "open");
+    assert.equal(d1.recommended, 1);
+    assert.equal(d1.options.length, 2);
+    assert.equal(d1.options[0].recommended, true);
+    assert.equal(d1.ticket, null);
+
+    // Verify on-disk layout
+    const metaText = await Deno.readTextFile(`${dir}/alpha/decisions/${d1.id}/meta.toml`);
+    assert.match(metaText, /kind = "decision"/);
+    const mdText = await Deno.readTextFile(`${dir}/alpha/decisions/${d1.id}/decision.md`);
+    assert.match(mdText, /1\. \*\*\(Recommended\)\*\* Separate decisions\/ dir/);
+
+    // Create a question via stdin
+    const c2 = await runCli(
+      dir,
+      [
+        "decision",
+        "create",
+        "alpha",
+        "--kind",
+        "question",
+        "--title",
+        "Preferred deploy window?",
+        "--body-stdin",
+        "--author",
+        "agent-1",
+        "--json",
+      ],
+      "Weekday mornings or evenings?\n",
+    );
+    assert.equal(c2.code, 0, c2.err.join("\n"));
+    const d2 = JSON.parse(c2.out[0]);
+    assert.equal(d2.kind, "question");
+    assert.equal(d2.options.length, 0);
+    assert.equal(d2.message, "Weekday mornings or evenings?");
+
+    // List filters
+    const listAll = await runCli(dir, ["decision", "list", "alpha", "--json"]);
+    assert.equal(listAll.code, 0);
+    assert.equal(listAll.out.length, 2);
+
+    const listQ = await runCli(dir, ["decision", "list", "alpha", "--kind", "question", "--json"]);
+    assert.equal(listQ.code, 0);
+    assert.equal(listQ.out.length, 1);
+    assert.equal(JSON.parse(listQ.out[0]).id, d2.id);
+
+    // Show text + json
+    const showText = await runCli(dir, ["decision", "show", "alpha", d1.id]);
+    assert.equal(showText.code, 0);
+    assert.ok(showText.out.some((l) => l.includes("# Choose storage format")));
+    assert.ok(showText.out.some((l) => l.includes("[1★]")));
+  });
+});
+
+Deno.test("riftboard decision create --ticket & answer — Needs Decision column and auto-return", async () => {
+  await withFixture(async ({ dir, ids }) => {
+    // Move a2 to Doing first (default columns: Todo, Doing, Done)
+    const mv = await runCli(dir, ["move", "alpha", ids.a2, "Doing", "--author", "agent-1"]);
+    assert.equal(mv.code, 0);
+
+    // Creating a ticket-linked decision ensures `Needs Decision` before `Done` and moves the ticket.
+    const c1 = await runCli(dir, [
+      "decision",
+      "create",
+      "alpha",
+      "--title",
+      "API shape",
+      "--ticket",
+      ids.a2,
+      "--option",
+      "REST",
+      "--option",
+      "RPC",
+      "--recommended",
+      "1",
+      "--author",
+      "agent-1",
+      "--json",
+    ]);
+    assert.equal(c1.code, 0, c1.err.join("\n"));
+    const d1 = JSON.parse(c1.out[0]);
+    assert.equal(d1.ticket, ids.a2);
+    assert.equal(d1.return_column, "Doing");
+    assert.equal(d1.moved_ticket, true);
+
+    const boardMd = await Deno.readTextFile(`${dir}/alpha/board.md`);
+    assert.match(boardMd, /- Doing\n- Needs Decision\n- Done\n/);
+
+    const showA2 = await runCli(dir, ["show", "alpha", ids.a2, "--json"]);
+    assert.equal(JSON.parse(showA2.out[0]).column, "Needs Decision");
+
+    // Second open decision on the same ticket: ticket is already in Needs Decision, so return_column is omitted
+    const c2 = await runCli(dir, [
+      "decision",
+      "create",
+      "alpha",
+      "--kind",
+      "question",
+      "--title",
+      "Rate limit?",
+      "--ticket",
+      ids.a2,
+      "--author",
+      "agent-1",
+      "--json",
+    ]);
+    assert.equal(c2.code, 0);
+    const d2 = JSON.parse(c2.out[0]);
+    assert.equal(d2.moved_ticket, false);
+
+    // Answer d1 while d2 is still open -> does NOT auto-return yet
+    const a1 = await runCli(dir, [
+      "decision",
+      "answer",
+      "alpha",
+      d1.id,
+      "--option",
+      "1",
+      "fits existing clients",
+      "--author",
+      "earv1",
+      "--json",
+    ]);
+    assert.equal(a1.code, 0, a1.err.join("\n"));
+    const ans1 = JSON.parse(a1.out[0]);
+    assert.equal(ans1.returned_to, null);
+    assert.equal(ans1.answer.text, "1 (REST) — fits existing clients");
+
+    // Ticket still in Needs Decision
+    const showMid = await runCli(dir, ["show", "alpha", ids.a2, "--json"]);
+    assert.equal(JSON.parse(showMid.out[0]).column, "Needs Decision");
+
+    // --no-move leaves another ticket in place
+    const cNoMove = await runCli(dir, [
+      "decision",
+      "create",
+      "alpha",
+      "--title",
+      "Side note",
+      "--ticket",
+      ids.a1,
+      "--no-move",
+      "--author",
+      "agent-1",
+      "--json",
+    ]);
+    assert.equal(cNoMove.code, 0);
+    assert.equal(JSON.parse(cNoMove.out[0]).return_column, null);
+    assert.equal(JSON.parse(cNoMove.out[0]).moved_ticket, false);
+
+    // Verify list --open vs --answered
+    const openForA2 = await runCli(dir, ["decision", "list", "alpha", "--ticket", ids.a2, "--json"]);
+    assert.equal(openForA2.out.length, 1);
+    assert.equal(JSON.parse(openForA2.out[0]).id, d2.id);
+
+    const answeredList = await runCli(dir, ["decision", "list", "alpha", "--answered", "--json"]);
+    assert.equal(answeredList.out.length, 1);
+    assert.equal(JSON.parse(answeredList.out[0]).id, d1.id);
+  });
+});
+
+Deno.test("riftboard decision answer — auto-returns ticket when last open decision is answered", async () => {
+  await withFixture(async ({ dir, ids }) => {
+    // Board with Review column: Needs Decision should be placed before Review
+    await Deno.writeTextFile(`${dir}/alpha/board.md`, "# Alpha\n\n- Todo\n- Doing\n- Review\n- Done\n");
+    await runCli(dir, ["move", "alpha", ids.a2, "Doing", "--author", "agent-1"]);
+
+    const c1 = await runCli(dir, [
+      "decision",
+      "create",
+      "alpha",
+      "--title",
+      "Ship now?",
+      "--ticket",
+      ids.a2,
+      "--option",
+      "Yes",
+      "--option",
+      "No",
+      "--author",
+      "agent-1",
+      "--json",
+    ]);
+    assert.equal(c1.code, 0);
+    const d1 = JSON.parse(c1.out[0]);
+    const boardMd = await Deno.readTextFile(`${dir}/alpha/board.md`);
+    assert.match(boardMd, /- Doing\n- Needs Decision\n- Review\n- Done\n/);
+
+    const ans = await runCli(dir, [
+      "decision",
+      "answer",
+      "alpha",
+      d1.id,
+      "--option",
+      "1",
+      "--author",
+      "earv1",
+      "--json",
+    ]);
+    assert.equal(ans.code, 0, ans.err.join("\n"));
+    const ansJson = JSON.parse(ans.out[0]);
+    assert.equal(ansJson.returned_to, "Doing");
+
+    const showAfter = await runCli(dir, ["show", "alpha", ids.a2, "--json"]);
+    assert.equal(JSON.parse(showAfter.out[0]).column, "Doing");
+  });
+});
+
+Deno.test("riftboard decision migrate — migrates legacy ## Decision and #owner-decision idempotently", async () => {
+  await withFixture(async ({ dir, ids }) => {
+    await runCli(dir, [
+      "edit",
+      "alpha",
+      ids.a1,
+      "--description",
+      "Context\n\n## Decision: db\nWhich DB?\n\n1. **(Recommended)** SQLite\n2. Postgres\n",
+      "--add-tag",
+      "owner-decision",
+      "--author",
+      "agent-1",
+    ]);
+    await runCli(dir, [
+      "edit",
+      "alpha",
+      ids.a2,
+      "--description",
+      "Please advise on rollout timing.",
+      "--add-tag",
+      "owner-decision",
+      "--author",
+      "agent-1",
+    ]);
+
+    // Dry run does not mutate anything
+    const dry = await runCli(dir, ["decision", "migrate", "alpha", "--dry-run", "--json"]);
+    assert.equal(dry.code, 0, dry.err.join("\n"));
+    const dryRes = JSON.parse(dry.out[0]);
+    assert.equal(dryRes.dry_run, true);
+    assert.equal(dryRes.migrated.length, 2);
+    const listBefore = await runCli(dir, ["decision", "list", "alpha", "--json"]);
+    assert.equal(listBefore.out.length, 0);
+
+    // Real migrate
+    const mig = await runCli(dir, ["decision", "migrate", "alpha", "--author", "agent-1", "--json"]);
+    assert.equal(mig.code, 0, mig.err.join("\n"));
+    const migRes = JSON.parse(mig.out[0]);
+    assert.equal(migRes.migrated.length, 2);
+
+    // Cards moved to Needs Decision and #owner-decision removed
+    const a1Show = JSON.parse((await runCli(dir, ["show", "alpha", ids.a1, "--json"])).out[0]);
+    assert.equal(a1Show.column, "Needs Decision");
+    assert.ok(!a1Show.tags.includes("owner-decision"));
+
+    const a2Show = JSON.parse((await runCli(dir, ["show", "alpha", ids.a2, "--json"])).out[0]);
+    assert.equal(a2Show.column, "Needs Decision");
+    assert.ok(!a2Show.tags.includes("owner-decision"));
+
+    // Idempotent second run
+    const mig2 = await runCli(dir, ["decision", "migrate", "alpha", "--author", "agent-1", "--json"]);
+    assert.equal(mig2.code, 0, mig2.err.join("\n"));
+    const mig2Res = JSON.parse(mig2.out[0]);
+    assert.equal(mig2Res.migrated.length, 0);
+    assert.ok(mig2Res.skipped >= 1);
+  });
+});

@@ -155,15 +155,18 @@ pub struct CardViewItem {
 }
 
 /// Whether `card` needs the owner's attention: open (`!done`, `!archived`) and any of:
-/// - holds an open `## Decision` block
-/// - sits in the `Review` column (case-insensitive)
+/// - has an open linked decision
+/// - sits in the `Needs Decision` or `Review` column (case-insensitive)
 /// - carries `#for-owner` or any `#owner-*` tag (`#owner-decision`, `#owner-grooms`, …)
 /// - is assigned to `earv1` or `owner` (case-insensitive)
 pub fn card_needs_me(card: &CardViewItem) -> bool {
     if card.done || card.archived {
         return false;
     }
-    if card.has_open_decision || card.column.eq_ignore_ascii_case("review") {
+    if card.has_open_decision
+        || card.column.eq_ignore_ascii_case("review")
+        || crate::decisions::is_needs_decision_column(&card.column)
+    {
         return true;
     }
     if card.tags.iter().any(|t| {
@@ -729,6 +732,18 @@ group_by = "column"
             ..base.clone()
         };
         assert!(card_needs_me(&open_dec));
+
+        let in_needs_decision = CardViewItem {
+            column: "Needs Decision".into(),
+            ..base.clone()
+        };
+        assert!(card_needs_me(&in_needs_decision));
+
+        let in_needs_decision_lower = CardViewItem {
+            column: "needs decision".into(),
+            ..base.clone()
+        };
+        assert!(card_needs_me(&in_needs_decision_lower));
 
         let done_for_owner = CardViewItem {
             done: true,
