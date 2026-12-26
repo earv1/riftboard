@@ -20,6 +20,26 @@ import { boardFingerprint } from "../src/boardList/boardList.ts";
 import { boardTopic } from "./boardTopic.ts";
 import { boardListPath, parseBoardList, riftpipeConfigDir } from "./boardList.ts";
 import { describeSync, readSyncInputs, type SyncReport, syncJson, syncLine, syncSummary } from "./syncState.ts";
+import { replaceBoardColumns } from "../src/columnEdit.ts";
+import {
+  decisionJson,
+  ensureNeedsDecisionColumn,
+  formatDecisionAnswerOption,
+  formatDecisionAnswerText,
+  isNeedsDecisionColumn,
+  listDecisions,
+  loadDecision,
+  NEEDS_DECISION_COLUMN,
+  newDecisionId,
+  openLegacyDecisionBlocks,
+  parseDecisionKind,
+  renderDecisionMd,
+  renderDecisionMeta,
+  shouldAutoReturnTicket,
+  writeDecisionAnswer,
+  writeDecisionFiles,
+  type DecisionMeta,
+} from "./decisions.ts";
 
 export interface Io {
   env: Record<string, string | undefined>;
@@ -62,6 +82,12 @@ write (need --author / RIFTBOARD_AUTHOR; each ends with one line on stderr: "syn
   attach <board> <id> <file> [--name N] [--no-link]   copy a file into the card's attachments; an image (png/jpg/gif/webp) is also shown at the end of the description
   rename <board> --name N                 change a board's name (synced: every device sees it)
   archive <board> [<id>]                  move every card in the Done column (or just <id>, which must be done) to the board's archive
+  decision create <board> --title T [--kind decision|question] [--ticket tk_...] [--no-move]
+           [--body B | --body-file F | --body-stdin] [--option O]… [--recommended N]
+  decision list <board> [--open | --answered | --all] [--kind decision|question] [--ticket tk_...]
+  decision show <board> <dc_id>
+  decision answer <board> <dc_id> ["<answer>"] [--option N]
+  decision migrate <board> [--dry-run]
   riftboard --version             print the version
 
 dir:    the folder holding one folder per board: --dir, else $RIFTBOARD_DIR, else \`dir\` in ~/.config/riftboard/config.toml, else ~/boards. Boards on riftpipe's list (~/.config/riftpipe/boards.toml) are found wherever they live.
@@ -107,6 +133,16 @@ interface Flags {
   noLink: boolean;
   help: boolean;
   version: boolean;
+  kind?: string;
+  ticket?: string;
+  noMove: boolean;
+  body?: string;
+  bodyFile?: string;
+  bodyStdin: boolean;
+  option: string[];
+  recommended?: string;
+  answered: boolean;
+  dryRun: boolean;
 }
 
 const FLAG_KEY: Record<string, keyof Flags> = {
@@ -144,8 +180,18 @@ const FLAG_KEY: Record<string, keyof Flags> = {
   "no-link": "noLink",
   help: "help",
   version: "version",
+  kind: "kind",
+  ticket: "ticket",
+  "no-move": "noMove",
+  body: "body",
+  "body-file": "bodyFile",
+  "body-stdin": "bodyStdin",
+  option: "option",
+  recommended: "recommended",
+  answered: "answered",
+  "dry-run": "dryRun",
 };
-const REPEATABLE_FLAGS = new Set(["column", "tag", "no-tag", "add-tag", "remove-tag", "assignee"]);
+const REPEATABLE_FLAGS = new Set(["column", "tag", "no-tag", "add-tag", "remove-tag", "assignee", "option"]);
 const VALUE_FLAGS = new Set([
   "dir",
   "author",
@@ -167,6 +213,12 @@ const VALUE_FLAGS = new Set([
   "assign",
   "assignee",
   "file",
+  "kind",
+  "ticket",
+  "body",
+  "body-file",
+  "option",
+  "recommended",
 ]);
 const BOOL_FLAGS = new Set([
   "json",
@@ -183,6 +235,10 @@ const BOOL_FLAGS = new Set([
   "no-link",
   "help",
   "version",
+  "no-move",
+  "body-stdin",
+  "answered",
+  "dry-run",
 ]);
 
 function newFlags(): Flags {
@@ -207,6 +263,11 @@ function newFlags(): Flags {
     noLink: false,
     help: false,
     version: false,
+    noMove: false,
+    bodyStdin: false,
+    option: [],
+    answered: false,
+    dryRun: false,
   };
 }
 
@@ -241,8 +302,15 @@ class UsageError extends Error {}
 /** Commands that write a board (`rest[0]` is the board); each ends with a sync line on stderr.
  *  `subtask` writes only with an action. */
 const WRITE_COMMANDS = new Set(["create", "edit", "move", "done", "reopen", "tag", "untag", "comment", "attach", "rename", "archive"]);
-function isWrite(command: string, rest: string[]): boolean {
-  return WRITE_COMMANDS.has(command) || (command === "subtask" && rest[2] !== undefined);
+function isWrite(command: string, rest: string[], flags: Flags): boolean {
+  if (WRITE_COMMANDS.has(command)) return true;
+  if (command === "subtask" && rest[2] !== undefined) return true;
+  if (command === "decision") {
+    const sub = rest[0];
+    if (sub === "create" || sub === "answer") return true;
+    if (sub === "migrate" && !flags.dryRun) return true;
+  }
+  return false;
 }
 
 type Board = ReturnType<typeof createBoard>;
@@ -798,14 +866,381 @@ export async function run(argv: string[], io: Io): Promise<number> {
           else io.out(`renamed ${slug} to “${name}”`);
           return 0;
         }
+        case "decision": {
+          const [sub, ...drest] = rest;
+          if (!sub) {
+            throw new UsageError("decision needs a subcommand (create, list, show, answer, migrate)");
+          }
+          const ensureNeedsDecisionCol = async (slug: string): Promise<string> => {
+            const b = await board.getBoard(slug);
+            const existing = b.columns.find((c) => isNeedsDecisionColumn(c));
+            if (existing) return existing;
+            const { columns: nextCols, changed } = ensureNeedsDecisionColumn(b.columns);
+            if (changed) {
+              const curText = await capturedFsOf(slug).read("board.md");
+              if (curText !== null) {
+                await capturedFsOf(slug).write("board.md", replaceBoardColumns(curText, nextCols));
+              } else {
+                await capturedFsOf(slug).write("board.md", `# ${b.title}\n\n${nextCols.map((c) => `- ${c}\n`).join("")}`);
+              }
+            }
+            return NEEDS_DECISION_COLUMN;
+          };
+
+          switch (sub) {
+            case "create": {
+              const [boardSlug] = drest;
+              if (!boardSlug) throw new UsageError("decision create needs <board>");
+              const authorName = needAuthor();
+              await checkBoard(boardSlug);
+              const title = flags.title?.trim();
+              if (!title) throw new UsageError("decision create needs --title");
+              const kind = flags.kind !== undefined ? parseDecisionKind(flags.kind) : "decision";
+              const bodySources = [
+                flags.body !== undefined,
+                flags.bodyFile !== undefined,
+                flags.bodyStdin,
+              ].filter(Boolean).length;
+              if (bodySources > 1) {
+                throw new UsageError("give at most one of --body / --body-file / --body-stdin");
+              }
+              const bodyText = flags.body !== undefined
+                ? flags.body
+                : flags.bodyFile !== undefined
+                ? await io.readFile(flags.bodyFile)
+                : flags.bodyStdin
+                ? await io.readStdin()
+                : "";
+              let recommended: number | undefined;
+              if (flags.recommended !== undefined) {
+                recommended = Number(flags.recommended);
+                if (!Number.isInteger(recommended) || recommended < 1 || recommended > flags.option.length) {
+                  throw new UsageError(
+                    `--recommended must be between 1 and ${flags.option.length} (got "${flags.recommended}")`,
+                  );
+                }
+              }
+
+              const ticketId = flags.ticket?.trim() || undefined;
+              let returnColumn: string | undefined;
+              let movedTicket = false;
+              let needsDecisionCol = NEEDS_DECISION_COLUMN;
+              if (ticketId) {
+                const linked = await card(boardSlug, ticketId);
+                if (!flags.noMove && !isNeedsDecisionColumn(linked.column)) {
+                  returnColumn = linked.column;
+                  needsDecisionCol = await ensureNeedsDecisionCol(boardSlug);
+                  movedTicket = true;
+                }
+              }
+
+              const nowIso = new Date().toISOString();
+              const id = newDecisionId();
+              const meta: DecisionMeta = {
+                id,
+                title,
+                kind,
+                created_at: nowIso,
+                updated_at: nowIso,
+                author: authorName,
+                ...(ticketId ? { ticket: ticketId } : {}),
+                ...(returnColumn ? { return_column: returnColumn } : {}),
+              };
+              const md = renderDecisionMd(bodyText, flags.option, recommended);
+              await board.backfillBoardName(boardSlug);
+              await writeDecisionFiles(capturedFsOf(boardSlug), meta, md);
+              if (movedTicket && ticketId) {
+                await board.moveCard(boardSlug, ticketId, needsDecisionCol);
+              }
+              const created = await loadDecision(capturedFsOf(boardSlug), id);
+              if (flags.json && created) {
+                io.out(JSON.stringify({ ...decisionJson(boardSlug, created), moved_ticket: movedTicket }));
+              } else {
+                const suffix = ticketId
+                  ? `  (ticket: ${ticketId}${movedTicket ? ` → ${needsDecisionCol}` : ""})`
+                  : "";
+                io.out(`${boardSlug}/${id}  [${kind}]  ${title}${suffix}`);
+              }
+              return 0;
+            }
+            case "list": {
+              const [boardSlug] = drest;
+              if (!boardSlug) throw new UsageError("decision list needs <board>");
+              await checkBoard(boardSlug);
+              const modeCount = [flags.open, flags.answered, flags.all].filter(Boolean).length;
+              if (modeCount > 1) {
+                throw new UsageError("give at most one of --open / --answered / --all");
+              }
+              const kindFilter = flags.kind !== undefined ? parseDecisionKind(flags.kind) : null;
+              const ticketFilter = flags.ticket?.trim() || null;
+              const all = await listDecisions(fsOf(boardSlug));
+              const filtered = all.filter((d) => {
+                if (flags.answered && d.status !== "answered") return false;
+                if (!flags.all && !flags.answered && d.status !== "open") return false;
+                if (kindFilter && d.meta.kind !== kindFilter) return false;
+                if (ticketFilter && d.meta.ticket !== ticketFilter) return false;
+                return true;
+              });
+              for (const d of filtered) {
+                if (flags.json) {
+                  io.out(JSON.stringify(decisionJson(boardSlug, d)));
+                } else {
+                  const ticketTag = d.meta.ticket ? `  (${d.meta.ticket})` : "";
+                  io.out(`${boardSlug}/${d.meta.id}  [${d.meta.kind}:${d.status}]  ${d.meta.title}${ticketTag}`);
+                }
+              }
+              return 0;
+            }
+            case "show": {
+              const [boardSlug, id] = drest;
+              if (!boardSlug || !id) throw new UsageError("decision show needs <board> <dc_id>");
+              await checkBoard(boardSlug);
+              const d = await loadDecision(fsOf(boardSlug), id);
+              if (!d) throw new Error(`no decision ${id} in ${boardSlug}`);
+              if (flags.json) {
+                io.out(JSON.stringify(decisionJson(boardSlug, d)));
+              } else {
+                io.out(`${boardSlug}/${d.meta.id}  [${d.meta.kind}]  ${d.status}`);
+                io.out(`# ${d.meta.title}`);
+                io.out(`author: ${d.meta.author}  created: ${d.meta.created_at}`);
+                if (d.meta.ticket) {
+                  io.out(
+                    `ticket: ${d.meta.ticket}${d.meta.return_column ? `  (return_column: ${d.meta.return_column})` : ""}`,
+                  );
+                }
+                if (d.message) {
+                  io.out("");
+                  io.out(d.message);
+                }
+                if (d.options.length > 0) {
+                  io.out("");
+                  for (const opt of d.options) {
+                    const mark = d.recommended === opt.number ? "★" : " ";
+                    io.out(`  [${opt.number}${mark}] ${opt.text}`);
+                  }
+                }
+                io.out("");
+                io.out(`answers (${d.answers.length}):`);
+                for (const a of d.answers) {
+                  io.out(`- ${a.ts} ${a.author}: ${a.text}`);
+                }
+              }
+              return 0;
+            }
+            case "answer": {
+              const [boardSlug, id, ...words] = drest;
+              if (!boardSlug || !id) throw new UsageError("decision answer needs <board> <dc_id> [\"<answer>\"] [--option <n>]");
+              const authorName = needAuthor();
+              await checkBoard(boardSlug);
+              const d = await loadDecision(fsOf(boardSlug), id);
+              if (!d) throw new Error(`no decision ${id} in ${boardSlug}`);
+              if (flags.option.length > 1) {
+                throw new UsageError("decision answer takes at most one --option");
+              }
+              const freeText = words.join(" ").trim();
+              let answerText: string;
+              if (flags.option.length === 1) {
+                const n = Number(flags.option[0]);
+                const opt = Number.isInteger(n) ? d.options.find((o) => o.number === n) : undefined;
+                if (!opt) {
+                  throw new UsageError(`invalid --option "${flags.option[0]}" for ${boardSlug}/${id}`);
+                }
+                answerText = formatDecisionAnswerOption(opt.number, opt.text, freeText || undefined);
+              } else {
+                if (!freeText) {
+                  throw new UsageError("decision answer needs <answer> text or --option <n>");
+                }
+                answerText = formatDecisionAnswerText(freeText);
+              }
+
+              const nowIso = new Date().toISOString();
+              const bfs = capturedFsOf(boardSlug);
+              await board.backfillBoardName(boardSlug);
+              const { filename, answer } = await writeDecisionAnswer(bfs, id, nowIso, authorName, answerText);
+              const nextMeta: DecisionMeta = { ...d.meta, updated_at: nowIso };
+              await bfs.write(`decisions/${id}/meta.toml`, renderDecisionMeta(nextMeta));
+
+              let returnedTo: string | null = null;
+              if (d.meta.ticket && d.meta.return_column) {
+                const liveTicket = await board.getCardDetail(boardSlug, d.meta.ticket);
+                if (liveTicket) {
+                  const allDecisions = await listDecisions(bfs);
+                  const targetCol = shouldAutoReturnTicket(d, allDecisions, liveTicket.column);
+                  if (targetCol) {
+                    const b = await board.getBoard(boardSlug);
+                    const exactCol = b.columns.find((c) => c.toLowerCase() === targetCol.toLowerCase());
+                    if (exactCol) {
+                      await board.moveCard(boardSlug, d.meta.ticket, exactCol);
+                      returnedTo = exactCol;
+                    }
+                  }
+                }
+              }
+
+              if (flags.json) {
+                io.out(JSON.stringify({
+                  board: boardSlug,
+                  id,
+                  answer_file: filename,
+                  answer,
+                  ticket: d.meta.ticket ?? null,
+                  returned_to: returnedTo,
+                }));
+              } else {
+                const retNote = returnedTo ? `  (returned ${d.meta.ticket} → ${returnedTo})` : "";
+                io.out(`answered ${boardSlug}/${id}: ${answerText}${retNote}`);
+              }
+              return 0;
+            }
+            case "migrate": {
+              const [boardSlug] = drest;
+              if (!boardSlug) throw new UsageError("decision migrate needs <board>");
+              if (!flags.dryRun) needAuthor();
+              const authorName = author ?? "migrator";
+              await checkBoard(boardSlug);
+
+              const b = await board.getBoard(boardSlug);
+              const existingDecisions = await listDecisions(fsOf(boardSlug));
+              const bfs = capturedFsOf(boardSlug);
+              let needsDecisionCol = b.columns.find((c) => isNeedsDecisionColumn(c)) ?? NEEDS_DECISION_COLUMN;
+              let ensuredCol = false;
+
+              const migrated: Array<{
+                ticket: string;
+                decision_id: string;
+                title: string;
+                return_column: string | null;
+                moved: boolean;
+                untagged: boolean;
+                dry_run: boolean;
+              }> = [];
+              let skipped = 0;
+
+              for (const c of b.cards) {
+                if (c.done) continue;
+                const detail = await board.getCardDetail(boardSlug, c.id);
+                if (!detail) continue;
+                const commentTexts = detail.comments.map((cm) => cm.text);
+                const openBlocks = openLegacyDecisionBlocks(detail.description, commentTexts);
+                const hasOwnerDecisionTag = detail.tags.includes("owner-decision");
+                if (openBlocks.length === 0 && !hasOwnerDecisionTag) continue;
+
+                const toCreate: Array<{ title: string; body: string }> = [];
+                if (openBlocks.length > 0) {
+                  for (const blk of openBlocks) {
+                    const title = blk.slug ? `${detail.title} (${blk.slug})` : detail.title;
+                    const already = existingDecisions.some(
+                      (d) => d.meta.ticket === detail.id && d.meta.title === title,
+                    );
+                    if (already) {
+                      skipped++;
+                      continue;
+                    }
+                    const body = renderDecisionMd(
+                      blk.question || detail.title,
+                      blk.options.map((o) => o.text),
+                      blk.recommended ?? undefined,
+                    );
+                    toCreate.push({ title, body });
+                  }
+                } else if (hasOwnerDecisionTag) {
+                  const already = existingDecisions.some(
+                    (d) => d.meta.ticket === detail.id && d.status === "open",
+                  );
+                  if (already) {
+                    skipped++;
+                  } else {
+                    const body = renderDecisionMd(detail.description.trim() || detail.title, []);
+                    toCreate.push({ title: detail.title, body });
+                  }
+                }
+
+                const shouldMove = !isNeedsDecisionColumn(detail.column) &&
+                  (toCreate.length > 0 || existingDecisions.some((d) => d.meta.ticket === detail.id && d.status === "open"));
+                const retCol = !isNeedsDecisionColumn(detail.column) ? detail.column : undefined;
+
+                if (toCreate.length === 0 && !hasOwnerDecisionTag && !shouldMove) continue;
+
+                if (!flags.dryRun) {
+                  await board.backfillBoardName(boardSlug);
+                  if (shouldMove && !ensuredCol) {
+                    needsDecisionCol = await ensureNeedsDecisionCol(boardSlug);
+                    ensuredCol = true;
+                  }
+                }
+
+                for (const item of toCreate) {
+                  const nowIso = new Date().toISOString();
+                  const id = newDecisionId();
+                  const meta: DecisionMeta = {
+                    id,
+                    title: item.title,
+                    kind: "decision",
+                    created_at: nowIso,
+                    updated_at: nowIso,
+                    author: authorName,
+                    ticket: detail.id,
+                    ...(retCol ? { return_column: retCol } : {}),
+                  };
+                  if (!flags.dryRun) {
+                    await writeDecisionFiles(bfs, meta, item.body);
+                  }
+                  existingDecisions.push({
+                    meta,
+                    rawBody: item.body,
+                    message: item.body,
+                    options: [],
+                    recommended: null,
+                    answers: [],
+                    status: "open",
+                  });
+                  migrated.push({
+                    ticket: detail.id,
+                    decision_id: id,
+                    title: item.title,
+                    return_column: retCol ?? null,
+                    moved: shouldMove,
+                    untagged: hasOwnerDecisionTag,
+                    dry_run: flags.dryRun,
+                  });
+                }
+
+                if (!flags.dryRun) {
+                  if (hasOwnerDecisionTag) {
+                    await board.setTags(boardSlug, detail.id, [], ["owner-decision"]);
+                  }
+                  if (shouldMove) {
+                    await board.moveCard(boardSlug, detail.id, needsDecisionCol);
+                  }
+                }
+              }
+
+              wroteNothing = flags.dryRun || migrated.length === 0;
+              if (flags.json) {
+                io.out(JSON.stringify({ board: boardSlug, dry_run: flags.dryRun, migrated, skipped }));
+              } else if (migrated.length === 0) {
+                io.out(`nothing to migrate in ${boardSlug}${skipped > 0 ? ` (${skipped} already migrated)` : ""}`);
+              } else {
+                const prefix = flags.dryRun ? "[dry-run] would migrate" : "migrated";
+                for (const m of migrated) {
+                  io.out(`${prefix} ${boardSlug}/${m.ticket} → ${m.decision_id}  ${m.title}`);
+                }
+              }
+              return 0;
+            }
+            default:
+              throw new UsageError(`unknown decision subcommand "${sub}" (create, list, show, answer, migrate)`);
+          }
+        }
         default:
           throw new UsageError(`unknown command "${command}"`);
       }
     })();
     await board.flushCapture();
-    if (code === 0 && isWrite(command, rest) && !wroteNothing) {
+    if (code === 0 && isWrite(command, rest, flags) && !wroteNothing) {
+      const writeBoard = command === "decision" ? rest[1] : rest[0];
       try {
-        io.err(syncLine(await syncReport(rest[0], Math.floor(Date.now() / 1000))));
+        io.err(syncLine(await syncReport(writeBoard, Math.floor(Date.now() / 1000))));
       } catch (e) {
         io.err(`saved here; can't tell whether it synced: ${e instanceof Error ? e.message : String(e)}`);
       }

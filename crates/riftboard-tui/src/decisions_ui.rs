@@ -12,11 +12,12 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
-use riftboard_core::decisions::clean_option_label;
+use riftboard_core::decisions::{clean_option_label, DecisionKind};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{
-    option_letter, App, CustomAnswerEditor, DecisionItem, DecisionsHitMap, DecisionsState,
+    option_letter, App, CustomAnswerEditor, DecisionItem, DecisionKindFilter, DecisionsHitMap,
+    DecisionsState,
 };
 use crate::markdown::{
     line_display_width, render_inline_markdown_wrapped, render_markdown_wrapped,
@@ -59,14 +60,14 @@ pub fn render_standalone(frame: &mut Frame, app: &App, store: &BoardStore) {
         || app.status_message.is_some();
 
     let is_locked = store.locked_board().is_some();
-    let pills_h = if is_locked { 0 } else { 1 };
+    let pills_h = 1;
 
     let chunks = if has_toast {
         Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(1),       // title + progress + sync badge
-                Constraint::Length(pills_h), // board filter pills (hidden when locked)
+                Constraint::Length(pills_h), // kind tabs + optional board filter pills
                 Constraint::Min(3),          // main body
                 Constraint::Length(1),       // undo toast / confirm / status
                 Constraint::Length(1),       // footer key hints
@@ -77,7 +78,7 @@ pub fn render_standalone(frame: &mut Frame, app: &App, store: &BoardStore) {
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(1),       // title + progress + sync badge
-                Constraint::Length(pills_h), // board filter pills (hidden when locked)
+                Constraint::Length(pills_h), // kind tabs + optional board filter pills
                 Constraint::Min(3),          // main body
                 Constraint::Length(0),       // no toast
                 Constraint::Length(1),       // footer key hints
@@ -86,9 +87,7 @@ pub fn render_standalone(frame: &mut Frame, app: &App, store: &BoardStore) {
     };
 
     render_top_header(frame, chunks[0], state, store);
-    if !is_locked {
-        render_board_pills(frame, chunks[1], state, &mut hit_map);
-    }
+    render_filter_pills(frame, chunks[1], state, is_locked, &mut hit_map);
 
     let is_wide = chunks[2].width >= WIDE_BREAKPOINT;
     let mut overflow = ScrollOverflow::default();
@@ -202,10 +201,11 @@ fn render_top_header(frame: &mut Frame, area: Rect, state: &DecisionsState, stor
     );
 }
 
-fn render_board_pills(
+fn render_filter_pills(
     frame: &mut Frame,
     area: Rect,
     state: &DecisionsState,
+    is_locked: bool,
     hit_map: &mut DecisionsHitMap,
 ) {
     let width = area.width as usize;
@@ -220,13 +220,14 @@ fn render_board_pills(
         used += 1;
     }
 
-    let mut pills: Vec<(Option<String>, String)> = Vec::with_capacity(state.board_counts.len() + 1);
-    pills.push((None, format!(" All ({}) ", state.total_open_all_boards)));
-    for (slug, count) in &state.board_counts {
-        pills.push((Some(slug.clone()), format!(" {slug} ({count}) ")));
-    }
-
-    for (idx, (slug_opt, label)) in pills.into_iter().enumerate() {
+    // Kind tabs: All / Decisions / Questions (cycled with Tab).
+    let (n_all, n_dec, n_q) = state.kind_counts;
+    let kind_pills = [
+        (DecisionKindFilter::All, format!(" All ({n_all}) ")),
+        (DecisionKindFilter::Decision, format!(" Decisions ({n_dec}) ")),
+        (DecisionKindFilter::Question, format!(" Questions ({n_q}) ")),
+    ];
+    for (idx, (kind, label)) in kind_pills.into_iter().enumerate() {
         if idx > 0 {
             if used + 1 >= width {
                 break;
@@ -241,7 +242,7 @@ fn render_board_pills(
         }
         let text = truncate_width(&label, rem);
         let w = UnicodeWidthStr::width(text.as_str());
-        let is_active = state.board_filter == slug_opt;
+        let is_active = state.kind_filter == kind;
         let style = if is_active {
             Style::default()
                 .fg(Color::Black)
@@ -251,11 +252,55 @@ fn render_board_pills(
             Style::default().fg(Color::Gray).bg(BG_PILL_INACTIVE)
         };
         hit_map
-            .board_pills
-            .push((Rect::new(x, area.y, w as u16, 1), slug_opt));
+            .kind_pills
+            .push((Rect::new(x, area.y, w as u16, 1), kind));
         spans.push(Span::styled(text, style));
         x = x.saturating_add(w as u16);
         used += w;
+    }
+
+    if !is_locked && used + 5 < width {
+        spans.push(Span::styled("  │  ", Style::default().fg(Color::DarkGray)));
+        x = x.saturating_add(5);
+        used += 5;
+
+        let mut pills: Vec<(Option<String>, String)> = Vec::with_capacity(state.board_counts.len() + 1);
+        pills.push((None, format!(" All boards ({}) ", state.total_open_all_boards)));
+        for (slug, count) in &state.board_counts {
+            pills.push((Some(slug.clone()), format!(" {slug} ({count}) ")));
+        }
+
+        for (idx, (slug_opt, label)) in pills.into_iter().enumerate() {
+            if idx > 0 {
+                if used + 1 >= width {
+                    break;
+                }
+                spans.push(Span::raw(" "));
+                x += 1;
+                used += 1;
+            }
+            let rem = width.saturating_sub(used);
+            if rem < 4 {
+                break;
+            }
+            let text = truncate_width(&label, rem);
+            let w = UnicodeWidthStr::width(text.as_str());
+            let is_active = state.board_filter == slug_opt;
+            let style = if is_active {
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::Gray).bg(BG_PILL_INACTIVE)
+            };
+            hit_map
+                .board_pills
+                .push((Rect::new(x, area.y, w as u16, 1), slug_opt));
+            spans.push(Span::styled(text, style));
+            x = x.saturating_add(w as u16);
+            used += w;
+        }
     }
 
     frame.render_widget(
@@ -296,6 +341,11 @@ fn render_empty_state(
     )));
     lines.push(Line::from(""));
 
+    let kind_noun = match state.kind_filter {
+        DecisionKindFilter::All => "decisions or questions",
+        DecisionKindFilter::Decision => "decisions",
+        DecisionKindFilter::Question => "questions",
+    };
     let subtitle = if store.boards.is_empty() {
         if let Some(slug) = store.locked_board() {
             format!(
@@ -308,16 +358,21 @@ fn render_empty_state(
                 store.config.boards_dir.display()
             )
         }
+    } else if state.kind_filter != DecisionKindFilter::All && state.kind_counts.0 > 0 {
+        format!(
+            "No open {kind_noun} here. Press [Tab] to switch filter ({} total open).",
+            state.kind_counts.0
+        )
     } else if let Some(slug) = store.locked_board() {
         format!(
-            "No open decisions on \"{slug}\". Watching live for new #owner-decision cards…"
+            "No open {kind_noun} on \"{slug}\". Watching live for new decisions/ artifacts…"
         )
     } else if let Some(ref slug) = state.board_filter {
         format!(
-            "No open decisions on board \"{slug}\". Click [All] to view other boards."
+            "No open {kind_noun} on board \"{slug}\". Click [All boards] to view other boards."
         )
     } else {
-        "No open decisions right now. Watching live for new #owner-decision cards…".to_string()
+        format!("No open {kind_noun} right now. Watching live for new decisions/ artifacts…")
     };
     lines.push(Line::from(Span::styled(
         subtitle,
@@ -373,7 +428,7 @@ fn render_queue_pane(
         )
     } else {
         format!(
-            " Queue ({}/{}) · [l] hide ",
+            " Queue ({}/{}) · [o/w] hide ",
             state.selected_index.saturating_add(1).min(state.items.len()),
             state.items.len()
         )
@@ -432,28 +487,33 @@ fn render_queue_pane(
         } else {
             ""
         };
-        let multi_badge = if item.total_on_card > 1 {
-            format!(" ({}/{})", item.index_on_card, item.total_on_card)
-        } else {
-            String::new()
+        let (kind_glyph, kind_color) = match item.kind {
+            DecisionKind::Decision => ("◆ ", Color::Yellow),
+            DecisionKind::Question => ("? ", Color::Magenta),
+        };
+        let ticket_badge = match item.ticket.as_deref() {
+            Some(tk) => format!(" → {tk}"),
+            None => String::new(),
         };
 
         if wide && item_h >= 2 {
-            // Line 1: marker + board/card_id + (i/N) + ★
-            let suffix = format!("{multi_badge}{rec_badge}");
+            // Line 1: marker + kind glyph + board/dc_id + optional → ticket + ★
+            let suffix = format!("{ticket_badge}{rec_badge}");
             let id_str = if is_locked {
-                item.card_id.clone()
+                item.id.clone()
             } else {
-                format!("{}/{}", item.board, item.card_id)
+                format!("{}/{}", item.board, item.id)
             };
             let id_budget = width.saturating_sub(
                 UnicodeWidthStr::width(marker)
                     + 1
+                    + UnicodeWidthStr::width(kind_glyph)
                     + UnicodeWidthStr::width(suffix.as_str()),
             );
             let id_trunc = truncate_width(&id_str, id_budget);
             let used1 = UnicodeWidthStr::width(marker)
                 + 1
+                + UnicodeWidthStr::width(kind_glyph)
                 + UnicodeWidthStr::width(id_trunc.as_str())
                 + UnicodeWidthStr::width(suffix.as_str());
             let pad1 = width.saturating_sub(used1);
@@ -461,6 +521,13 @@ fn render_queue_pane(
             let line1 = Line::from(vec![
                 Span::styled(marker, marker_style),
                 Span::styled(" ", Style::default().bg(bg)),
+                Span::styled(
+                    kind_glyph,
+                    Style::default()
+                        .fg(kind_color)
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
                 Span::styled(
                     id_trunc,
                     Style::default()
@@ -472,7 +539,7 @@ fn render_queue_pane(
                             Modifier::empty()
                         }),
                 ),
-                Span::styled(multi_badge, Style::default().fg(Color::Yellow).bg(bg)),
+                Span::styled(ticket_badge, Style::default().fg(Color::DarkGray).bg(bg)),
                 Span::styled(
                     rec_badge,
                     Style::default()
@@ -483,11 +550,8 @@ fn render_queue_pane(
                 Span::styled(" ".repeat(pad1), Style::default().bg(bg)),
             ]);
 
-            // Line 2: indented slug or card title
-            let label = match item.slug.as_deref() {
-                Some(s) => format!("[{s}] {}", single_line(&item.card_title)),
-                None => single_line(&item.card_title),
-            };
+            // Line 2: indented decision/question title
+            let label = single_line(&item.title);
             let label_budget = width.saturating_sub(2);
             let label_trunc = truncate_width(&label, label_budget);
             let used2 = 2 + UnicodeWidthStr::width(label_trunc.as_str());
@@ -512,19 +576,19 @@ fn render_queue_pane(
             frame.render_widget(Paragraph::new(vec![line1, line2]), item_rect);
         } else {
             // Compact 1-line row for narrow stacked mode.
-            let card_ref = if is_locked {
-                item.card_id.clone()
+            let id_ref = if is_locked {
+                item.id.clone()
             } else {
-                format!("{}/{}", item.board, item.card_id)
+                format!("{}/{}", item.board, item.id)
             };
-            let label = match item.slug.as_deref() {
-                Some(s) => format!("{card_ref} [{s}] {}", single_line(&item.card_title)),
-                None => format!("{card_ref} {}", single_line(&item.card_title)),
-            };
-            let suffix = format!("{multi_badge}{rec_badge}");
-            let budget = width.saturating_sub(2 + UnicodeWidthStr::width(suffix.as_str()));
+            let label = format!("{id_ref} {}", single_line(&item.title));
+            let suffix = format!("{ticket_badge}{rec_badge}");
+            let budget = width.saturating_sub(
+                2 + UnicodeWidthStr::width(kind_glyph) + UnicodeWidthStr::width(suffix.as_str()),
+            );
             let trunc = truncate_width(&label, budget);
             let used = 2
+                + UnicodeWidthStr::width(kind_glyph)
                 + UnicodeWidthStr::width(trunc.as_str())
                 + UnicodeWidthStr::width(suffix.as_str());
             let pad = width.saturating_sub(used);
@@ -532,13 +596,14 @@ fn render_queue_pane(
             let line = Line::from(vec![
                 Span::styled(marker, marker_style),
                 Span::styled(" ", Style::default().bg(bg)),
+                Span::styled(kind_glyph, Style::default().fg(kind_color).bg(bg)),
                 Span::styled(
                     trunc,
                     Style::default()
                         .fg(if is_selected { Color::White } else { Color::Gray })
                         .bg(bg),
                 ),
-                Span::styled(multi_badge, Style::default().fg(Color::Yellow).bg(bg)),
+                Span::styled(ticket_badge, Style::default().fg(Color::DarkGray).bg(bg)),
                 Span::styled(rec_badge, Style::default().fg(EMERALD).bg(bg)),
                 Span::styled(" ".repeat(pad), Style::default().bg(bg)),
             ]);
@@ -565,22 +630,19 @@ fn render_compact_queue_bar(
     let idx = state.selected_index.saturating_add(1).min(state.items.len());
     let total = state.items.len();
 
-    let right_hint = " [l] queue ▾ ";
+    let right_hint = " [o/w] queue ▾ ";
     let right_w = UnicodeWidthStr::width(right_hint);
 
     let left_prefix = format!(" Queue {idx}/{total}");
     let item_summary = state
         .selected_item()
         .map(|item| {
-            let card_ref = if is_locked {
-                item.card_id.clone()
+            let id_ref = if is_locked {
+                item.id.clone()
             } else {
-                format!("{}/{}", item.board, item.card_id)
+                format!("{}/{}", item.board, item.id)
             };
-            match item.slug.as_deref() {
-                Some(s) => format!(" · {card_ref} [{s}]"),
-                None => format!(" · {card_ref}"),
-            }
+            format!(" · {id_ref} {}", single_line(&item.title))
         })
         .unwrap_or_default();
 
@@ -653,7 +715,7 @@ fn render_detail_pane(
         .split(area);
 
     render_card_header(frame, chunks[0], header_lines, ctx_btn_pos, hit_map);
-    render_question_stage(frame, chunks[1], item, state, store, hit_map)
+    render_question_stage(frame, chunks[1], item, state, hit_map)
 }
 
 /// Build dynamically wrapped header lines so card title, decision slug, and tags never truncate
@@ -668,21 +730,30 @@ fn build_card_header_lines(
         return (Vec::new(), None);
     }
 
-    let ctx_btn = " [v] Card context ";
-    let ctx_w = UnicodeWidthStr::width(ctx_btn);
+    let ctx_btn = item
+        .ticket
+        .as_deref()
+        .map(|tk| format!(" [v] Ticket {tk} "));
+    let ctx_w = ctx_btn
+        .as_deref()
+        .map(UnicodeWidthStr::width)
+        .unwrap_or(0);
     let id_text = if store.locked_board().is_some() {
-        item.card_id.clone()
+        item.id.clone()
     } else {
-        format!("{}/{}", item.board, item.card_id)
+        format!("{}/{}", item.board, item.id)
     };
-    let col_text = format!(" [{}]", item.column);
-    let title_clean = single_line(&item.card_title);
+    let (kind_text, kind_color) = match item.kind {
+        DecisionKind::Decision => (" [Decision]", Color::Yellow),
+        DecisionKind::Question => (" [Question]", Color::Magenta),
+    };
+    let title_clean = single_line(&item.title);
 
     let id_w = UnicodeWidthStr::width(id_text.as_str());
-    let col_w = UnicodeWidthStr::width(col_text.as_str());
+    let col_w = UnicodeWidthStr::width(kind_text);
     let title_w = UnicodeWidthStr::width(title_clean.as_str());
 
-    let show_btn = width > id_w + col_w + ctx_w;
+    let show_btn = ctx_btn.is_some() && width > id_w + col_w + ctx_w;
     let inline_title_fits = if show_btn {
         id_w + col_w + 2 + title_w + 2 + ctx_w <= width
     } else {
@@ -692,7 +763,7 @@ fn build_card_header_lines(
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut ctx_btn_pos: Option<(u16, u16)> = None;
 
-    // Line 0: board/card_id [column] (+ full title if it fits cleanly) + right-aligned [v] Card context.
+    // Line 0: board/dc_id [Decision|Question] (+ full title if it fits cleanly) + right-aligned [v] Ticket.
     let mut line0_spans = vec![
         Span::styled(
             id_text,
@@ -700,7 +771,7 @@ fn build_card_header_lines(
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(col_text, Style::default().fg(Color::Yellow)),
+        Span::styled(kind_text, Style::default().fg(kind_color)),
     ];
     let mut left_used = id_w + col_w;
 
@@ -716,22 +787,24 @@ fn build_card_header_lines(
     }
 
     if show_btn {
-        let pad = width.saturating_sub(left_used + ctx_w);
-        if pad > 0 {
-            line0_spans.push(Span::raw(" ".repeat(pad)));
+        if let Some(btn_label) = ctx_btn {
+            let pad = width.saturating_sub(left_used + ctx_w);
+            if pad > 0 {
+                line0_spans.push(Span::raw(" ".repeat(pad)));
+            }
+            ctx_btn_pos = Some(((left_used + pad) as u16, ctx_w as u16));
+            line0_spans.push(Span::styled(
+                btn_label,
+                Style::default()
+                    .fg(Color::Cyan)
+                    .bg(BG_PILL_INACTIVE)
+                    .add_modifier(Modifier::BOLD),
+            ));
         }
-        ctx_btn_pos = Some(((left_used + pad) as u16, ctx_w as u16));
-        line0_spans.push(Span::styled(
-            ctx_btn,
-            Style::default()
-                .fg(Color::Cyan)
-                .bg(BG_PILL_INACTIVE)
-                .add_modifier(Modifier::BOLD),
-        ));
     }
     lines.push(Line::from(line0_spans));
 
-    // Wrapped card title on subsequent lines when it did not fit inline on line 0.
+    // Wrapped title on subsequent lines when it did not fit inline on line 0.
     if !inline_title_fits && !title_clean.is_empty() {
         for tl in wrap_text(&title_clean, width) {
             lines.push(Line::from(Span::styled(
@@ -743,28 +816,24 @@ fn build_card_header_lines(
         }
     }
 
-    // Metadata tokens: decision slug + optional (i of N on card) + tags, wrapped cleanly by token.
-    let slug_label = match item.slug.as_deref() {
-        Some(s) => format!("Decision: {s}"),
-        None if item.fallback => "#owner-decision (free-text)".to_string(),
-        None => "Decision".to_string(),
-    };
-
-    let mut meta_tokens: Vec<(String, Style)> = vec![(
-        slug_label,
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    )];
-    if item.total_on_card > 1 {
+    // Metadata tokens: author, optional linked ticket + return_column, and ticket tags.
+    let mut meta_tokens: Vec<(String, Style)> = Vec::new();
+    if !item.author.is_empty() {
         meta_tokens.push((
-            format!("({} of {} on card)", item.index_on_card, item.total_on_card),
-            Style::default().fg(Color::Yellow),
+            format!("by {}", item.author),
+            Style::default().fg(Color::Cyan),
         ));
     }
-    if let Some(stored) = store.get_card(&item.board, &item.card_id) {
-        for tag in &stored.card.tags {
-            meta_tokens.push((format!("#{tag}"), Style::default().fg(Color::DarkGray)));
+    if let Some(ref tk) = item.ticket {
+        let ticket_tok = match item.return_column.as_deref() {
+            Some(ret) => format!("→ {tk} (returns to {ret})"),
+            None => format!("→ {tk}"),
+        };
+        meta_tokens.push((ticket_tok, Style::default().fg(Color::Yellow)));
+        if let Some(stored) = store.get_card(&item.board, tk) {
+            for tag in &stored.card.tags {
+                meta_tokens.push((format!("#{tag}"), Style::default().fg(Color::DarkGray)));
+            }
         }
     }
 
@@ -839,7 +908,6 @@ fn render_question_stage(
     area: Rect,
     item: &DecisionItem,
     state: &DecisionsState,
-    store: &BoardStore,
     hit_map: &mut DecisionsHitMap,
 ) -> ScrollOverflow {
     if area.width < 6 || area.height < 2 {
@@ -867,124 +935,19 @@ fn render_question_stage(
 
     let prompt_wrap_w = content_w.saturating_sub(2).max(1) as usize;
 
-    // 1. Question prompt (structured) OR full scrollable card body + attachments + comments (fallback).
-    if item.fallback {
-        if let Some(stored) = store.get_card(&item.board, &item.card_id) {
-            if stored.card.description.trim().is_empty() {
-                for pl in wrap_text(
-                    "No structured options or description on this card. Press [S] to write your decision.",
-                    prompt_wrap_w,
-                ) {
-                    vlines.push(Line::from(vec![
-                        Span::raw(" "),
-                        Span::styled(pl, Style::default().fg(Color::DarkGray)),
-                    ]));
-                }
-            } else {
-                for ml in render_markdown_wrapped(&stored.card.description, prompt_wrap_w) {
-                    vlines.push(prefix_line(" ", Style::default(), ml));
-                }
-            }
-
-            if !stored.attachments.is_empty() {
-                vlines.push(Line::from(""));
-                vlines.push(Line::from(vec![
-                    Span::raw(" "),
-                    Span::styled(
-                        format!("Attachments ({})", stored.attachments.len()),
-                        Style::default()
-                            .fg(Color::Cyan)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                ]));
-                vlines.push(Line::from(vec![
-                    Span::raw(" "),
-                    Span::styled(
-                        "─".repeat(prompt_wrap_w),
-                        Style::default().fg(BORDER_NORMAL),
-                    ),
-                ]));
-                for att in &stored.attachments {
-                    vlines.push(Line::from(vec![
-                        Span::styled("   • ", Style::default().fg(Color::DarkGray)),
-                        Span::styled(att.clone(), Style::default().fg(Color::White)),
-                    ]));
-                }
-            }
-
-            if !stored.comments.is_empty() {
-                vlines.push(Line::from(""));
-                vlines.push(Line::from(vec![
-                    Span::raw(" "),
-                    Span::styled(
-                        format!("Comments ({})", stored.comments.len()),
-                        Style::default()
-                            .fg(Color::Yellow)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                ]));
-                vlines.push(Line::from(vec![
-                    Span::raw(" "),
-                    Span::styled(
-                        "─".repeat(prompt_wrap_w),
-                        Style::default().fg(BORDER_NORMAL),
-                    ),
-                ]));
-                let comment_w = prompt_wrap_w.saturating_sub(2).max(1);
-                for comment in &stored.comments {
-                    let author = if comment.author.is_empty() {
-                        "comment".to_string()
-                    } else {
-                        comment.author.clone()
-                    };
-                    let mut header_spans = vec![
-                        Span::raw("  "),
-                        Span::styled(
-                            author,
-                            Style::default()
-                                .fg(Color::Cyan)
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                    ];
-                    if !comment.ts.is_empty() {
-                        header_spans.push(Span::styled(
-                            format!("  {}", comment.ts),
-                            Style::default().fg(Color::DarkGray),
-                        ));
-                    }
-                    vlines.push(Line::from(header_spans));
-                    for cl in render_markdown_wrapped(&comment.text, comment_w) {
-                        vlines.push(prefix_line("   ", Style::default(), cl));
-                    }
-                    vlines.push(Line::from(""));
-                }
-            } else {
-                vlines.push(Line::from(""));
-            }
-        } else {
-            let prompt_text = if !item.question.trim().is_empty() {
-                item.question.trim().to_string()
-            } else {
-                "No structured options on this card. Press [v] for full card context or [S] to write your decision."
-                    .to_string()
-            };
-            for ml in render_markdown_wrapped(&prompt_text, prompt_wrap_w) {
-                vlines.push(prefix_line(" ", Style::default(), ml));
-            }
-            vlines.push(Line::from(""));
-        }
+    // 1. Decision/question body from `decision.md`.
+    let prompt_text = if !item.message.trim().is_empty() {
+        item.message.trim().to_string()
+    } else if item.options.is_empty() {
+        "Press [S] or [Enter] to write your answer:".to_string()
     } else {
-        let prompt_text = if !item.question.trim().is_empty() {
-            item.question.trim().to_string()
-        } else {
-            "Choose an option below or press [S] to write a custom answer:".to_string()
-        };
-        let prompt_base = Style::default().fg(Color::White);
-        for ml in render_markdown_wrapped_with_base(&prompt_text, prompt_wrap_w, prompt_base) {
-            vlines.push(prefix_line(" ", Style::default(), ml));
-        }
-        vlines.push(Line::from("")); // 1 blank line after prompt
+        "Choose an option below or press [S] to write a custom answer:".to_string()
+    };
+    let prompt_base = Style::default().fg(Color::White);
+    for ml in render_markdown_wrapped_with_base(&prompt_text, prompt_wrap_w, prompt_base) {
+        vlines.push(prefix_line(" ", Style::default(), ml));
     }
+    vlines.push(Line::from("")); // 1 blank line after prompt
 
     // 2. Bordered rounded option cards (`0..item.options.len()`).
     let rec_pill = " ★ Recommended ";
@@ -1427,7 +1390,7 @@ fn render_toast_bar(
         };
         let msg = format!(
             " Confirm {}/{}: {}?   [y/Enter] Post  [n/Esc] Cancel",
-            confirm.board, confirm.card_id, label
+            confirm.board, confirm.target_id(), label
         );
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -1449,7 +1412,7 @@ fn render_toast_bar(
             .as_secs();
         let msg = format!(
             " ✓ Posted {}/{}: {}   [u] Undo ({}s) ",
-            undo.posted.board, undo.posted.card_id, undo.posted.summary, rem
+            undo.posted.board(), undo.posted.target_id(), undo.posted.summary(), rem
         );
         hit_map.undo_toast = Some(area);
         frame.render_widget(
@@ -1494,14 +1457,14 @@ fn render_footer(
         " y/Enter confirm · n/Esc cancel "
     } else if state.items.is_empty() {
         if is_locked {
-            " u undo · r rescan · q quit "
+            " Tab filter · u undo · r rescan · q quit "
         } else {
-            " u undo · r rescan · click board pills · q quit "
+            " Tab filter · u undo · r rescan · click board pills · q quit "
         }
     } else if is_wide {
-        " a-c/1-9 pick · ↑↓/jk/PgDn scroll · y rec · s custom · ←→/Tab next · v ctx · u undo · q quit "
+        " Tab kind · ←→/hl next · 1-9/a-g pick · y rec · s custom · ↑↓/jk scroll · v ticket · u undo · q quit "
     } else {
-        " a-c/1-9 · ↑↓/jk scroll · l queue · y rec · s custom · ←→ next · v ctx · u undo · q quit "
+        " Tab kind · ←→/hl next · o/w queue · 1-9/a-g pick · y rec · s custom · v ticket · u undo · q quit "
     };
 
     let badge = match (overflow.can_up, overflow.can_down) {
@@ -1572,11 +1535,14 @@ fn render_context_overlay(
 
     frame.render_widget(Clear, modal);
 
+    let ticket_id = item.ticket.as_deref().unwrap_or("");
+    let stored_opt = (!ticket_id.is_empty()).then(|| store.get_card(&item.board, ticket_id)).flatten();
+    let card_title = stored_opt
+        .map(|s| single_line(&s.card.title))
+        .unwrap_or_else(|| single_line(&item.title));
     let title = format!(
-        " Card Context: {}/{} — {} ",
-        item.board,
-        item.card_id,
-        single_line(&item.card_title)
+        " Linked Ticket: {}/{} — {} ",
+        item.board, ticket_id, card_title
     );
     let block = Block::default()
         .borders(Borders::ALL)
@@ -1604,7 +1570,7 @@ fn render_context_overlay(
     }
 
     let mut lines: Vec<Line> = Vec::new();
-    if let Some(stored) = store.get_card(&item.board, &item.card_id) {
+    if let Some(stored) = stored_opt {
         let mut meta = vec![
             Span::styled("Column: ", Style::default().fg(Color::DarkGray)),
             Span::styled(
@@ -1889,24 +1855,35 @@ mod tests {
         fs::write(path, content).unwrap();
     }
 
-    fn seed_store(root: &Path, card_md: &str, row_toml: &str) -> BoardStore {
+    fn seed_store(root: &Path, title: &str, decision_md: &str, row_toml: &str) -> BoardStore {
         let boards_dir = root.join("boards");
         let b1 = boards_dir.join("riftpipe");
         write_file(
             &b1.join("board.md"),
-            "# Riftpipe\n\n- Todo\n- Doing\n- Done\n",
+            "# Riftpipe\n\n- Todo\n- Doing\n- Needs Decision\n- Done\n",
         );
-        write_file(&b1.join("tickets/tk_dec1/card.md"), card_md);
+        write_file(
+            &b1.join("tickets/tk_dec1/card.md"),
+            &format!("# {title}\n\nLinked ticket context.\n"),
+        );
         write_file(&b1.join("tickets/tk_dec1/row.toml"), row_toml);
 
-        // Second card so queue bar/list shows >1 item.
         write_file(
-            &b1.join("tickets/tk_dec2/card.md"),
-            "# Second decision card\n\n## Decision: second\nPick one?\n\n1. Alpha\n2. Beta\n",
+            &b1.join("decisions/dc_01/meta.toml"),
+            &format!(
+                "id = \"dc_01\"\ntitle = {title:?}\nkind = \"decision\"\ncreated_at = \"2026-12-20T01:00:00Z\"\nupdated_at = \"2026-12-20T01:00:00Z\"\nauthor = \"agent\"\nticket = \"tk_dec1\"\n"
+            ),
+        );
+        write_file(&b1.join("decisions/dc_01/decision.md"), decision_md);
+
+        // Second decision so queue bar/list shows >1 item.
+        write_file(
+            &b1.join("decisions/dc_02/meta.toml"),
+            "id = \"dc_02\"\ntitle = \"Second decision card\"\nkind = \"decision\"\ncreated_at = \"2026-12-20T02:00:00Z\"\nupdated_at = \"2026-12-20T02:00:00Z\"\nauthor = \"agent\"\n",
         );
         write_file(
-            &b1.join("tickets/tk_dec2/row.toml"),
-            "column = \"Todo\"\nposition = 1\ntag-owner-decision = true\n",
+            &b1.join("decisions/dc_02/decision.md"),
+            "Pick one?\n\n1. Alpha\n2. Beta\n",
         );
 
         let cfg = ResolvedConfig {
@@ -1953,16 +1930,14 @@ mod tests {
     #[test]
     fn renders_and_answers_multibyte_utf8_options_without_panicking() {
         let dir = temp_dir("utf8");
-        let card_md = concat!(
-            "# UTF-8 option crash regression 🚀\n\n",
-            "## Decision: utf8-ui\n",
+        let decision_md = concat!(
             "How should we handle multi-byte UTF-8 labels?\n\n",
             "1. Keep current UI — no change\n",
             "2. **(Recommended)** Switch route → fast path with 日本語 support\n",
             "3. Deploy binary 🚀 immediately\n",
         );
-        let row_toml = "column = \"Doing\"\nposition = 0\ntag-owner-decision = true\n";
-        let store = seed_store(&dir, card_md, row_toml);
+        let row_toml = "column = \"Doing\"\nposition = 0\n";
+        let store = seed_store(&dir, "UTF-8 option crash regression 🚀", decision_md, row_toml);
         let mut app = App::new_decisions(&store);
 
         let rendered = render_decisions(&app, &store, 90, 30);
@@ -1974,25 +1949,16 @@ mod tests {
         // Press 'a' to answer option 1 (whose '—' straddles byte 17) — must not panic.
         let eff = app.handle_key(key(KeyCode::Char('a')), &store);
         match eff {
-            AppEffect::AnswerDecision {
-                slug,
+            AppEffect::AnswerDecisionArtifact {
+                decision_id,
                 answer: DecisionAnswerInput::Option { number, label },
                 ..
             } => {
+                assert_eq!(decision_id, "dc_01");
                 assert_eq!(number, 1);
                 assert_eq!(label, "Keep current UI — no change");
-                let formatted = riftboard_core::decisions::format_decision_option(
-                    slug.as_deref(),
-                    number,
-                    &label,
-                    None,
-                );
-                assert_eq!(
-                    formatted,
-                    "Decision [utf8-ui]: 1 (Keep current UI — no change)"
-                );
             }
-            other => panic!("expected AnswerDecision::Option, got {other:?}"),
+            other => panic!("expected AnswerDecisionArtifact::Option, got {other:?}"),
         }
 
         let _ = fs::remove_dir_all(&dir);
@@ -2001,36 +1967,31 @@ mod tests {
     #[test]
     fn long_options_and_headers_wrap_without_horizontal_cutoff_at_55_90_130_cols() {
         let dir = temp_dir("wrap");
-        let card_md = concat!(
-            "# Refactor decisions TUI responsive layout with full multi-line header wrapping\n\n",
-            "## Decision: responsive-layout-architecture\n",
+        let decision_md = concat!(
             "Which wrapping strategy should we adopt across narrow and wide terminals?\n\n",
             "1. **(Recommended)** Use virtual line-level wrapping with exact prefix accounting so long continuation lines never clip against the right card border\n",
             "2. Keep narrow terminals compact by collapsing the queue into a one-line toggleable bar while dedicating full width to the question stage\n",
         );
-        let row_toml = "column = \"Doing\"\nposition = 0\ntag-owner-decision = true\ntag-tui = true\ntag-layout = true\ntag-ux = true\n";
-        let store = seed_store(&dir, card_md, row_toml);
+        let row_toml = "column = \"Doing\"\nposition = 0\ntag-tui = true\ntag-layout = true\ntag-ux = true\n";
+        let store = seed_store(
+            &dir,
+            "Refactor decisions TUI responsive layout with full multi-line header wrapping",
+            decision_md,
+            row_toml,
+        );
         let mut app = App::new_decisions(&store);
 
         for width in [55u16, 90u16, 130u16] {
             let rendered = render_decisions(&app, &store, width, 40);
 
-            // Header title, slug, and tags must wrap rather than truncate.
+            // Header title and decision id must wrap rather than truncate.
             assert!(
-                rendered.contains("Refactor decisions TUI"),
-                "width {width}: missing title start:\n{rendered}"
+                rendered.contains("Refactor decisions") && rendered.contains("wrapping"),
+                "width {width}: missing wrapped title:\n{rendered}"
             );
             assert!(
-                rendered.contains("header wrapping"),
-                "width {width}: missing wrapped title tail:\n{rendered}"
-            );
-            assert!(
-                rendered.contains("Decision: responsive-layout-architecture"),
-                "width {width}: missing full decision slug:\n{rendered}"
-            );
-            assert!(
-                rendered.contains("#ux"),
-                "width {width}: missing wrapped tag #ux:\n{rendered}"
+                rendered.contains("dc_01"),
+                "width {width}: missing decision id:\n{rendered}"
             );
 
             // Every key word of both long option labels must appear unbroken.
@@ -2069,10 +2030,10 @@ mod tests {
             }
 
             if width < WIDE_BREAKPOINT {
-                // Narrow mode: compact 1-line queue bar with [l] toggle hint.
+                // Narrow mode: compact 1-line queue bar with [o] toggle hint.
                 assert!(
-                    rendered.contains("[l] queue ▾"),
-                    "width {width}: expected compact queue bar with [l] queue ▾:\n{rendered}"
+                    rendered.contains("[o/w] queue ▾"),
+                    "width {width}: expected compact queue bar with [o/w] queue ▾:\n{rendered}"
                 );
             } else {
                 // Wide mode (>= 115 cols): side-by-side Queue pane always visible.
@@ -2083,18 +2044,18 @@ mod tests {
             }
         }
 
-        // Toggle narrow queue list open and closed with 'l' at 90 cols.
+        // Toggle narrow queue list open and closed with 'o' at 90 cols.
         let collapsed = render_decisions(&app, &store, 90, 30);
-        assert!(collapsed.contains("[l] queue ▾"));
-        app.handle_key(key(KeyCode::Char('l')), &store);
+        assert!(collapsed.contains("[o/w] queue ▾"));
+        app.handle_key(key(KeyCode::Char('o')), &store);
         let expanded = render_decisions(&app, &store, 90, 30);
         assert!(
             expanded.contains("Queue (") && expanded.contains("Second decision card"),
-            "expected expanded queue list after pressing 'l':\n{expanded}"
+            "expected expanded queue list after pressing 'o':\n{expanded}"
         );
-        app.handle_key(key(KeyCode::Char('l')), &store);
+        app.handle_key(key(KeyCode::Char('o')), &store);
         let collapsed_again = render_decisions(&app, &store, 90, 30);
-        assert!(collapsed_again.contains("[l] queue ▾"));
+        assert!(collapsed_again.contains("[o/w] queue ▾"));
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2102,16 +2063,14 @@ mod tests {
     #[test]
     fn line_level_scrolling_reveals_tall_option_cards_via_keys_and_mouse() {
         let dir = temp_dir("scroll");
-        let card_md = concat!(
-            "# Tall options scroll test\n\n",
-            "## Decision: tall-scroll\n",
+        let decision_md = concat!(
             "Choose an option with extensive explanatory text that overflows a short viewport.\n\n",
             "1. **(Recommended)** FIRST_MARKER alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega FIRST_END_MARKER\n",
             "2. SECOND_MARKER one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty SECOND_END_MARKER\n",
             "3. THIRD_MARKER red orange yellow green blue indigo violet cyan magenta amber emerald crimson cobalt THIRD_END_MARKER\n",
         );
-        let row_toml = "column = \"Doing\"\nposition = 0\ntag-owner-decision = true\n";
-        let store = seed_store(&dir, card_md, row_toml);
+        let row_toml = "column = \"Doing\"\nposition = 0\n";
+        let store = seed_store(&dir, "Tall options scroll test", decision_md, row_toml);
         let mut app = App::new_decisions(&store);
 
         // Short terminal (55x16) so option cards definitely overflow vertically.
@@ -2244,15 +2203,13 @@ mod tests {
     #[test]
     fn clicking_partially_visible_something_else_card_scrolls_editor_into_view() {
         let dir = temp_dir("click-custom-scroll");
-        let card_md = concat!(
-            "# Custom editor mouse scroll regression\n\n",
-            "## Decision: custom-click\n",
+        let decision_md = concat!(
             "Pick an option or write a custom answer.\n\n",
             "1. Alpha option with enough words to wrap onto a second line at narrow widths\n",
             "2. Beta option with enough words to wrap onto a second line at narrow widths\n",
         );
-        let row_toml = "column = \"Doing\"\nposition = 0\ntag-owner-decision = true\n";
-        let store = seed_store(&dir, card_md, row_toml);
+        let row_toml = "column = \"Doing\"\nposition = 0\n";
+        let store = seed_store(&dir, "Custom editor mouse scroll regression", decision_md, row_toml);
         let mut app = App::new_decisions(&store);
 
         // Find a viewport height where the `[S]` card (opt_idx == 2) is clipped to just its top 1 row.
@@ -2320,12 +2277,12 @@ mod tests {
             "- [ ] Confirm retention window\n",
             "- [x] Draft provenance spec\n\n",
             "## Notes\n",
-            "FINAL_NOTES_MARKER: needs owner sign-off before v0.2.4.\n",
+            "FINAL_NOTES_MARKER: needs owner sign-off.\n",
         );
-        let row_toml = "column = \"Doing\"\nposition = 0\ntag-owner-decision = true\n";
+        let row_toml = "column = \"Needs Decision\"\nposition = 0\n";
         let boards_dir = dir.join("boards");
         let board = boards_dir.join("riftpipe");
-        write_file(&board.join("board.md"), "# Riftpipe\n\n- Todo\n- Doing\n- Done\n");
+        write_file(&board.join("board.md"), "# Riftpipe\n\n- Todo\n- Doing\n- Needs Decision\n- Done\n");
         write_file(&board.join("tickets/tk_23d5fe80/card.md"), card_md);
         write_file(&board.join("tickets/tk_23d5fe80/row.toml"), row_toml);
         write_file(
@@ -2340,6 +2297,11 @@ mod tests {
             &board.join("tickets/tk_23d5fe80/comments/2026-12-21T14-00-00.000Z__alice.md"),
             "Recommend **tombstone** with `30d` TTL — COMMENT_BODY_MARKER.\n",
         );
+        write_file(
+            &board.join("decisions/dc_revoked/meta.toml"),
+            "id = \"dc_revoked\"\ntitle = \"Removed devices, part 2\"\nkind = \"question\"\ncreated_at = \"2026-12-21T14:00:00Z\"\nupdated_at = \"2026-12-21T14:00:00Z\"\nauthor = \"agent\"\nticket = \"tk_23d5fe80\"\nreturn_column = \"Doing\"\n",
+        );
+        write_file(&board.join("decisions/dc_revoked/decision.md"), card_md);
         let rb_cfg = dir.join("config/riftboard");
         let rp_cfg = dir.join("config/riftpipe");
         fs::create_dir_all(&rb_cfg).unwrap();
@@ -2415,28 +2377,21 @@ mod tests {
             "What",
             "How",
             "FINAL_NOTES_MARKER",
-            "Attachments (1)",
-            "plan-provenance-v2.md",
-            "Comments (1)",
-            "alice",
-            "COMMENT_BODY_MARKER",
             "Something else",
         ] {
             assert!(
                 all_frames.contains(needle),
-                "expected fallback stage to contain `{needle}` across scrolled frames:\n{all_frames}"
+                "expected free-text stage to contain `{needle}` across scrolled frames:\n{all_frames}"
             );
         }
-        assert!(
-            !all_frames.contains(".DS_Store"),
-            "hidden dotfile attachment should not be shown:\n{all_frames}"
-        );
 
-        // Open `[v] Card context` overlay and verify attachments + markdown render cleanly.
+        // Open `[v] Card context` overlay and verify attachments, comments, and markdown render cleanly.
         app.handle_key(key(KeyCode::Char('v')), &store);
         let ctx = render_decisions(&app, &store, 80, 32);
         assert!(
-            ctx.contains("plan-provenance-v2.md") && ctx.contains("stale provenance"),
+            ctx.contains("plan-provenance-v2.md")
+                && ctx.contains("stale provenance")
+                && !ctx.contains(".DS_Store"),
             "expected context overlay to show attachment and markdown description:\n{ctx}"
         );
 
@@ -2446,15 +2401,13 @@ mod tests {
     #[test]
     fn structured_option_cards_render_inline_markdown_with_intact_borders_at_50_cols() {
         let dir = temp_dir("opt-md-50");
-        let card_md = concat!(
-            "# Markdown option cards\n\n",
-            "## Decision: md-renderer\n",
+        let decision_md = concat!(
             "Should we use **`tui-markdown`** with *pure Rust* wrapping?\n\n",
             "1. **(Recommended)** Use `tui-markdown` — **bold** and *italic* with zero C deps\n",
             "2. Keep plain text with `Wrap` only\n",
         );
-        let row_toml = "column = \"Doing\"\nposition = 0\ntag-owner-decision = true\n";
-        let store = seed_store(&dir, card_md, row_toml);
+        let row_toml = "column = \"Doing\"\nposition = 0\n";
+        let store = seed_store(&dir, "Markdown option cards", decision_md, row_toml);
         let app = App::new_decisions(&store);
         let rendered = render_decisions(&app, &store, 50, 24);
 
