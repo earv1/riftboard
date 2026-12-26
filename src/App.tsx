@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack, For, Match, Show, Switch } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import {
   cleanLeftovers,
@@ -111,6 +111,13 @@ import {
   isArchived,
   rowProblemText,
   UNKNOWN_COLUMN,
+  listDecisions,
+  isDecisionPath,
+  openDecisionsByTicket,
+  decisionsForTicket,
+  parseDecisionsParam,
+  decisionsSearch,
+  type Decision,
 } from "./api.ts";
 import { archiveSearch, parseArchiveParam } from "./archive.ts";
 import { nextRowMissingDue, rowMissingShown, type RowMissingSince, trackRowMissing } from "./rowGrace.ts";
@@ -151,6 +158,7 @@ import {
   type ShortcutAction,
 } from "./settings/index.tsx";
 import { ArchivePage } from "./ArchivePage.tsx";
+import { DecisionsPage } from "./DecisionsPage.tsx";
 import { restoreMessage } from "./quarantine.ts";
 import { isCanvasPath } from "./sketch/index.tsx";
 import { CardDetail, SubtaskProgressBar } from "./cardDetail/index.tsx";
@@ -347,8 +355,34 @@ export function App() {
   };
   // The archive page (`archive=1` in the URL): replaces the columns of the board view.
   const [archiveOpen, setArchiveOpen] = createSignal(parseArchiveParam(location.search));
+  // The decisions page (`decisions=1` or `decisions=<dc_id>` in the URL): replaces the columns of the board view.
+  const [decisionsRoute, setDecisionsRoute] = createSignal(parseDecisionsParam(location.search));
+  const decisionsOpen = () => decisionsRoute().open;
+  const decisionsFocusId = () => decisionsRoute().id;
+  const [decisions, setDecisions] = createSignal<Decision[]>([]);
+  const [decisionsLoaded, setDecisionsLoaded] = createSignal(false);
+  let decisionsSeq = 0;
+  const refreshDecisions = async (slug = liveBoard()?.slug ?? null) => {
+    const n = ++decisionsSeq;
+    if (!slug) {
+      setDecisions([]);
+      setDecisionsLoaded(true);
+      return;
+    }
+    try {
+      const list = await listDecisions(slug);
+      if (n !== decisionsSeq) return;
+      setDecisions(list);
+      setDecisionsLoaded(true);
+    } catch {
+      if (n !== decisionsSeq) return;
+      setDecisionsLoaded(true);
+    }
+  };
+  const openDecisionsCount = createMemo(() => decisions().filter((d) => d.status === "open").length);
+  const openByTicket = createMemo(() => openDecisionsByTicket(decisions()));
   const archiveUrl = (open: boolean) => {
-    const search = filterSearch(archiveSearch(cardSearch(location.search, null), open), viewFilter());
+    const search = filterSearch(decisionsSearch(archiveSearch(cardSearch(location.search, null), open), false), viewFilter());
     return location.pathname + search + keptHash();
   };
   /** Open (a new history entry) or close (rewrites the entry) the archive page; closes the drawer. */
@@ -357,9 +391,29 @@ export function App() {
     flushFilterUrl();
     setOpen(null);
     pendingCard = null;
+    setDecisionsRoute({ open: false, id: null });
     setArchiveOpen(open);
     const url = archiveUrl(open);
     if (open) history.pushState(null, "", url);
+    else history.replaceState(null, "", url);
+  };
+  const decisionsUrl = (state: boolean | string) => {
+    const search = filterSearch(decisionsSearch(archiveSearch(cardSearch(location.search, null), false), state), viewFilter());
+    return location.pathname + search + keptHash();
+  };
+  /** Open (a new history entry) or close (rewrites the entry) the decisions page; closes the drawer and archive. */
+  const showDecisions = (state: boolean | string) => {
+    const nextOpen = state !== false;
+    const nextId = typeof state === "string" && state.trim() !== "" ? state.trim() : null;
+    if (!nextOpen && hasIncomingInvite()) return;
+    if (nextOpen === decisionsOpen() && nextId === decisionsFocusId()) return;
+    flushFilterUrl();
+    setOpen(null);
+    pendingCard = null;
+    setArchiveOpen(false);
+    setDecisionsRoute({ open: nextOpen, id: nextId });
+    const url = decisionsUrl(state);
+    if (nextOpen) history.pushState(null, "", url);
     else history.replaceState(null, "", url);
   };
   const [detailTick, setDetailTick] = createSignal(0);
@@ -1073,6 +1127,7 @@ export function App() {
       setBoard("archived", v.kind === "board" ? (boards[0]?.archived ?? 0) : 0);
       setBoard("liveColumns", { topic: lv.topic, hasBoardMd: boards.find((b) => b.project === lv.slug)?.hasBoardMd ?? false, caughtUp });
       setBoard("loaded", true);
+      void refreshDecisions(lv.slug);
       // The tiles' staleness reads the history store: start it once a board has painted (not
       // before one is live: reading the log would open a tree).
       if (!historyStarted) {
@@ -1127,10 +1182,11 @@ export function App() {
     void flushCapture();
     setBoardLinkNotice(null);
     flushFilterUrl();
-    history.pushState(null, "", location.pathname + filterSearch(archiveSearch(cardSearch(viewSearch(location.search, next), null), false), NO_FILTER) + keptHash());
+    history.pushState(null, "", location.pathname + filterSearch(decisionsSearch(archiveSearch(cardSearch(viewSearch(location.search, next), null), false), false), NO_FILTER) + keptHash());
     filterFromUrl(); // another view starts unfiltered; Back brings this one's filter back
     setView(next);
     setArchiveOpen(false);
+    setDecisionsRoute({ open: false, id: null });
     setOpen(null);
     pendingCard = null;
     void refresh();
@@ -1610,6 +1666,7 @@ export function App() {
   const applyRoute = async (route: BoardRoute) => {
     setStartError("");
     setArchiveOpen(parseArchiveParam(location.search));
+    setDecisionsRoute(parseDecisionsParam(location.search));
     setOpen(null);
     pendingCard = null;
     setBoardLinkNotice(null);
@@ -1692,6 +1749,10 @@ export function App() {
     // Live sketch strokes rewrite a canvas log up to 20×/s; the Sketch watches those itself.
     watch((path) => {
       if (isEventLogPath(path) || isCanvasPath(path)) return;
+      if (isDecisionPath(path)) {
+        void refreshDecisions();
+        return;
+      }
       void reload.changed(path);
     });
 
@@ -1896,8 +1957,10 @@ export function App() {
   );
   /** The archive page is shown in place of the columns (it has its own search). */
   const archiveShown = () => archiveOpen() && view().kind === "board" && liveBoard() !== null && !noAccess();
+  /** The decisions page is shown in place of the columns. */
+  const decisionsShown = () => decisionsOpen() && view().kind === "board" && liveBoard() !== null && !noAccess();
   /** The board search is there whenever the columns show cards. */
-  const boardSearchShown = () => liveBoard() !== null && !noAccess() && !archiveShown();
+  const boardSearchShown = () => liveBoard() !== null && !noAccess() && !archiveShown() && !decisionsShown();
 
   // Drop a card into a column: move it (and append to the bottom of that column).
   const moveToColumn = async (key: string, col: string) => {
@@ -2142,6 +2205,24 @@ export function App() {
           </Show>
         </div>
       </Show>
+      <Show when={!card.readonly && card.project === liveBoard()?.slug ? openByTicket().get(card.id) : undefined}>
+        {(list) => (
+          <div class="card-decisions">
+            <a
+              class="decision-badge"
+              href={decisionsUrl(list()[0].meta.id)}
+              title={list().length === 1 ? `Open decision: ${list()[0].meta.title}` : `${list().length} open decisions`}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                showDecisions(list()[0].meta.id);
+              }}
+            >
+              Needs Decision{list().length > 1 ? ` (${list().length})` : ""}
+            </a>
+          </div>
+        )}
+      </Show>
       <Show when={card.tags.length > 0 || card.assignee !== null}>
         <div class="card-tags">
           <Show when={card.assignee}>
@@ -2237,6 +2318,20 @@ export function App() {
         <div class="topbar-actions">
           <Show when={view().kind === "board" && liveBoard() !== null && !readOnly()}>
             <button class="rename-board" title="Rename this board (every device sees the new name)" onClick={() => void renameCurrent()}>Rename</button>
+          </Show>
+          <Show when={view().kind === "board" && liveBoard() !== null && !noAccess()}>
+            <a
+              classList={{ "decisions-toggle": true, active: decisionsShown(), "has-open": openDecisionsCount() > 0 }}
+              href={decisionsUrl(!decisionsShown())}
+              title="Decisions & open questions"
+              aria-current={decisionsShown() ? "page" : undefined}
+              onClick={(e) => {
+                e.preventDefault();
+                showDecisions(!decisionsShown());
+              }}
+            >
+              Decisions{openDecisionsCount() > 0 ? ` (${openDecisionsCount()})` : ""}
+            </a>
           </Show>
           <Show when={liveBoard() !== null}>
             <button class="share-btn" title="Share this board: copy its invite link and set who can open it" onClick={openShare}>
@@ -2891,8 +2986,7 @@ export function App() {
           </Show>
         </div>
       </Show>
-      <Show
-        when={archiveShown()}
+      <Switch
         fallback={
       <main classList={{ columns: true, "with-activity": showActivity() }}>
         <Show when={!noAccess() && unknownCards().length > 0}>
@@ -3044,16 +3138,39 @@ export function App() {
       </main>
         }
       >
-        <ArchivePage
-          project={liveBoard()?.slug ?? ""}
-          readOnly={readOnly}
-          withActivity={showActivity}
-          onBack={() => showArchive(false)}
-          onChanged={() => void refresh()}
-          onOpen={(id) => showCard({ project: liveBoard()?.slug ?? "", id })}
-          cardHref={(id) => location.pathname + cardSearch(location.search, { project: liveBoard()?.slug ?? "", id }) + keptHash()}
-        />
-      </Show>
+        <Match when={archiveShown()}>
+          <ArchivePage
+            project={liveBoard()?.slug ?? ""}
+            readOnly={readOnly}
+            withActivity={showActivity}
+            onBack={() => showArchive(false)}
+            onChanged={() => void refresh()}
+            onOpen={(id) => showCard({ project: liveBoard()?.slug ?? "", id })}
+            cardHref={(id) => location.pathname + cardSearch(location.search, { project: liveBoard()?.slug ?? "", id }) + keptHash()}
+          />
+        </Match>
+        <Match when={decisionsShown()}>
+          <DecisionsPage
+            project={liveBoard()?.slug ?? ""}
+            decisions={decisions}
+            loaded={decisionsLoaded}
+            cards={() => board.cards.filter((c) => c.project === liveBoard()?.slug)}
+            readOnly={readOnly}
+            withActivity={showActivity}
+            author={() => savedDeviceName().trim() || "web"}
+            focusedId={decisionsFocusId}
+            links={{
+              repo: board.repoOf[liveBoard()?.slug ?? ""] ?? null,
+              cardHref: (id) => location.pathname + cardSearch(location.search, { project: liveBoard()?.slug ?? "", id }) + keptHash(),
+              openCard: (id) => showCard({ project: liveBoard()?.slug ?? "", id }),
+            }}
+            onBack={() => showDecisions(false)}
+            onChanged={() => { void refreshDecisions(); void refresh(); }}
+            onOpenCard={(id) => showCard({ project: liveBoard()?.slug ?? "", id })}
+            cardHref={(id) => location.pathname + cardSearch(location.search, { project: liveBoard()?.slug ?? "", id }) + keptHash()}
+          />
+        </Match>
+      </Switch>
       <Show when={showActivity()}>
         <ActivityPanel
           viewer={viewer}
@@ -3084,6 +3201,9 @@ export function App() {
           }}
           shareLink={wsMode ? undefined : () => cardInviteLink(c.project, c.id, titleOf(c.id))}
           assigneeChoices={() => assigneeChoices(projects().map((p) => p.title))}
+          decisions={() => (c.project === liveBoard()?.slug ? decisionsForTicket(decisions(), c.id) : [])}
+          onOpenDecision={(dcId) => showDecisions(dcId)}
+          decisionHref={(dcId) => decisionsUrl(dcId)}
         />}
       </Show>
     </Show>

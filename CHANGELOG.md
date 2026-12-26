@@ -5,6 +5,13 @@ All notable changes to riftboard are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-26
+
+### Added
+- Web UI: first-class `decisions/<dc_id>/` support in `src/decisions.ts`, `src/boardCore.ts`, `src/board.ts`, and `src/api.ts` with live sync reactivity, auto-move to `Needs Decision` on linked create, and auto-return to `return_column` when the last open decision on a ticket is answered (`riftpipe/tk_2daa9c66`).
+- Web UI: dedicated **Decisions** view (`?decisions=1` / `?decisions=<dc_id>`) with open count badge (`Decisions (N)`), status (`Open`/`Answered`) and kind (`All`/`Decisions`/`Questions`) filters, markdown-rendered body, numbered options with `**(Recommended)**` highlighted for one-click selection, free-text answer input, clickable linked ticket chip, and decision/question creation form (`riftpipe/tk_2daa9c66`).
+- Web UI: clickable `Needs Decision` badge on Kanban board cards and linked **Decisions** (open + answered) section in the card detail modal (`riftpipe/tk_2daa9c66`).
+
 ## [0.3.0] - 2026-12-26
 
 ### Added

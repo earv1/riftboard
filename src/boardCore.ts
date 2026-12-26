@@ -41,6 +41,61 @@ import { measured } from "./perfTrace.ts";
 import { mapLimited } from "./mapLimited.ts";
 import { commentFiles, isDoingColumn, isStartedComment, workerFrom } from "./worker.ts";
 import { addColumnTo, checkDoneKept, cleanColumnName, moveColumnIn, removeColumnFrom, renameColumnIn, replaceBoardColumns } from "./columnEdit.ts";
+import {
+  DECISIONS_DIR,
+  DECISION_META_FILE,
+  NEEDS_DECISION_COLUMN,
+  ensureNeedsDecisionColumn,
+  formatDecisionAnswerOption,
+  formatDecisionAnswerText,
+  isNeedsDecisionColumn,
+  listDecisions as listDecisionFiles,
+  loadDecision,
+  newDecisionId,
+  renderDecisionMd,
+  renderDecisionMeta,
+  shouldAutoReturnTicket,
+  writeDecisionAnswer,
+  writeDecisionFiles,
+  type Decision,
+  type DecisionAnswer,
+  type DecisionKind,
+  type DecisionMeta,
+} from "./decisions.ts";
+
+/** Input for creating a first-class decision or open question under `decisions/<dc_id>/`. */
+export interface CreateDecisionInput {
+  title: string;
+  kind?: DecisionKind;
+  message?: string;
+  options?: string[];
+  recommended?: number;
+  author: string;
+  ticket?: string;
+  /** When `ticket` is set, move it into `Needs Decision` and record `return_column` (default true). */
+  moveTicket?: boolean;
+}
+
+export interface CreateDecisionResult {
+  decision: Decision;
+  movedTicket: boolean;
+  needsDecisionColumn: string | null;
+}
+
+export interface AnswerDecisionInput {
+  author: string;
+  /** 1-based option number when answering by selecting a numbered option. */
+  option?: number;
+  /** Free-text answer, or optional note appended to a selected option. */
+  text?: string;
+}
+
+export interface AnswerDecisionResult {
+  decision: Decision;
+  answerFile: string;
+  answer: DecisionAnswer;
+  returnedTo: string | null;
+}
 
 /** Whether `card` is in the board's column `column`: a card in the Unknown column (`rowProblem`)
  *  is in none of them, even on a board with a column of that name. */
@@ -908,6 +963,155 @@ export function createBoard(deps: BoardDeps) {
     await writeColumns(project, text, next);
     return next;
   };
+  // ── Decisions (`decisions/<dc_id>/`): first-class artifacts separate from tickets/ ──
+
+  /** All first-class decisions/questions on `project`, oldest first. */
+  const listDecisions = async (project: string): Promise<Decision[]> => {
+    return await listDecisionFiles(deps.fsOf(project));
+  };
+
+  /** One first-class decision/question on `project`, or null if absent. */
+  const getDecision = async (project: string, id: string): Promise<Decision | null> => {
+    return await loadDecision(deps.fsOf(project), id);
+  };
+
+  /** Ensure `Needs Decision` column exists in `project`'s `board.md`, returning its exact name. */
+  const ensureNeedsDecisionCol = async (project: string): Promise<string> => {
+    const b = await getBoard(project);
+    const existing = b.columns.find((c) => isNeedsDecisionColumn(c));
+    if (existing) return existing;
+    const { columns: nextCols, changed } = ensureNeedsDecisionColumn(b.columns);
+    if (changed) {
+      const bfs = deps.fsOf(project);
+      const curText = await bfs.read("board.md");
+      if (curText !== null) {
+        await bfs.write("board.md", replaceBoardColumns(curText, nextCols));
+      } else {
+        await bfs.write("board.md", boardMd(b.title, nextCols));
+      }
+    }
+    return NEEDS_DECISION_COLUMN;
+  };
+
+  /** Create a first-class decision/question under `decisions/<dc_id>/`. When `ticket` is set and
+   *  `moveTicket !== false`, ensures the `Needs Decision` column exists, records `return_column`,
+   *  and moves the ticket to `Needs Decision`. */
+  const createDecision = async (project: string, input: CreateDecisionInput): Promise<CreateDecisionResult> => {
+    const title = input.title.trim();
+    if (!title) throw new Error("decision title is required");
+    const kind: DecisionKind = input.kind ?? "decision";
+    const options = (input.options ?? []).map((o) => o.trim()).filter((o) => o.length > 0);
+    const recommended = input.recommended;
+    if (recommended !== undefined) {
+      if (!Number.isInteger(recommended) || recommended < 1 || recommended > options.length) {
+        throw new Error(`recommended option must be between 1 and ${options.length}`);
+      }
+    }
+
+    const ticketId = input.ticket?.trim() || undefined;
+    let returnColumn: string | undefined;
+    let movedTicket = false;
+    let needsDecisionCol: string | null = null;
+    if (ticketId) {
+      const linked = await getCard(project, ticketId);
+      if (!linked) throw new Error(`no card ${ticketId} in ${project}`);
+      if (input.moveTicket !== false) {
+        if (!isNeedsDecisionColumn(linked.column)) {
+          returnColumn = linked.column;
+          needsDecisionCol = await ensureNeedsDecisionCol(project);
+          movedTicket = true;
+        } else {
+          const openForTicket = (await listDecisions(project)).find(
+            (d) => d.status === "open" && d.meta.ticket?.trim() === ticketId && d.meta.return_column,
+          );
+          if (openForTicket?.meta.return_column) returnColumn = openForTicket.meta.return_column;
+        }
+      }
+    }
+
+    const bfs = deps.fsOf(project);
+    const existing = new Set((await bfs.list(DECISIONS_DIR)).map((e) => (e.endsWith("/") ? e.slice(0, -1) : e)));
+    let id = newDecisionId();
+    while (existing.has(id)) id = newDecisionId();
+
+    const nowIso = new Date().toISOString();
+    const meta: DecisionMeta = {
+      id,
+      title,
+      kind,
+      created_at: nowIso,
+      updated_at: nowIso,
+      author: input.author.trim() || "anon",
+      ...(ticketId ? { ticket: ticketId } : {}),
+      ...(returnColumn ? { return_column: returnColumn } : {}),
+    };
+    const md = renderDecisionMd(input.message ?? "", options, recommended);
+
+    await runBatch(project, async () => {
+      await writeDecisionFiles(bfs, meta, md);
+      if (movedTicket && ticketId && needsDecisionCol) {
+        await moveCard(project, ticketId, needsDecisionCol);
+      }
+    });
+
+    const decision = await loadDecision(bfs, id);
+    if (!decision) throw new Error(`failed to load created decision ${id}`);
+    return { decision, movedTicket, needsDecisionColumn: needsDecisionCol };
+  };
+
+  /** Answer decision `id` on `project` by writing a conflict-free `answers/<ts>__<author>.md` file.
+   *  When the decision is linked to a ticket currently in `Needs Decision` and has no other open
+   *  decisions, automatically returns the ticket to `return_column`. */
+  const answerDecision = async (project: string, id: string, input: AnswerDecisionInput): Promise<AnswerDecisionResult> => {
+    const bfs = deps.fsOf(project);
+    const existing = await loadDecision(bfs, id);
+    if (!existing) throw new Error(`no decision ${id} in ${project}`);
+
+    let answerText: string;
+    if (input.option !== undefined) {
+      const opt = existing.options.find((o) => o.number === input.option);
+      if (!opt) throw new Error(`invalid option ${input.option} for decision ${id}`);
+      answerText = formatDecisionAnswerOption(opt.number, opt.text, input.text);
+    } else {
+      answerText = formatDecisionAnswerText(input.text ?? "");
+      if (!answerText) throw new Error("answer text or option is required");
+    }
+
+    const nowIso = new Date().toISOString();
+    const authorName = input.author.trim() || "anon";
+    let answerFile = "";
+    let answer: DecisionAnswer | null = null;
+    let returnedTo: string | null = null;
+
+    await runBatch(project, async () => {
+      const written = await writeDecisionAnswer(bfs, id, nowIso, authorName, answerText);
+      answerFile = written.filename;
+      answer = written.answer;
+      const nextMeta: DecisionMeta = { ...existing.meta, updated_at: nowIso };
+      await bfs.write(`${DECISIONS_DIR}/${id}/${DECISION_META_FILE}`, renderDecisionMeta(nextMeta));
+
+      if (existing.meta.ticket && existing.meta.return_column) {
+        const liveTicket = await getCard(project, existing.meta.ticket);
+        if (liveTicket) {
+          const allDecisions = await listDecisionFiles(bfs);
+          const targetCol = shouldAutoReturnTicket(existing, allDecisions, liveTicket.column);
+          if (targetCol) {
+            const b = await getBoard(project);
+            const exactCol = b.columns.find((c) => c.toLowerCase() === targetCol.toLowerCase());
+            if (exactCol) {
+              await moveCard(project, existing.meta.ticket, exactCol);
+              returnedTo = exactCol;
+            }
+          }
+        }
+      }
+    });
+
+    const decision = await loadDecision(bfs, id);
+    if (!decision || !answer) throw new Error(`failed to reload answered decision ${id}`);
+    return { decision, answerFile, answer, returnedTo };
+  };
+
 
   return {
     getBoard,
@@ -944,5 +1148,9 @@ export function createBoard(deps: BoardDeps) {
     renameColumn,
     moveColumn,
     removeColumn,
+    listDecisions,
+    getDecision,
+    createDecision,
+    answerDecision,
   };
 }

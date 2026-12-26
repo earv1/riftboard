@@ -18,6 +18,7 @@ subtasks
 themes
 quarantine
 archive
+decisions
 offline-board
 board-list
 card-links

@@ -11,7 +11,14 @@ export { boardColumnsReady, cardsToReread, type LoadedBoard, type LoadedColumns 
 import { readOnlyFs, ReadOnlyBoardError, type ReadSide } from "./readOnlyFs.ts";
 export * from "./boardFormat.ts";
 export { TICKETS } from "./ticketRow.ts";
-export type { BoardDeps, BoardFs } from "./boardCore.ts";
+export type {
+  BoardDeps,
+  BoardFs,
+  CreateDecisionInput,
+  CreateDecisionResult,
+  AnswerDecisionInput,
+  AnswerDecisionResult,
+} from "./boardCore.ts";
 export { ReadOnlyBoardError } from "./readOnlyFs.ts";
 
 const treeFs: BoardFs = { read, write, remove, list, isDeleted, isFile, readBytes, writeBytes };
@@ -69,6 +76,7 @@ export const {
   cleanLeftovers, isArchived, listArchive, getArchivedCardDetail, archiveCard, archiveDone, unarchiveCard,
   listAttachments, addAttachment, readAttachment, deleteAttachment, deleteComment,
   getAllBoards, boardName, backfillBoardName, renameBoard, initBoard, addColumn, renameColumn, moveColumn, removeColumn,
+  listDecisions, getDecision, createDecision, answerDecision,
 } = api;
 
 if (typeof window !== "undefined") {

@@ -34,6 +34,7 @@ import {
   rowProblemText,
   type CardDetail as CardDetailT,
   type Viewer,
+  type Decision,
 } from "../api.ts";
 import { EventRow } from "../history/index.tsx";
 import { hasSketch, isSketchOf, Sketch } from "../sketch/index.tsx";
@@ -127,6 +128,12 @@ export function CardDetail(props: {
   /** Makes this card's share link (no board secret in it) for the "Copy link" button: an expiring invite that
    *  opens the card, or the name-only card link. Never rejects. */
   shareLink?: () => Promise<string>;
+  /** Decisions & open questions linked to this card (open first, then answered). */
+  decisions?: () => Decision[];
+  /** Open the Decisions view focused on `dcId` (closes this card modal). */
+  onOpenDecision?: (dcId: string) => void;
+  /** URL for jumping to a linked decision in the Decisions view. */
+  decisionHref?: (dcId: string) => string;
 }) {
   /** View-only for this viewer (a link-holder on a Viewer board): no write at all, no Reopen. */
   const viewerOnly = () => props.readOnly?.() ?? false;
@@ -666,6 +673,41 @@ export function CardDetail(props: {
                   </datalist>
                 </Show>
               </div>
+
+              <Show when={(props.decisions?.() ?? []).length > 0}>
+                <h3 class="detail-label">Decisions</h3>
+                <ul class="detail-decisions">
+                  <For each={props.decisions?.() ?? []}>
+                    {(d) => {
+                      const latestAnswer = () => d.answers[d.answers.length - 1];
+                      return (
+                        <li classList={{ "detail-decision": true, open: d.status === "open", answered: d.status === "answered" }}>
+                          <a
+                            class="detail-decision-link"
+                            href={props.decisionHref?.(d.meta.id) ?? "#"}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              props.onOpenDecision?.(d.meta.id);
+                            }}
+                          >
+                            <span classList={{ "decision-status-pill": true, open: d.status === "open", answered: d.status === "answered" }}>
+                              {d.status === "open" ? "Open" : "Answered"}
+                            </span>
+                            <span class="detail-decision-title">{d.meta.title}</span>
+                          </a>
+                          <Show when={latestAnswer()}>
+                            {(ans) => (
+                              <div class="detail-decision-answer">
+                                <strong>{ans().author}:</strong> {ans().text.trim()}
+                              </div>
+                            )}
+                          </Show>
+                        </li>
+                      );
+                    }}
+                  </For>
+                </ul>
+              </Show>
 
               <h3 class="detail-label">Tags</h3>
               <div class="detail-tags">

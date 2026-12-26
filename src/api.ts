@@ -59,6 +59,28 @@ import { parseSiteConfig, type SiteConfig } from "./siteConfig.ts";
 // Domain model + types (Board, Card, Comment, CardDetail, getBoard, addCard,
 // patchCard, getCardDetail, addComment, …) — over the file API.
 export * from "./board.ts";
+export {
+  DECISIONS_DIR,
+  DECISION_META_FILE,
+  DECISION_MD_FILE,
+  DECISION_ANSWERS_DIR,
+  NEEDS_DECISION_COLUMN,
+  isDecisionPath,
+  isValidDecisionId,
+  isNeedsDecisionColumn,
+  ensureNeedsDecisionColumn,
+  cleanOptionLabel,
+  parseDecisionsParam,
+  decisionsSearch,
+  openDecisionsByTicket,
+  decisionsForTicket,
+  type Decision,
+  type DecisionAnswer,
+  type DecisionKind,
+  type DecisionMeta,
+  type DecisionOption,
+  type DecisionStatus,
+} from "./decisions.ts";
 export * from "./projects.ts";
 export * from "./tags.ts";
 export * from "./assignee.ts";
