@@ -3213,7 +3213,7 @@ dependencies = [
 
 [[package]]
 name = "riftboard-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "riftpipe-core",
  "serde",
@@ -3236,7 +3236,7 @@ dependencies = [
 
 [[package]]
 name = "riftboard-tui"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "crossterm",
  "notify 8.2.2",

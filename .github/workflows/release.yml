@@ -122,11 +122,11 @@ jobs:
           "$bin" --version | grep -F 'riftboard-tui'
           "$bin" --help | grep -F 'decisions'
           b=$(mktemp -d)
-          mkdir -p "$b/smoke/tickets/tk_smoke1"
-          printf '# Smoke\n\n- Todo\n- Done\n' > "$b/smoke/board.md"
-          printf '# Smoke card\n\n## Decision: check\n\nShip?\n\n1. **(Recommended)** Yes.\n2. No.\n' > "$b/smoke/tickets/tk_smoke1/card.md"
-          printf 'column = "Todo"\nposition = 1.0\ndone = false\n' > "$b/smoke/tickets/tk_smoke1/row.toml"
-          HOME="$b" "$bin" decisions --json --dir "$b" | grep -F 'tk_smoke1'
+          mkdir -p "$b/smoke/decisions/dc_smoke1"
+          printf '# Smoke\n\n- Todo\n- Needs Decision\n- Done\n' > "$b/smoke/board.md"
+          printf 'id = "dc_smoke1"\ntitle = "Ship?"\nkind = "decision"\ncreated_at = "2026-12-26T00:00:00Z"\nupdated_at = "2026-12-26T00:00:00Z"\nauthor = "ci"\n' > "$b/smoke/decisions/dc_smoke1/meta.toml"
+          printf 'Ship this release?\n\n1. **(Recommended)** Yes.\n2. No.\n' > "$b/smoke/decisions/dc_smoke1/decision.md"
+          HOME="$b" "$bin" decisions --json --dir "$b" | grep -F 'dc_smoke1'
       - name: Package
         run: |
           name="riftboard-tui-${{ matrix.target }}"
@@ -169,11 +169,11 @@ jobs:
           "$bin" --version | grep -F 'riftboard-tui'
           "$bin" --help | grep -F 'decisions'
           b=$(mktemp -d)
-          mkdir -p "$b/smoke/tickets/tk_smoke1"
-          printf '# Smoke\n\n- Todo\n- Done\n' > "$b/smoke/board.md"
-          printf '# Smoke card\n\n## Decision: check\n\nShip?\n\n1. **(Recommended)** Yes.\n2. No.\n' > "$b/smoke/tickets/tk_smoke1/card.md"
-          printf 'column = "Todo"\nposition = 1.0\ndone = false\n' > "$b/smoke/tickets/tk_smoke1/row.toml"
-          HOME="$b" "$bin" decisions --json --dir "$b" | grep -F 'tk_smoke1'
+          mkdir -p "$b/smoke/decisions/dc_smoke1"
+          printf '# Smoke\n\n- Todo\n- Needs Decision\n- Done\n' > "$b/smoke/board.md"
+          printf 'id = "dc_smoke1"\ntitle = "Ship?"\nkind = "decision"\ncreated_at = "2026-12-26T00:00:00Z"\nupdated_at = "2026-12-26T00:00:00Z"\nauthor = "ci"\n' > "$b/smoke/decisions/dc_smoke1/meta.toml"
+          printf 'Ship this release?\n\n1. **(Recommended)** Yes.\n2. No.\n' > "$b/smoke/decisions/dc_smoke1/decision.md"
+          HOME="$b" "$bin" decisions --json --dir "$b" | grep -F 'dc_smoke1'
       - name: Package
         run: |
           name="riftboard-tui-${{ matrix.target }}"
