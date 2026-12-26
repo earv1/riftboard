@@ -346,6 +346,46 @@ fn run_tui(
                                 app.status_message = Some(format!("undo failed: {err}"));
                             }
                         },
+                        AppEffect::AnswerDecisionArtifact {
+                            board,
+                            decision_id,
+                            answer,
+                        } => match store.answer_decision_artifact(&board, &decision_id, &answer) {
+                            Ok(posted) => {
+                                log.info(&format!(
+                                    "decision artifact answered: {board}/{decision_id} ({})",
+                                    posted.summary
+                                ));
+                                app.record_posted_decision_artifact(posted, Instant::now());
+                                app.rebuild(store);
+                            }
+                            Err(err) => {
+                                log.error(&format!(
+                                    "decision artifact answer failed ({board}/{decision_id}): {err}"
+                                ));
+                                app.status_message = Some(format!("decision failed: {err}"));
+                            }
+                        },
+                        AppEffect::UndoDecisionArtifact(posted) => {
+                            match store.undo_decision_artifact(&posted) {
+                                Ok(()) => {
+                                    log.info(&format!(
+                                        "decision artifact undone: {}/{} ({})",
+                                        posted.board, posted.decision_id, posted.summary
+                                    ));
+                                    app.record_undone_decision();
+                                    app.status_message = Some(format!("Undid {}", posted.summary));
+                                    app.rebuild(store);
+                                }
+                                Err(err) => {
+                                    log.error(&format!(
+                                        "decision artifact undo failed ({}/{}): {err}",
+                                        posted.board, posted.decision_id
+                                    ));
+                                    app.status_message = Some(format!("undo failed: {err}"));
+                                }
+                            }
+                        }
                         AppEffect::AddComment {
                             board,
                             card_id,

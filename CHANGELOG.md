@@ -5,6 +5,17 @@ All notable changes to riftboard are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-26
+
+### Added
+- First-class `decisions/<dc_id>/` artifacts (`meta.toml`, `decision.md`, `answers/<ts>__<author>.md`) separate from `tickets/`, supporting `decision` and `question` kinds, optional numbered options with `**(Recommended)**`, optional linked `ticket`, and optional `return_column` (`riftpipe/tk_78153503`).
+- `riftboard decision create|list|show|answer|migrate` CLI subcommands with auto-move into `Needs Decision` on linked create, auto-return from `Needs Decision` to `return_column` when the last open decision on a ticket is answered, and one-shot migration of legacy `## Decision` blocks and `#owner-decision` tickets (`riftpipe/tk_78153503`).
+- `riftboard-tui`: unified Decisions & Questions queue in `--decisions` with `Tab` kind filter (`All`/`Decisions`/`Questions`), `←`/`→` and `h`/`l` queue navigation, `o`/`w` narrow queue drawer toggle, `[v]` linked ticket context modal, 10-second `u` undo (restoring `Needs Decision` column on auto-return), and board-view open-decision badges (`riftpipe/tk_78153503`).
+
+### Changed
+- `riftboard-tui --decisions` and `riftboard-tui decisions` now read strictly from `decisions/` artifacts rather than scraping `## Decision` blocks or `#owner-decision` tags from `tickets/` (`riftpipe/tk_78153503`).
+- `riftboard-tui`: `Needs Decision` cards are included in the `f` (**Needs me**) filter alongside `Review` (`riftpipe/tk_78153503`).
+
 ## [0.2.9] - 2026-12-25
 
 ### Fixed

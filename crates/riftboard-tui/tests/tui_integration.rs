@@ -263,14 +263,14 @@ fn decisions_subcommand_cli_lists_open_decisions_json_and_text() {
     let root = temp_dir("decisions-cli");
     let _store = seed_two_boards(&root);
 
-    // Add a structured decision card on alpha.
+    // Add a structured decision artifact on alpha (strictly in `decisions/`).
     write_file(
-        &root.join("boards/alpha/tickets/tk_dec/card.md"),
-        "# Choose transport\n\n## Decision: transport\nWhich transport?\n1. QUIC (recommended)\n2. TCP\n",
+        &root.join("boards/alpha/decisions/dc_transport/meta.toml"),
+        "id = \"dc_transport\"\ntitle = \"Choose transport\"\nkind = \"decision\"\ncreated_at = \"2026-12-20T01:00:00Z\"\nupdated_at = \"2026-12-20T01:00:00Z\"\nauthor = \"agent\"\nticket = \"tk_a1\"\n",
     );
     write_file(
-        &root.join("boards/alpha/tickets/tk_dec/row.toml"),
-        "column = \"Doing\"\nposition = 5\ntag-owner-decision = true\n",
+        &root.join("boards/alpha/decisions/dc_transport/decision.md"),
+        "Which transport?\n\n1. **(Recommended)** QUIC\n2. TCP\n",
     );
 
     let bin = env!("CARGO_BIN_EXE_riftboard-tui");
@@ -291,8 +291,8 @@ fn decisions_subcommand_cli_lists_open_decisions_json_and_text() {
         serde_json::from_slice(&json_out.stdout).expect("valid JSON output");
     let arr = parsed.as_array().expect("JSON array");
     assert!(
-        arr.iter().any(|item| item["card_id"] == "tk_dec" && item["slug"] == "transport"),
-        "expected tk_dec/transport in JSON: {parsed}"
+        arr.iter().any(|item| item["id"] == "dc_transport" && item["ticket"] == "tk_a1"),
+        "expected dc_transport/tk_a1 in JSON: {parsed}"
     );
 
     let text_out = std::process::Command::new(bin)
@@ -303,7 +303,7 @@ fn decisions_subcommand_cli_lists_open_decisions_json_and_text() {
         .expect("run riftboard-tui decisions --board alpha");
     assert!(text_out.status.success());
     let text = String::from_utf8_lossy(&text_out.stdout);
-    assert!(text.contains("alpha/tk_dec"), "text output:\n{text}");
+    assert!(text.contains("alpha/dc_transport"), "text output:\n{text}");
     assert!(text.contains("[rec: #1]"), "text output:\n{text}");
 
     let _ = fs::remove_dir_all(&root);
@@ -584,48 +584,73 @@ fn seed_multi_decisions_store(root: &Path, initial_board: Option<&str>) -> Board
     let boards = root.join("boards");
 
     let alpha = boards.join("alpha");
-    write_file(&alpha.join("board.md"), "# Alpha\n\n- Todo\n- Doing\n- Done\n");
+    write_file(
+        &alpha.join("board.md"),
+        "# Alpha\n\n- Todo\n- Doing\n- Needs Decision\n- Done\n",
+    );
     write_file(
         &alpha.join("tickets/tk_multi/card.md"),
-        "# Multi-decision architecture\n\nBackground context for the card.\n\n\
-         ## Decision: old\n\nAlready settled?\n\n1. Yes\n2. No\n\n\
-         ## Decision: stack\n\nWhich TUI stack should we ship?\n\n\
-         1. **(Recommended)** Rust ratatui\n\
-         2. Deno Ink\n\
-         3. Web-only\n\n\
-         ## Decision: deploy\n\nWhere should builds run?\n\n\
-         1. Hal container\n\
-         2. GitHub Actions\n",
+        "# Multi-decision architecture\n\nBackground context for the card.\n",
     );
     write_file(
         &alpha.join("tickets/tk_multi/row.toml"),
-        "column = \"Doing\"\nposition = 10\ntag-owner-decision = true\n",
-    );
-    // Mark `old` as already answered.
-    write_file(
-        &alpha.join("tickets/tk_multi/comments/2026-12-20T00-00-00Z__owner.md"),
-        "Decision [old]: 1 (Yes)\n",
+        "column = \"Needs Decision\"\nposition = 10\n",
     );
 
-    // Done card with open decision should be excluded.
+    // Legacy ticket with `## Decision` + `#owner-decision` must NOT appear in `decisions/` queue.
     write_file(
-        &alpha.join("tickets/tk_done/card.md"),
-        "# Finished card\n\n## Decision\n\nIgnored?\n\n1. Yes\n",
+        &alpha.join("tickets/tk_legacy/card.md"),
+        "# Legacy ticket\n\n## Decision\n\nIgnored legacy prompt?\n\n1. Yes\n",
     );
     write_file(
-        &alpha.join("tickets/tk_done/row.toml"),
-        "column = \"Done\"\ndone = true\nposition = 20\ntag-owner-decision = true\n",
+        &alpha.join("tickets/tk_legacy/row.toml"),
+        "column = \"Todo\"\nposition = 20\ntag-owner-decision = true\n",
     );
 
+    // Already-answered decision artifact should be skipped.
+    write_file(
+        &alpha.join("decisions/dc_old/meta.toml"),
+        "id = \"dc_old\"\ntitle = \"Old settled decision\"\nkind = \"decision\"\ncreated_at = \"2026-12-20T00:00:00Z\"\nupdated_at = \"2026-12-20T00:00:00Z\"\nauthor = \"agent\"\nticket = \"tk_multi\"\n",
+    );
+    write_file(
+        &alpha.join("decisions/dc_old/decision.md"),
+        "Already settled?\n\n1. Yes\n2. No\n",
+    );
+    write_file(
+        &alpha.join("decisions/dc_old/answers/2026-12-20T00-00-00Z__owner.md"),
+        "1 (Yes)\n",
+    );
+
+    // Open decision #1 on `alpha` linked to `tk_multi` with recommended #1 and return_column.
+    write_file(
+        &alpha.join("decisions/dc_stack/meta.toml"),
+        "id = \"dc_stack\"\ntitle = \"TUI stack choice\"\nkind = \"decision\"\ncreated_at = \"2026-12-20T01:00:00Z\"\nupdated_at = \"2026-12-20T01:00:00Z\"\nauthor = \"agent\"\nticket = \"tk_multi\"\nreturn_column = \"Doing\"\n",
+    );
+    write_file(
+        &alpha.join("decisions/dc_stack/decision.md"),
+        "Which TUI stack should we ship?\n\n1. **(Recommended)** Rust ratatui\n2. Deno Ink\n3. Web-only\n",
+    );
+
+    // Open decision #2 on `alpha` linked to `tk_multi` with return_column.
+    write_file(
+        &alpha.join("decisions/dc_deploy/meta.toml"),
+        "id = \"dc_deploy\"\ntitle = \"Build runner choice\"\nkind = \"decision\"\ncreated_at = \"2026-12-20T02:00:00Z\"\nupdated_at = \"2026-12-20T02:00:00Z\"\nauthor = \"agent\"\nticket = \"tk_multi\"\nreturn_column = \"Doing\"\n",
+    );
+    write_file(
+        &alpha.join("decisions/dc_deploy/decision.md"),
+        "Where should builds run?\n\n1. Hal container\n2. GitHub Actions\n",
+    );
+
+    // Standalone free-text question artifact on `beta` (no ticket, no options).
     let beta = boards.join("beta");
     write_file(&beta.join("board.md"), "# Beta\n\n- Todo\n- Done\n");
     write_file(
-        &beta.join("tickets/tk_fb/card.md"),
-        "# Fallback decision card\n\nNeed your call on rollout timing for Q1.\n",
+        &beta.join("decisions/dc_q1/meta.toml"),
+        "id = \"dc_q1\"\ntitle = \"Rollout timing\"\nkind = \"question\"\ncreated_at = \"2026-12-20T03:00:00Z\"\nupdated_at = \"2026-12-20T03:00:00Z\"\nauthor = \"agent\"\n",
     );
     write_file(
-        &beta.join("tickets/tk_fb/row.toml"),
-        "column = \"Todo\"\nposition = 10\ntag-owner-decision = true\n",
+        &beta.join("decisions/dc_q1/decision.md"),
+        "Need your call on rollout timing for Q1.\n",
     );
 
     let mut cfg = make_config(root);
@@ -656,41 +681,53 @@ fn mouse_scroll(down: bool, col: u16, row: u16) -> crossterm::event::MouseEvent 
 }
 
 #[test]
-fn standalone_decisions_flattens_multi_decision_cards_and_board_filter() {
+fn standalone_decisions_loads_artifacts_strictly_and_filters_by_board_and_kind() {
     let root = temp_dir("dec-flatten");
     let store = seed_multi_decisions_store(&root, None);
-    let app = App::new_decisions(&store);
+    let mut app = App::new_decisions(&store);
     assert!(app.is_standalone_decisions());
 
     let state = app.decisions_mode.as_ref().unwrap();
     assert_eq!(state.total_open_all_boards, 3);
+    assert_eq!(state.kind_counts, (3, 2, 1));
     assert_eq!(
         state.board_counts,
         vec![("alpha".to_string(), 2), ("beta".to_string(), 1)]
     );
     assert_eq!(state.items.len(), 3);
 
-    // Card `tk_multi` flattened into 2 separate items (`stack` 1/2, `deploy` 2/2); `old` skipped.
+    // Open artifacts in deterministic order: `alpha/dc_deploy`, `alpha/dc_stack` (or by id/created_at).
+    // Check both alpha decisions are present, `dc_old` and `tk_legacy` are excluded.
+    let ids: Vec<&str> = state.items.iter().map(|i| i.id.as_str()).collect();
+    assert!(!ids.contains(&"dc_old"), "answered decision must be skipped");
+    assert!(!ids.contains(&"tk_legacy"), "legacy ticket must not appear in decisions queue");
+
     assert_eq!(state.items[0].board, "alpha");
-    assert_eq!(state.items[0].card_id, "tk_multi");
-    assert_eq!(state.items[0].slug.as_deref(), Some("stack"));
-    assert_eq!(state.items[0].index_on_card, 1);
-    assert_eq!(state.items[0].total_on_card, 2);
+    assert_eq!(state.items[0].id, "dc_stack");
+    assert_eq!(state.items[0].ticket.as_deref(), Some("tk_multi"));
     assert_eq!(state.items[0].recommended, Some(1));
     assert_eq!(state.highlighted_option, 0);
 
     assert_eq!(state.items[1].board, "alpha");
-    assert_eq!(state.items[1].card_id, "tk_multi");
-    assert_eq!(state.items[1].slug.as_deref(), Some("deploy"));
-    assert_eq!(state.items[1].index_on_card, 2);
-    assert_eq!(state.items[1].total_on_card, 2);
+    assert_eq!(state.items[1].id, "dc_deploy");
+    assert_eq!(state.items[1].ticket.as_deref(), Some("tk_multi"));
     assert_eq!(state.items[1].recommended, None);
 
-    // Card `tk_fb` on `beta` is a fallback decision.
     assert_eq!(state.items[2].board, "beta");
-    assert_eq!(state.items[2].card_id, "tk_fb");
-    assert!(state.items[2].fallback);
+    assert_eq!(state.items[2].id, "dc_q1");
+    assert_eq!(state.items[2].kind, riftboard_core::decisions::DecisionKind::Question);
+    assert!(state.items[2].ticket.is_none());
     assert!(state.items[2].options.is_empty());
+
+    // `Tab` cycles kind filter: All -> Decisions -> Questions -> All.
+    let t0 = Instant::now();
+    app.handle_key_at(key(KeyCode::Tab), &store, t0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().items.len(), 2);
+    app.handle_key_at(key(KeyCode::Tab), &store, t0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().items.len(), 1);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().items[0].id, "dc_q1");
+    app.handle_key_at(key(KeyCode::Tab), &store, t0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().items.len(), 3);
 
     // `--board beta` initial filter starts filtered to beta.
     let store_beta = seed_multi_decisions_store(&root, Some("beta"));
@@ -698,7 +735,7 @@ fn standalone_decisions_flattens_multi_decision_cards_and_board_filter() {
     let state_beta = app_beta.decisions_mode.as_ref().unwrap();
     assert_eq!(state_beta.board_filter.as_deref(), Some("beta"));
     assert_eq!(state_beta.items.len(), 1);
-    assert_eq!(state_beta.items[0].card_id, "tk_fb");
+    assert_eq!(state_beta.items[0].id, "dc_q1");
     assert_eq!(state_beta.total_open_all_boards, 3);
 
     let _ = fs::remove_dir_all(&root);
@@ -721,8 +758,7 @@ fn standalone_decisions_keyboard_abc_arrows_custom_editor_context_undo_and_empty
     assert!(wide.contains("Recommended"));
     assert!(wide.contains("[S]"));
     assert!(wide.contains("Something else"));
-    assert!(wide.contains("(1 of 2 on card)"));
-    assert!(wide.contains("[v] Card context"));
+    assert!(wide.contains("[v] Ticket tk_multi"));
     assert!(wide.contains("All (3)"));
     assert!(wide.contains("alpha (2)"));
     assert!(wide.contains("beta (1)"));
@@ -730,6 +766,13 @@ fn standalone_decisions_keyboard_abc_arrows_custom_editor_context_undo_and_empty
     let narrow = render_text(&app, &store, 72, 24);
     assert!(narrow.contains("Decisions"));
     assert!(narrow.contains("[A]"));
+
+    // Narrow queue drawer toggles with `o` and `w`.
+    assert!(!app.decisions_mode.as_ref().unwrap().queue_expanded);
+    app.handle_key_at(key(KeyCode::Char('o')), &store, t0);
+    assert!(app.decisions_mode.as_ref().unwrap().queue_expanded);
+    app.handle_key_at(key(KeyCode::Char('w')), &store, t0);
+    assert!(!app.decisions_mode.as_ref().unwrap().queue_expanded);
 
     // Down/j and Up/k scroll the decision viewport without mutating highlighted_option.
     let _ = render_text(&app, &store, 72, 14);
@@ -752,7 +795,6 @@ fn standalone_decisions_keyboard_abc_arrows_custom_editor_context_undo_and_empty
         AppEffect::None
     );
     assert!(app.decisions_mode.as_ref().unwrap().custom_editor.is_some());
-    // Type text, move cursor left/home/end, backspace/delete, then Esc to cancel.
     for ch in "abXcd".chars() {
         app.handle_key_at(key(KeyCode::Char(ch)), &store, t0);
     }
@@ -780,118 +822,128 @@ fn standalone_decisions_keyboard_abc_arrows_custom_editor_context_undo_and_empty
     app.handle_key_at(key(KeyCode::Esc), &store, t0);
     assert!(app.decisions_mode.as_ref().unwrap().custom_editor.is_none());
 
-    // `v` opens scrollable card-context overlay; `Down` scrolls; `Space` closes.
+    // `v` opens scrollable card-context overlay for linked ticket; `Down` scrolls; `Space` closes.
     app.handle_key_at(key(KeyCode::Char('v')), &store, t0);
     assert!(app.decisions_mode.as_ref().unwrap().context_open);
     let ctx_view = render_text(&app, &store, 120, 36);
-    assert!(ctx_view.contains("Card Context:"));
+    assert!(ctx_view.contains("Linked Ticket:"));
     assert!(ctx_view.contains("Background context for the card."));
     app.handle_key_at(key(KeyCode::Down), &store, t0);
     assert_eq!(app.decisions_mode.as_ref().unwrap().context_scroll, 1);
     app.handle_key_at(key(KeyCode::Char(' ')), &store, t0);
     assert!(!app.decisions_mode.as_ref().unwrap().context_open);
 
-    // Switch questions with `Right`, `Tab`, `BackTab`, `Left`.
+    // Switch questions with `Right`, `l`, `]`, `Left`, `h`, `[` (clamps at ends).
     app.handle_key_at(key(KeyCode::Right), &store, t0);
     assert_eq!(app.decisions_mode.as_ref().unwrap().selected_index, 1);
-    app.handle_key_at(key(KeyCode::Tab), &store, t0);
+    app.handle_key_at(key(KeyCode::Char('l')), &store, t0);
     assert_eq!(app.decisions_mode.as_ref().unwrap().selected_index, 2);
-    app.handle_key_at(key(KeyCode::Tab), &store, t0); // wraps to 0
-    assert_eq!(app.decisions_mode.as_ref().unwrap().selected_index, 0);
-    app.handle_key_at(key(KeyCode::BackTab), &store, t0); // wraps to 2
+    app.handle_key_at(key(KeyCode::Char(']')), &store, t0); // clamps at end
     assert_eq!(app.decisions_mode.as_ref().unwrap().selected_index, 2);
-    app.handle_key_at(key(KeyCode::Left), &store, t0);
+    app.handle_key_at(key(KeyCode::Char('h')), &store, t0);
     assert_eq!(app.decisions_mode.as_ref().unwrap().selected_index, 1);
-    app.handle_key_at(key(KeyCode::Char('[')), &store, t0);
+    app.handle_key_at(key(KeyCode::Left), &store, t0);
+    assert_eq!(app.decisions_mode.as_ref().unwrap().selected_index, 0);
+    app.handle_key_at(key(KeyCode::Char('[')), &store, t0); // clamps at start
     assert_eq!(app.decisions_mode.as_ref().unwrap().selected_index, 0);
 
-    // Answer #1 (`stack`) with `y` (accept recommended #1).
+    // Answer #1 (`dc_stack`) with `y` (accept recommended #1).
     let eff1 = app.handle_key_at(key(KeyCode::Char('y')), &store, t0);
     match eff1 {
-        AppEffect::AnswerDecision {
+        AppEffect::AnswerDecisionArtifact {
             board,
-            card_id,
-            slug,
+            decision_id,
             answer,
         } => {
             assert_eq!(board, "alpha");
-            assert_eq!(card_id, "tk_multi");
-            assert_eq!(slug.as_deref(), Some("stack"));
+            assert_eq!(decision_id, "dc_stack");
             let posted = store
-                .answer_decision(&board, &card_id, slug.as_deref(), &answer)
+                .answer_decision_artifact(&board, &decision_id, &answer)
                 .unwrap();
-            assert!(!posted.auto_untagged, "one open decision still remains on card");
-            app.record_posted_decision(posted, t0);
+            assert!(
+                posted.returned_ticket.is_none(),
+                "tk_multi still has dc_deploy open, so must stay in Needs Decision"
+            );
+            assert_eq!(
+                store.get_card("alpha", "tk_multi").unwrap().card.column,
+                "Needs Decision"
+            );
+            app.record_posted_decision_artifact(posted, t0);
             app.rebuild(&store);
         }
-        other => panic!("expected AnswerDecision, got {other:?}"),
+        other => panic!("expected AnswerDecisionArtifact, got {other:?}"),
     }
     assert_eq!(app.decisions_mode.as_ref().unwrap().items.len(), 2);
     assert_eq!(app.decisions_mode.as_ref().unwrap().answered_session, 1);
 
-    // Answer #2 (`deploy`) with direct key `b` (option #2).
+    // Answer #2 (`dc_deploy`) with direct key `b` (option #2) -> auto-returns tk_multi to Doing!
     let eff2 = app.handle_key_at(key(KeyCode::Char('b')), &store, t0);
     match eff2 {
-        AppEffect::AnswerDecision {
+        AppEffect::AnswerDecisionArtifact {
             board,
-            card_id,
-            slug,
+            decision_id,
             answer,
         } => {
-            assert_eq!(slug.as_deref(), Some("deploy"));
+            assert_eq!(decision_id, "dc_deploy");
             let posted = store
-                .answer_decision(&board, &card_id, slug.as_deref(), &answer)
+                .answer_decision_artifact(&board, &decision_id, &answer)
                 .unwrap();
-            assert!(posted.auto_untagged, "last open decision on card auto-removes #owner-decision");
-            app.record_posted_decision(posted, t0);
+            assert_eq!(
+                posted.returned_ticket.as_ref(),
+                Some(&("tk_multi".to_string(), "Needs Decision".to_string())),
+                "last open decision on tk_multi should auto-return from Needs Decision to Doing"
+            );
+            assert_eq!(
+                store.get_card("alpha", "tk_multi").unwrap().card.column,
+                "Doing"
+            );
+            app.record_posted_decision_artifact(posted, t0);
             app.rebuild(&store);
         }
-        other => panic!("expected AnswerDecision, got {other:?}"),
+        other => panic!("expected AnswerDecisionArtifact, got {other:?}"),
     }
     assert_eq!(app.decisions_mode.as_ref().unwrap().items.len(), 1);
 
-    // Answer #3 (fallback `tk_fb`) using `s` custom editor.
+    // Answer #3 (standalone question `dc_q1`) using `s` custom editor.
     app.handle_key_at(key(KeyCode::Char('s')), &store, t0);
     for ch in "Ship in Q1".chars() {
         app.handle_key_at(key(KeyCode::Char(ch)), &store, t0);
     }
     let eff3 = app.handle_key_at(key(KeyCode::Enter), &store, t0);
     match eff3 {
-        AppEffect::AnswerDecision {
+        AppEffect::AnswerDecisionArtifact {
             board,
-            card_id,
-            slug,
+            decision_id,
             answer,
         } => {
             assert_eq!(board, "beta");
-            assert_eq!(card_id, "tk_fb");
-            assert_eq!(slug, None);
+            assert_eq!(decision_id, "dc_q1");
             let posted = store
-                .answer_decision(&board, &card_id, slug.as_deref(), &answer)
+                .answer_decision_artifact(&board, &decision_id, &answer)
                 .unwrap();
-            assert!(posted.auto_untagged);
-            app.record_posted_decision(posted, t0);
+            assert!(posted.returned_ticket.is_none());
+            app.record_posted_decision_artifact(posted, t0);
             app.rebuild(&store);
         }
-        other => panic!("expected AnswerDecision, got {other:?}"),
+        other => panic!("expected AnswerDecisionArtifact, got {other:?}"),
     }
 
     // Queue is now empty -> renders "All caught up!" while staying alive with undo toast.
     assert!(app.decisions_mode.as_ref().unwrap().items.is_empty());
     let empty_view = render_text(&app, &store, 120, 36);
     assert!(empty_view.contains("All caught up!"));
-    assert!(empty_view.contains("Answered 3 decisions this session."));
+    assert!(empty_view.contains("Answered 3"));
     assert!(empty_view.contains("[u] Undo"));
 
-    // Undo from empty state within 10s brings `beta/tk_fb` right back!
+    // Undo from empty state within 10s brings `beta/dc_q1` right back!
     let undo_eff = app.handle_key_at(key(KeyCode::Char('u')), &store, t0 + Duration::from_secs(2));
     match undo_eff {
-        AppEffect::UndoDecision(posted) => {
-            store.undo_decision(&posted).unwrap();
+        AppEffect::UndoDecisionArtifact(posted) => {
+            store.undo_decision_artifact(&posted).unwrap();
             app.record_undone_decision();
             app.rebuild(&store);
         }
-        other => panic!("expected UndoDecision, got {other:?}"),
+        other => panic!("expected UndoDecisionArtifact, got {other:?}"),
     }
     assert_eq!(app.decisions_mode.as_ref().unwrap().items.len(), 1);
     assert_eq!(app.decisions_mode.as_ref().unwrap().answered_session, 2);
@@ -942,23 +994,22 @@ fn standalone_decisions_mouse_clicks_and_scroll() {
     let b_rect = hit.option_cards[1].0;
     let eff = app.handle_mouse_at(mouse_click(b_rect.x + 2, b_rect.y + 1), &store, t0);
     match eff {
-        AppEffect::AnswerDecision {
+        AppEffect::AnswerDecisionArtifact {
             board,
-            card_id,
-            slug,
+            decision_id,
             answer,
         } => {
-            assert_eq!(slug.as_deref(), Some("deploy"));
+            assert_eq!(decision_id, "dc_deploy");
             let posted = store
-                .answer_decision(&board, &card_id, slug.as_deref(), &answer)
+                .answer_decision_artifact(&board, &decision_id, &answer)
                 .unwrap();
-            app.record_posted_decision(posted, t0);
+            app.record_posted_decision_artifact(posted, t0);
             app.rebuild(&store);
         }
-        other => panic!("expected AnswerDecision from option card click, got {other:?}"),
+        other => panic!("expected AnswerDecisionArtifact from option card click, got {other:?}"),
     }
 
-    // 4. Render with undo toast visible, then click undo toast -> emits UndoDecision.
+    // 4. Render with undo toast visible, then click undo toast -> emits UndoDecisionArtifact.
     let _ = render_text(&app, &store, 120, 36);
     let undo_rect = app
         .decisions_mode
@@ -974,16 +1025,19 @@ fn standalone_decisions_mouse_clicks_and_scroll() {
         t0 + Duration::from_secs(1),
     );
     match undo_eff {
-        AppEffect::UndoDecision(posted) => {
-            store.undo_decision(&posted).unwrap();
+        AppEffect::UndoDecisionArtifact(posted) => {
+            store.undo_decision_artifact(&posted).unwrap();
             app.record_undone_decision();
             app.rebuild(&store);
         }
-        other => panic!("expected UndoDecision from clicking undo toast, got {other:?}"),
+        other => panic!("expected UndoDecisionArtifact from clicking undo toast, got {other:?}"),
     }
     assert_eq!(app.decisions_mode.as_ref().unwrap().items.len(), 3);
 
-    // 5. Click `[v] Card context` button -> opens overlay; wheel scrolls; click outside closes.
+    // 5. Select `dc_stack` (index 0, linked to `tk_multi`), then click `[v] Ticket tk_multi`.
+    let _ = render_text(&app, &store, 120, 36);
+    let q0 = app.decisions_mode.as_ref().unwrap().hit_map.borrow().queue_items[0].0;
+    app.handle_mouse_at(mouse_click(q0.x + 1, q0.y), &store, t0);
     let _ = render_text(&app, &store, 120, 36);
     let ctx_btn = app
         .decisions_mode
@@ -1050,14 +1104,23 @@ fn standalone_decisions_mouse_clicks_and_scroll() {
 fn single_board_lock_mode_hides_other_boards_and_switching() {
     let root = temp_dir("lock_board");
     let _ = seed_two_boards(&root);
-    // Add an open decision on `beta` as well to prove it is never surfaced when locked to `alpha`.
+    // Seed a decision artifact on `alpha` (linked to `tk_a1`) and one on `beta`
+    // to prove `beta` is never surfaced when locked to `alpha`.
     write_file(
-        &root.join("boards/beta/tickets/tk_bdec/card.md"),
-        "# Beta hidden decision\n\n## Decision\nPick beta option?\n\n1. Beta One (recommended)\n2. Beta Two\n",
+        &root.join("boards/alpha/decisions/dc_a1/meta.toml"),
+        "id = \"dc_a1\"\ntitle = \"Alpha transport\"\nkind = \"decision\"\ncreated_at = \"2026-12-20T01:00:00Z\"\nupdated_at = \"2026-12-20T01:00:00Z\"\nauthor = \"agent\"\nticket = \"tk_a1\"\n",
     );
     write_file(
-        &root.join("boards/beta/tickets/tk_bdec/row.toml"),
-        "column = \"Todo\"\nposition = 1\ntag-owner-decision = true\n",
+        &root.join("boards/alpha/decisions/dc_a1/decision.md"),
+        "Pick transport?\n\n1. **(Recommended)** QUIC\n2. TCP\n",
+    );
+    write_file(
+        &root.join("boards/beta/decisions/dc_b1/meta.toml"),
+        "id = \"dc_b1\"\ntitle = \"Beta hidden decision\"\nkind = \"decision\"\ncreated_at = \"2026-12-20T01:00:00Z\"\nupdated_at = \"2026-12-20T01:00:00Z\"\nauthor = \"agent\"\n",
+    );
+    write_file(
+        &root.join("boards/beta/decisions/dc_b1/decision.md"),
+        "Pick beta option?\n\n1. **(Recommended)** Beta One\n2. Beta Two\n",
     );
 
     let mut cfg = make_config(&root);
@@ -1107,12 +1170,13 @@ fn single_board_lock_mode_hides_other_boards_and_switching() {
     assert_eq!(dec_state.board_filter.as_deref(), Some("alpha"));
     assert_eq!(dec_state.items.len(), 1);
     assert_eq!(dec_state.items[0].board, "alpha");
-    assert_eq!(dec_state.items[0].card_id, "tk_a1");
+    assert_eq!(dec_state.items[0].id, "dc_a1");
+    assert_eq!(dec_state.items[0].ticket.as_deref(), Some("tk_a1"));
 
     let dec_frame = render_text(&dec_app, &store, 80, 24);
     assert!(dec_frame.contains("Decisions · alpha"), "expected locked decisions title:\n{dec_frame}");
-    assert!(!dec_frame.contains("All ("), "board filter pills must be hidden when locked:\n{dec_frame}");
-    assert!(!dec_frame.contains("beta") && !dec_frame.contains("tk_bdec"), "beta decision must not appear:\n{dec_frame}");
+    assert!(!dec_frame.contains("alpha ("), "board filter pills must be hidden when locked:\n{dec_frame}");
+    assert!(!dec_frame.contains("beta") && !dec_frame.contains("dc_b1"), "beta decision must not appear:\n{dec_frame}");
     assert!(dec_state.hit_map.borrow().board_pills.is_empty(), "board pill hit rects must be empty when locked");
 
     // 3. Locked board with zero open decisions shows clean single-board empty state without `[All]` hint.
@@ -1124,7 +1188,7 @@ fn single_board_lock_mode_hides_other_boards_and_switching() {
     let dec_gamma = App::new_decisions(&store_gamma);
     let empty_frame = render_text(&dec_gamma, &store_gamma, 80, 24);
     assert!(empty_frame.contains("Decisions · gamma"), "expected locked empty title:\n{empty_frame}");
-    assert!(empty_frame.contains("No open decisions on \"gamma\""), "expected single-board empty text:\n{empty_frame}");
+    assert!(empty_frame.contains("No open decisions or questions on \"gamma\""), "expected single-board empty text:\n{empty_frame}");
     assert!(!empty_frame.contains("Click [All]"), "must not mention [All] when locked:\n{empty_frame}");
     assert!(!empty_frame.contains("click board pills"), "footer must not mention board pills when locked:\n{empty_frame}");
 

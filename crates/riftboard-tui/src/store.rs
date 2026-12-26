@@ -21,8 +21,11 @@ use riftboard_core::board_format::{
 };
 use riftboard_core::capture::tui_capture_config;
 use riftboard_core::decisions::{
-    card_has_open_decision, format_decision_option, format_decision_text, open_decisions,
-    resolves_last_open_decision, DecisionBlock,
+    answer_filename, card_has_open_decision, format_decision_answer_option,
+    format_decision_answer_text, format_decision_option, format_decision_text, open_decisions,
+    parse_decision_answer, parse_decision_md, parse_decision_meta, render_decision_meta,
+    resolves_last_open_decision, should_auto_return_ticket, Decision, DecisionAnswer,
+    DecisionBlock, DECISIONS_DIR, DECISION_ANSWERS_DIR, DECISION_MD_FILE, DECISION_META_FILE,
 };
 use riftboard_core::reload::{plan_reload, ReloadPlan};
 use riftboard_core::seen::{
@@ -111,6 +114,7 @@ pub struct StoredCard {
     pub attachments: Vec<String>,
     pub open_decisions: Vec<DecisionBlock>,
     pub has_open_decision: bool,
+    pub open_decision_count: usize,
     pub updated: Option<String>,
     pub last_change_by_others: Option<String>,
     pub unread: bool,
@@ -134,6 +138,8 @@ pub struct BoardData {
     pub cards: BTreeMap<String, StoredCard>,
     /// Archived cards (`archive/<id>/`), keyed by card id.
     pub archived_cards: BTreeMap<String, StoredCard>,
+    /// First-class decision/question artifacts (`decisions/<dc_id>/`), keyed by decision id.
+    pub decisions: BTreeMap<String, Decision>,
 }
 
 /// Aggregate sync badge across one or more boards.
@@ -271,6 +277,19 @@ pub struct PostedDecision {
     pub comment_path: PathBuf,
     pub comment_text: String,
     pub auto_untagged: bool,
+    pub summary: String,
+}
+
+/// Record of a recently answered `decisions/<dc_id>/` artifact, enabling 10-second `u` undo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostedDecisionArtifact {
+    pub board: String,
+    pub decision_id: String,
+    pub answer_filename: String,
+    pub answer_text: String,
+    pub prev_updated_at: String,
+    /// If answering auto-returned a linked ticket out of `Needs Decision`, stores `(ticket_id, needs_decision_column)`.
+    pub returned_ticket: Option<(String, String)>,
     pub summary: String,
 }
 
@@ -412,6 +431,7 @@ impl BoardStore {
                 board.archived_cards.remove(id);
             }
         }
+        refresh_card_decision_flags(&mut board.cards, &board.decisions);
         true
     }
 
@@ -739,6 +759,197 @@ impl BoardStore {
         let mut reload_ids = BTreeSet::new();
         reload_ids.insert(posted.card_id.clone());
         self.reload_board_cards(&posted.board, &reload_ids);
+        Ok(())
+    }
+
+    /// Reload `decisions/<dc_id>/` for a single board and refresh linked-decision badges on cards.
+    pub fn reload_board_decisions(&mut self, slug: &str) -> bool {
+        let Some(board) = self.boards.get_mut(slug) else {
+            return false;
+        };
+        board.decisions = load_decisions_dir(&board.dir.join(DECISIONS_DIR));
+        refresh_card_decision_flags(&mut board.cards, &board.decisions);
+        true
+    }
+
+    /// Answer a first-class `decisions/<dc_id>/` artifact, writing `answers/<ts>__<author>.md`,
+    /// updating `meta.toml`'s `updated_at`, and auto-returning any linked ticket out of
+    /// `Needs Decision` to its `return_column` when no other open decisions remain for that ticket.
+    pub fn answer_decision_artifact(
+        &mut self,
+        board_slug: &str,
+        decision_id: &str,
+        answer: &DecisionAnswerInput,
+    ) -> Result<PostedDecisionArtifact, String> {
+        let now_iso = now_iso8601();
+        self.answer_decision_artifact_at(board_slug, decision_id, answer, &now_iso)
+    }
+
+    /// Deterministic variant of [`Self::answer_decision_artifact`] taking an explicit ISO-8601 timestamp.
+    pub fn answer_decision_artifact_at(
+        &mut self,
+        board_slug: &str,
+        decision_id: &str,
+        answer: &DecisionAnswerInput,
+        now_iso: &str,
+    ) -> Result<PostedDecisionArtifact, String> {
+        let (board_dir, decision) = {
+            let board = self
+                .boards
+                .get(board_slug)
+                .ok_or_else(|| format!("unknown board {board_slug}"))?;
+            let dec = board
+                .decisions
+                .get(decision_id)
+                .ok_or_else(|| format!("decision {board_slug}/{decision_id} not found"))?
+                .clone();
+            (board.dir.clone(), dec)
+        };
+
+        let answer_text = match answer {
+            DecisionAnswerInput::Option { number, label } => {
+                format_decision_answer_option(*number, label, None)
+            }
+            DecisionAnswerInput::FreeText(raw) => {
+                let trimmed = format_decision_answer_text(raw);
+                if trimmed.is_empty() {
+                    return Err("decision answer cannot be empty".to_string());
+                }
+                trimmed
+            }
+        };
+
+        let answers_dir = board_dir
+            .join(DECISIONS_DIR)
+            .join(decision_id)
+            .join(DECISION_ANSWERS_DIR);
+        let base_filename = answer_filename(now_iso, &self.author);
+        let filename = unique_comment_filename(&answers_dir, &base_filename);
+        let answer_rel = format!("{DECISIONS_DIR}/{decision_id}/{DECISION_ANSWERS_DIR}/{filename}");
+        let meta_rel = format!("{DECISIONS_DIR}/{decision_id}/{DECISION_META_FILE}");
+
+        let prev_updated_at = decision.meta.updated_at.clone();
+        let mut next_meta = decision.meta.clone();
+        next_meta.updated_at = now_iso.to_string();
+        let next_meta_toml = render_decision_meta(&next_meta)
+            .map_err(|e| format!("failed to render decision meta.toml: {e}"))?;
+
+        let now_ms = Self::iso_to_ms(now_iso)?;
+        let mut cs = self.capture_store(&board_dir)?;
+        let answer_body = format!("{answer_text}\n");
+        cs.batch::<_, io::Error, _>(now_ms, |tx| {
+            tx.write_text(&answer_rel, &answer_body, now_ms)?;
+            tx.write_text(&meta_rel, &next_meta_toml, now_ms)?;
+            Ok(())
+        })
+        .map_err(|e| format!("failed to write decision answer: {e}"))?;
+
+        self.reload_board_decisions(board_slug);
+
+        // Auto-return linked ticket out of `Needs Decision` when no other open decisions remain.
+        let mut returned_ticket: Option<(String, String)> = None;
+        let mut returned_to_label: Option<String> = None;
+        if let Some(ref ticket_id) = decision.meta.ticket {
+            let auto_target = {
+                let board = self.boards.get(board_slug);
+                board.and_then(|b| {
+                    let stored = b.cards.get(ticket_id)?;
+                    let target = should_auto_return_ticket(
+                        &decision,
+                        b.decisions.values(),
+                        &stored.card.column,
+                    )?;
+                    let exact_col = b
+                        .columns
+                        .iter()
+                        .find(|c| c.eq_ignore_ascii_case(&target))?
+                        .clone();
+                    Some((stored.card.column.clone(), exact_col))
+                })
+            };
+            if let Some((from_col, exact_col)) = auto_target {
+                self.move_card_at(board_slug, ticket_id, &exact_col, now_iso)?;
+                returned_ticket = Some((ticket_id.clone(), from_col));
+                returned_to_label = Some(exact_col);
+            }
+        }
+
+        let short: String = answer_text.chars().take(28).collect();
+        let ellipsis = if answer_text.chars().count() > 28 { "…" } else { "" };
+        let summary = match returned_to_label {
+            Some(col) => format!("{short}{ellipsis} → {col}"),
+            None => format!("{short}{ellipsis}"),
+        };
+
+        Ok(PostedDecisionArtifact {
+            board: board_slug.to_string(),
+            decision_id: decision_id.to_string(),
+            answer_filename: filename,
+            answer_text,
+            prev_updated_at,
+            returned_ticket,
+            summary,
+        })
+    }
+
+    /// Undo a recently posted `decisions/<dc_id>/` answer: delete the answer file, restore
+    /// `meta.toml`'s `updated_at`, and move any auto-returned ticket back to `Needs Decision`.
+    pub fn undo_decision_artifact(&mut self, posted: &PostedDecisionArtifact) -> Result<(), String> {
+        let now_iso = now_iso8601();
+        self.undo_decision_artifact_at(posted, &now_iso)
+    }
+
+    /// Deterministic variant of [`Self::undo_decision_artifact`] taking an explicit ISO-8601 timestamp.
+    pub fn undo_decision_artifact_at(
+        &mut self,
+        posted: &PostedDecisionArtifact,
+        now_iso: &str,
+    ) -> Result<(), String> {
+        let board_dir = self
+            .boards
+            .get(&posted.board)
+            .ok_or_else(|| format!("unknown board {}", posted.board))?
+            .dir
+            .clone();
+
+        let answer_rel = format!(
+            "{DECISIONS_DIR}/{}/{DECISION_ANSWERS_DIR}/{}",
+            posted.decision_id, posted.answer_filename
+        );
+        let meta_rel = format!("{DECISIONS_DIR}/{}/{DECISION_META_FILE}", posted.decision_id);
+        let restored_meta = fs::read_to_string(board_dir.join(&meta_rel))
+            .ok()
+            .and_then(|raw| parse_decision_meta(&raw).ok())
+            .and_then(|mut m| {
+                m.updated_at = posted.prev_updated_at.clone();
+                render_decision_meta(&m).ok()
+            });
+
+        let now_ms = Self::iso_to_ms(now_iso)?;
+        let mut cs = self.capture_store(&board_dir)?;
+        let remove_answer = |tx: &mut CaptureStore| -> io::Result<()> {
+            match tx.remove_file(&answer_rel, now_ms) {
+                Ok(_) => Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            }
+        };
+        if let Some(ref meta_toml) = restored_meta {
+            cs.batch::<_, io::Error, _>(now_ms, |tx| {
+                remove_answer(tx)?;
+                tx.write_text(&meta_rel, meta_toml, now_ms)?;
+                Ok(())
+            })
+            .map_err(|e| format!("failed to undo decision answer: {e}"))?;
+        } else {
+            remove_answer(&mut cs)
+                .map_err(|e| format!("failed to remove decision answer: {e}"))?;
+        }
+
+        if let Some((ref ticket_id, ref needs_decision_col)) = posted.returned_ticket {
+            self.move_card_at(&posted.board, ticket_id, needs_decision_col, now_iso)?;
+        }
+        self.reload_board_decisions(&posted.board);
         Ok(())
     }
 
@@ -1838,7 +2049,7 @@ fn load_board_data(
     let all_updates = last_change_by_card(&events);
     let seen_state = seen.boards.get(&seen_key);
 
-    let cards = load_cards_dir(
+    let mut cards = load_cards_dir(
         &disc.dir.join("tickets"),
         false,
         &columns,
@@ -1854,6 +2065,8 @@ fn load_board_data(
         &all_updates,
         seen_state,
     );
+    let decisions = load_decisions_dir(&disc.dir.join(DECISIONS_DIR));
+    refresh_card_decision_flags(&mut cards, &decisions);
 
     BoardData {
         slug: disc.slug.clone(),
@@ -1867,6 +2080,90 @@ fn load_board_data(
         sync_health,
         cards,
         archived_cards,
+        decisions,
+    }
+}
+
+fn load_decisions_dir(dir: &Path) -> BTreeMap<String, Decision> {
+    let mut out = BTreeMap::new();
+    let Ok(rd) = fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_dir() {
+            continue;
+        }
+        let Ok(id) = entry.file_name().into_string() else {
+            continue;
+        };
+        if id.starts_with('.') {
+            continue;
+        }
+        if let Some(dec) = load_single_decision(&entry.path()) {
+            out.insert(dec.meta.id.clone(), dec);
+        }
+    }
+    out
+}
+
+fn load_single_decision(dec_dir: &Path) -> Option<Decision> {
+    let meta_raw = fs::read_to_string(dec_dir.join(DECISION_META_FILE)).ok()?;
+    let meta = parse_decision_meta(&meta_raw).ok()?;
+    let raw_body = fs::read_to_string(dec_dir.join(DECISION_MD_FILE)).unwrap_or_default();
+    let parsed = parse_decision_md(&raw_body);
+    let mut answers: Vec<DecisionAnswer> = Vec::new();
+    if let Ok(rd) = fs::read_dir(dec_dir.join(DECISION_ANSWERS_DIR)) {
+        for entry in rd.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if name.starts_with('.') || !name.ends_with(".md") {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(entry.path()) else {
+                continue;
+            };
+            if let Some(ans) = parse_decision_answer(&name, text.trim()) {
+                answers.push(ans);
+            }
+        }
+    }
+    answers.sort_by(|a, b| a.id.cmp(&b.id));
+    Some(Decision {
+        meta,
+        raw_body,
+        message: parsed.message,
+        options: parsed.options,
+        recommended: parsed.recommended,
+        answers,
+    })
+}
+
+fn refresh_card_decision_flags(
+    cards: &mut BTreeMap<String, StoredCard>,
+    decisions: &BTreeMap<String, Decision>,
+) {
+    let mut open_by_ticket: BTreeMap<&str, usize> = BTreeMap::new();
+    for dec in decisions.values() {
+        if dec.is_open() {
+            if let Some(ref ticket_id) = dec.meta.ticket {
+                *open_by_ticket.entry(ticket_id.as_str()).or_insert(0) += 1;
+            }
+        }
+    }
+    for (card_id, stored) in cards.iter_mut() {
+        let linked_open = open_by_ticket.get(card_id.as_str()).copied().unwrap_or(0);
+        let comment_texts: Vec<&str> = stored.comments.iter().map(|c| c.text.as_str()).collect();
+        let legacy_open = card_has_open_decision(
+            &stored.card.description,
+            &stored.card.tags,
+            &comment_texts,
+        );
+        stored.open_decision_count = linked_open.max(stored.open_decisions.len());
+        stored.has_open_decision = linked_open > 0 || legacy_open;
     }
 }
 
@@ -1949,6 +2246,7 @@ fn load_single_card(
         attachments,
         open_decisions: open_dec,
         has_open_decision: has_open_dec,
+        open_decision_count: 0,
         updated,
         last_change_by_others: last_other_change.map(str::to_string),
         unread,
@@ -2793,5 +3091,97 @@ mod tests {
         // Locked board card changes still classify normally.
         let beta_batch = store.classify_paths(&[beta.join("tickets/tk_b1/card.md")]);
         assert_eq!(beta_batch.board_paths.get("beta").map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn decision_artifact_answer_auto_returns_ticket_and_undo_restores_column() {
+        let tmp = TempDir::new("decision-artifact-autoreturn");
+        let cfg = make_test_config(&tmp.0);
+        let alpha = cfg.boards_dir.join("alpha");
+        write_board(&alpha, "Alpha", &["Todo", "Doing", "Needs Decision", "Done"]);
+        write_card(
+            &alpha,
+            "tk_1",
+            "Linked task",
+            "Work in progress.",
+            "column = \"Needs Decision\"\nposition = 0\n",
+        );
+        fs::create_dir_all(alpha.join("decisions/dc_1")).unwrap();
+        fs::write(
+            alpha.join("decisions/dc_1/meta.toml"),
+            "id = \"dc_1\"\ntitle = \"First call\"\nkind = \"decision\"\ncreated_at = \"2026-12-20T01:00:00Z\"\nupdated_at = \"2026-12-20T01:00:00Z\"\nauthor = \"agent\"\nticket = \"tk_1\"\nreturn_column = \"Doing\"\n",
+        )
+        .unwrap();
+        fs::write(
+            alpha.join("decisions/dc_1/decision.md"),
+            "Pick one?\n\n1. **(Recommended)** Yes\n2. No\n",
+        )
+        .unwrap();
+        fs::create_dir_all(alpha.join("decisions/dc_2")).unwrap();
+        fs::write(
+            alpha.join("decisions/dc_2/meta.toml"),
+            "id = \"dc_2\"\ntitle = \"Second call\"\nkind = \"decision\"\ncreated_at = \"2026-12-20T02:00:00Z\"\nupdated_at = \"2026-12-20T02:00:00Z\"\nauthor = \"agent\"\nticket = \"tk_1\"\nreturn_column = \"Doing\"\n",
+        )
+        .unwrap();
+        fs::write(
+            alpha.join("decisions/dc_2/decision.md"),
+            "Pick two?\n\n1. Alpha\n2. Beta\n",
+        )
+        .unwrap();
+
+        let mut store = BoardStore::load(cfg);
+        let card0 = store.get_card("alpha", "tk_1").unwrap();
+        assert_eq!(card0.open_decision_count, 2);
+        assert!(card0.has_open_decision);
+
+        // Answering first decision leaves ticket in Needs Decision because dc_2 is still open.
+        let p1 = store
+            .answer_decision_artifact_at(
+                "alpha",
+                "dc_1",
+                &DecisionAnswerInput::Option {
+                    number: 1,
+                    label: "Yes".to_string(),
+                },
+                "2026-12-20T10:00:00.000Z",
+            )
+            .unwrap();
+        assert!(p1.returned_ticket.is_none());
+        let card1 = store.get_card("alpha", "tk_1").unwrap();
+        assert_eq!(card1.card.column, "Needs Decision");
+        assert_eq!(card1.open_decision_count, 1);
+
+        // Answering second (last) decision auto-returns ticket from Needs Decision -> Doing.
+        let p2 = store
+            .answer_decision_artifact_at(
+                "alpha",
+                "dc_2",
+                &DecisionAnswerInput::FreeText("Go with Beta".to_string()),
+                "2026-12-20T10:01:00.000Z",
+            )
+            .unwrap();
+        assert_eq!(
+            p2.returned_ticket,
+            Some(("tk_1".to_string(), "Needs Decision".to_string()))
+        );
+        let card2 = store.get_card("alpha", "tk_1").unwrap();
+        assert_eq!(card2.card.column, "Doing");
+        assert_eq!(card2.open_decision_count, 0);
+        assert!(!card2.has_open_decision);
+
+        // Undoing second decision removes the answer file and moves ticket back to Needs Decision.
+        store
+            .undo_decision_artifact_at(&p2, "2026-12-20T10:01:05.000Z")
+            .unwrap();
+        let card3 = store.get_card("alpha", "tk_1").unwrap();
+        assert_eq!(card3.card.column, "Needs Decision");
+        assert_eq!(card3.open_decision_count, 1);
+        assert!(card3.has_open_decision);
+        assert!(
+            !alpha
+                .join("decisions/dc_2/answers")
+                .join(&p2.answer_filename)
+                .exists()
+        );
     }
 }

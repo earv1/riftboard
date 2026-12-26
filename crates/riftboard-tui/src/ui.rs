@@ -697,15 +697,15 @@ fn format_card_meta_line(
         parts.push(tags);
     }
     if stored.has_open_decision {
-        parts.push(format!(
-            "{} decision{}",
-            stored.open_decisions.len(),
-            if stored.open_decisions.len() == 1 {
-                ""
-            } else {
-                "s"
-            }
-        ));
+        let count = stored.open_decision_count.max(stored.open_decisions.len());
+        if count > 0 {
+            parts.push(format!(
+                "{count} decision{}",
+                if count == 1 { "" } else { "s" }
+            ));
+        } else {
+            parts.push("decision".to_string());
+        }
     }
     if !stored.comments.is_empty() {
         parts.push(format!("{}c", stored.comments.len()));
@@ -1352,7 +1352,7 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &App, store: &BoardStore) {
 
     // 3. Active 10-second undo toast.
     if let Some(ref undo) = app.undo_state {
-        let toast = format!("✓ {} · u:undo", undo.posted.summary);
+        let toast = format!("✓ {} · u:undo", undo.posted.summary());
         let trunc = truncate_width(&toast, width);
         let line = Line::from(Span::styled(
             trunc,

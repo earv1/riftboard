@@ -10,13 +10,13 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use riftboard_core::board_format::UNKNOWN_COLUMN;
-use riftboard_core::decisions::DecisionOption;
+use riftboard_core::decisions::{DecisionKind, DecisionOption};
 use riftboard_core::views::{
     apply_view, card_needs_me, filter_cards, matches_search, sort_cards, GroupBy, SortBy,
     ViewConfig, ViewKind,
 };
 
-use crate::store::{BoardStore, DecisionAnswerInput, PostedDecision};
+use crate::store::{BoardStore, DecisionAnswerInput, PostedDecision, PostedDecisionArtifact};
 
 /// Undo window duration (seconds) after posting a decision answer.
 pub const UNDO_TOAST_SECS: u64 = 10;
@@ -81,13 +81,57 @@ pub struct PendingDecisionConfirm {
     pub board: String,
     pub card_id: String,
     pub slug: Option<String>,
+    pub decision_id: Option<String>,
     pub answer: DecisionAnswerInput,
+}
+
+impl PendingDecisionConfirm {
+    pub fn target_id(&self) -> &str {
+        self.decision_id.as_deref().unwrap_or(&self.card_id)
+    }
+}
+
+/// Recently posted decision answer (either a legacy card comment or a `decisions/` artifact).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PostedUndo {
+    Card(PostedDecision),
+    Artifact(PostedDecisionArtifact),
+}
+
+impl PostedUndo {
+    pub fn board(&self) -> &str {
+        match self {
+            Self::Card(p) => &p.board,
+            Self::Artifact(p) => &p.board,
+        }
+    }
+
+    pub fn target_id(&self) -> &str {
+        match self {
+            Self::Card(p) => &p.card_id,
+            Self::Artifact(p) => &p.decision_id,
+        }
+    }
+
+    pub fn summary(&self) -> &str {
+        match self {
+            Self::Card(p) => &p.summary,
+            Self::Artifact(p) => &p.summary,
+        }
+    }
+
+    pub fn into_effect(self) -> AppEffect {
+        match self {
+            Self::Card(p) => AppEffect::UndoDecision(p),
+            Self::Artifact(p) => AppEffect::UndoDecisionArtifact(p),
+        }
+    }
 }
 
 /// Active 10-second undo toast after posting a decision answer.
 #[derive(Debug, Clone)]
 pub struct UndoDecisionToast {
-    pub posted: PostedDecision,
+    pub posted: PostedUndo,
     pub expires_at: Instant,
 }
 /// One visible row in the card list.
@@ -122,6 +166,12 @@ pub enum AppEffect {
         answer: DecisionAnswerInput,
     },
     UndoDecision(PostedDecision),
+    AnswerDecisionArtifact {
+        board: String,
+        decision_id: String,
+        answer: DecisionAnswerInput,
+    },
+    UndoDecisionArtifact(PostedDecisionArtifact),
     AddComment {
         board: String,
         card_id: String,
@@ -180,21 +230,55 @@ pub fn option_letter(idx: usize) -> Option<char> {
     }
 }
 
-/// One flattened open decision question in standalone `--decisions` mode.
+/// Kind filter tab in standalone `--decisions` mode (`Tab` cycles All -> Decisions -> Questions).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DecisionKindFilter {
+    #[default]
+    All,
+    Decision,
+    Question,
+}
+
+impl DecisionKindFilter {
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::Decision,
+            Self::Decision => Self::Question,
+            Self::Question => Self::All,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::All => Self::Question,
+            Self::Decision => Self::All,
+            Self::Question => Self::Decision,
+        }
+    }
+
+    pub fn matches(self, kind: DecisionKind) -> bool {
+        match self {
+            Self::All => true,
+            Self::Decision => kind == DecisionKind::Decision,
+            Self::Question => kind == DecisionKind::Question,
+        }
+    }
+}
+
+/// One open decision/question artifact (`decisions/<dc_id>/`) in standalone `--decisions` mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecisionItem {
     pub board: String,
-    pub card_id: String,
-    pub card_title: String,
-    pub column: String,
-    pub slug: Option<String>,
-    pub index_on_card: usize,
-    pub total_on_card: usize,
-    pub question: String,
+    pub id: String,
+    pub title: String,
+    pub kind: DecisionKind,
+    pub author: String,
+    pub created_at: String,
+    pub ticket: Option<String>,
+    pub return_column: Option<String>,
+    pub message: String,
     pub options: Vec<DecisionOption>,
     pub recommended: Option<usize>,
-    pub fallback: bool,
-    pub unread: bool,
 }
 
 impl DecisionItem {
@@ -331,6 +415,8 @@ impl CustomAnswerEditor {
 /// for exact mouse hit-testing.
 #[derive(Debug, Clone, Default)]
 pub struct DecisionsHitMap {
+    /// Kind filter pills in header: `(rect, kind_filter)` for All / Decisions / Questions.
+    pub kind_pills: Vec<(Rect, DecisionKindFilter)>,
     /// Board filter pills in header: `(rect, board_slug)` where `None` means "All".
     pub board_pills: Vec<(Rect, Option<String>)>,
     /// Queue pane bounding rect (for mouse wheel scrolling).
@@ -361,6 +447,9 @@ pub struct DecisionsHitMap {
 #[derive(Debug, Clone)]
 pub struct DecisionsState {
     pub items: Vec<DecisionItem>,
+    pub kind_filter: DecisionKindFilter,
+    /// `(all, decisions, questions)` counts for the active `board_filter`.
+    pub kind_counts: (usize, usize, usize),
     pub board_counts: Vec<(String, usize)>,
     pub total_open_all_boards: usize,
     pub board_filter: Option<String>,
@@ -385,6 +474,8 @@ impl DecisionsState {
     pub fn new(initial_board: Option<String>) -> Self {
         Self {
             items: Vec::new(),
+            kind_filter: DecisionKindFilter::All,
+            kind_counts: (0, 0, 0),
             board_counts: Vec::new(),
             total_open_all_boards: 0,
             board_filter: initial_board,
@@ -503,9 +594,7 @@ impl DecisionsState {
         let prev_identity = self.selected_item().map(|item| {
             (
                 item.board.clone(),
-                item.card_id.clone(),
-                item.slug.clone(),
-                item.fallback,
+                item.id.clone(),
             )
         });
 
@@ -517,52 +606,31 @@ impl DecisionsState {
         let mut counts_by_board: BTreeMap<String, usize> = BTreeMap::new();
 
         for (slug, board) in &store.boards {
-            let mut board_open = 0usize;
-            for stored in board.cards.values() {
-                if stored.card.done || stored.archived {
-                    continue;
-                }
-                if !stored.open_decisions.is_empty() {
-                    let total = stored.open_decisions.len();
-                    for (idx, block) in stored.open_decisions.iter().enumerate() {
-                        board_open += 1;
-                        all_items.push(DecisionItem {
-                            board: slug.clone(),
-                            card_id: stored.card.id.clone(),
-                            card_title: stored.card.title.clone(),
-                            column: stored.card.column.clone(),
-                            slug: block.slug.clone(),
-                            index_on_card: idx + 1,
-                            total_on_card: total,
-                            question: block.question.clone(),
-                            options: block.options.clone(),
-                            recommended: block.recommended,
-                            fallback: false,
-                            unread: stored.unread,
-                        });
-                    }
-                } else if stored.has_open_decision {
-                    board_open += 1;
-                    let excerpt =
-                        crate::decisions_cmd::fallback_excerpt(&stored.card.description);
-                    all_items.push(DecisionItem {
-                        board: slug.clone(),
-                        card_id: stored.card.id.clone(),
-                        card_title: stored.card.title.clone(),
-                        column: stored.card.column.clone(),
-                        slug: None,
-                        index_on_card: 1,
-                        total_on_card: 1,
-                        question: excerpt,
-                        options: Vec::new(),
-                        recommended: None,
-                        fallback: true,
-                        unread: stored.unread,
-                    });
-                }
+            let mut board_open: Vec<_> = board.decisions.values().filter(|d| d.is_open()).collect();
+            board_open.sort_by(|a, b| {
+                a.meta
+                    .created_at
+                    .cmp(&b.meta.created_at)
+                    .then_with(|| a.meta.id.cmp(&b.meta.id))
+            });
+            let open_count = board_open.len();
+            for dec in board_open {
+                all_items.push(DecisionItem {
+                    board: slug.clone(),
+                    id: dec.meta.id.clone(),
+                    title: dec.meta.title.clone(),
+                    kind: dec.meta.kind,
+                    author: dec.meta.author.clone(),
+                    created_at: dec.meta.created_at.clone(),
+                    ticket: dec.meta.ticket.clone(),
+                    return_column: dec.meta.return_column.clone(),
+                    message: dec.message.clone(),
+                    options: dec.options.clone(),
+                    recommended: dec.recommended,
+                });
             }
-            if board_open > 0 || self.board_filter.as_deref() == Some(slug.as_str()) {
-                counts_by_board.insert(slug.clone(), board_open);
+            if open_count > 0 || self.board_filter.as_deref() == Some(slug.as_str()) {
+                counts_by_board.insert(slug.clone(), open_count);
             }
         }
 
@@ -574,7 +642,7 @@ impl DecisionsState {
         self.total_open_all_boards = all_items.len();
         self.board_counts = counts_by_board.into_iter().collect();
 
-        self.items = match self.board_filter.as_deref() {
+        let board_items: Vec<DecisionItem> = match self.board_filter.as_deref() {
             Some(wanted) => all_items
                 .into_iter()
                 .filter(|item| item.board == wanted)
@@ -582,13 +650,27 @@ impl DecisionsState {
             None => all_items,
         };
 
-        if let Some((prev_board, prev_card, prev_slug, prev_fb)) = prev_identity {
-            if let Some(idx) = self.items.iter().position(|item| {
-                item.board == prev_board
-                    && item.card_id == prev_card
-                    && item.slug == prev_slug
-                    && item.fallback == prev_fb
-            }) {
+        let dec_count = board_items
+            .iter()
+            .filter(|i| i.kind == DecisionKind::Decision)
+            .count();
+        let q_count = board_items
+            .iter()
+            .filter(|i| i.kind == DecisionKind::Question)
+            .count();
+        self.kind_counts = (board_items.len(), dec_count, q_count);
+
+        self.items = board_items
+            .into_iter()
+            .filter(|item| self.kind_filter.matches(item.kind))
+            .collect();
+
+        if let Some((prev_board, prev_id)) = prev_identity {
+            if let Some(idx) = self
+                .items
+                .iter()
+                .position(|item| item.board == prev_board && item.id == prev_id)
+            {
                 self.selected_index = idx;
                 let max_opt = self.items[idx].options.len();
                 if self.highlighted_option > max_opt {
@@ -735,10 +817,28 @@ impl App {
         self.current_view(store).map(|v| v.kind) == Some(ViewKind::Decisions)
     }
 
-    /// Record a newly posted decision answer for the 10-second `u` undo toast.
+    /// Record a newly posted card-comment decision answer for the 10-second `u` undo toast.
     pub fn record_posted_decision(&mut self, posted: PostedDecision, now: Instant) {
         self.undo_state = Some(UndoDecisionToast {
-            posted,
+            posted: PostedUndo::Card(posted),
+            expires_at: now + Duration::from_secs(UNDO_TOAST_SECS),
+        });
+        if let Some(ref mut dec) = self.decisions_mode {
+            dec.answered_session += 1;
+            dec.custom_editor = None;
+        }
+        self.status_message = None;
+        self.pending_confirm = None;
+    }
+
+    /// Record a newly posted `decisions/<dc_id>/` artifact answer for the 10-second `u` undo toast.
+    pub fn record_posted_decision_artifact(
+        &mut self,
+        posted: PostedDecisionArtifact,
+        now: Instant,
+    ) {
+        self.undo_state = Some(UndoDecisionToast {
+            posted: PostedUndo::Artifact(posted),
             expires_at: now + Duration::from_secs(UNDO_TOAST_SECS),
         });
         if let Some(ref mut dec) = self.decisions_mode {
@@ -790,7 +890,16 @@ impl App {
         // Standalone `--decisions` mode uses its own flattened per-question queue.
         if let Some(ref mut dec) = self.decisions_mode {
             if let Some(ref confirm) = self.pending_confirm {
-                if store.get_card(&confirm.board, &confirm.card_id).is_none() {
+                let missing = if let Some(ref dec_id) = confirm.decision_id {
+                    store
+                        .boards
+                        .get(&confirm.board)
+                        .and_then(|b| b.decisions.get(dec_id))
+                        .is_none()
+                } else {
+                    store.get_card(&confirm.board, &confirm.card_id).is_none()
+                };
+                if missing {
                     self.pending_confirm = None;
                 }
             }
@@ -1542,8 +1651,15 @@ impl App {
 
     fn handle_decision_confirm_key(&mut self, key: KeyEvent) -> AppEffect {
         match key.code {
-            KeyCode::Char('y') | KeyCode::Char('Y') => {
+            KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
                 if let Some(confirm) = self.pending_confirm.take() {
+                    if let Some(decision_id) = confirm.decision_id {
+                        return AppEffect::AnswerDecisionArtifact {
+                            board: confirm.board,
+                            decision_id,
+                            answer: confirm.answer,
+                        };
+                    }
                     return AppEffect::AnswerDecision {
                         board: confirm.board,
                         card_id: confirm.card_id,
@@ -1574,23 +1690,6 @@ impl App {
         self.submit_decision_answer_with_confirm(board, card_id, slug, answer, confirm_decision)
     }
 
-    fn submit_decision_answer(
-        &mut self,
-        store: &BoardStore,
-        board: String,
-        card_id: String,
-        slug: Option<String>,
-        answer: DecisionAnswerInput,
-    ) -> AppEffect {
-        self.submit_decision_answer_with_confirm(
-            board,
-            card_id,
-            slug,
-            answer,
-            store.tui_config.confirm_decision,
-        )
-    }
-
     fn submit_decision_answer_with_confirm(
         &mut self,
         board: String,
@@ -1604,6 +1703,7 @@ impl App {
                 board,
                 card_id,
                 slug,
+                decision_id: None,
                 answer,
             });
             self.status_message = None;
@@ -1613,6 +1713,32 @@ impl App {
                 board,
                 card_id,
                 slug,
+                answer,
+            }
+        }
+    }
+
+    fn submit_decision_artifact_answer(
+        &mut self,
+        store: &BoardStore,
+        board: String,
+        decision_id: String,
+        answer: DecisionAnswerInput,
+    ) -> AppEffect {
+        if store.tui_config.confirm_decision {
+            self.pending_confirm = Some(PendingDecisionConfirm {
+                board,
+                card_id: String::new(),
+                slug: None,
+                decision_id: Some(decision_id),
+                answer,
+            });
+            self.status_message = None;
+            AppEffect::None
+        } else {
+            AppEffect::AnswerDecisionArtifact {
+                board,
+                decision_id,
                 answer,
             }
         }
@@ -1723,7 +1849,7 @@ impl App {
                 if let Some(ref undo) = self.undo_state {
                     if now <= undo.expires_at {
                         let undo = self.undo_state.take().unwrap();
-                        return AppEffect::UndoDecision(undo.posted);
+                        return undo.posted.into_effect();
                     } else {
                         self.undo_state = None;
                         self.status_message = Some("Undo window expired".to_string());
@@ -2022,10 +2148,29 @@ impl App {
                 if let Some(undo) = self.undo_state.take() {
                     if now <= undo.expires_at {
                         self.status_message = None;
-                        return AppEffect::UndoDecision(undo.posted);
+                        return undo.posted.into_effect();
                     }
                 }
                 self.status_message = Some("Nothing to undo".to_string());
+                return AppEffect::None;
+            }
+            // Cycle kind filter tabs: All -> Decisions -> Questions.
+            KeyCode::Tab => {
+                if let Some(ref mut dec) = self.decisions_mode {
+                    dec.kind_filter = dec.kind_filter.next();
+                    dec.selected_index = 0;
+                    dec.rebuild(store);
+                }
+                self.status_message = None;
+                return AppEffect::None;
+            }
+            KeyCode::BackTab => {
+                if let Some(ref mut dec) = self.decisions_mode {
+                    dec.kind_filter = dec.kind_filter.prev();
+                    dec.selected_index = 0;
+                    dec.rebuild(store);
+                }
+                self.status_message = None;
                 return AppEffect::None;
             }
             _ => {}
@@ -2043,8 +2188,8 @@ impl App {
         let opt_count = selected.options.len();
 
         match key.code {
-            // Switch questions.
-            KeyCode::Left | KeyCode::Char('[') => {
+            // Switch items in queue (←/→, h/l, [/]).
+            KeyCode::Left | KeyCode::Char('h') | KeyCode::Char('[') => {
                 if let Some(ref mut dec) = self.decisions_mode {
                     if dec.selected_index > 0 {
                         dec.select_question(dec.selected_index - 1);
@@ -2052,32 +2197,10 @@ impl App {
                 }
                 self.status_message = None;
             }
-            KeyCode::Right | KeyCode::Char(']') => {
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(']') => {
                 if let Some(ref mut dec) = self.decisions_mode {
                     if dec.selected_index + 1 < dec.items.len() {
                         dec.select_question(dec.selected_index + 1);
-                    }
-                }
-                self.status_message = None;
-            }
-            KeyCode::Tab => {
-                if let Some(ref mut dec) = self.decisions_mode {
-                    if !dec.items.is_empty() {
-                        let next = (dec.selected_index + 1) % dec.items.len();
-                        dec.select_question(next);
-                    }
-                }
-                self.status_message = None;
-            }
-            KeyCode::BackTab => {
-                if let Some(ref mut dec) = self.decisions_mode {
-                    if !dec.items.is_empty() {
-                        let prev = if dec.selected_index == 0 {
-                            dec.items.len() - 1
-                        } else {
-                            dec.selected_index - 1
-                        };
-                        dec.select_question(prev);
                     }
                 }
                 self.status_message = None;
@@ -2131,8 +2254,8 @@ impl App {
                     dec.scroll_detail_by(step);
                 }
             }
-            // Toggle collapsible queue list in narrow/split panes.
-            KeyCode::Char('l') | KeyCode::Char('L') => {
+            // Toggle collapsible queue drawer in narrow/split panes (rebound from `l` to `o`/`w`).
+            KeyCode::Char('o') | KeyCode::Char('O') | KeyCode::Char('w') | KeyCode::Char('W') => {
                 if let Some(ref mut dec) = self.decisions_mode {
                     dec.queue_expanded = !dec.queue_expanded;
                 }
@@ -2147,11 +2270,10 @@ impl App {
                     .unwrap_or(0);
                 if highlighted < opt_count {
                     let opt = &selected.options[highlighted];
-                    return self.submit_decision_answer(
+                    return self.submit_decision_artifact_answer(
                         store,
                         selected.board,
-                        selected.card_id,
-                        selected.slug,
+                        selected.id,
                         DecisionAnswerInput::Option {
                             number: opt.number,
                             label: opt.text.clone(),
@@ -2167,7 +2289,7 @@ impl App {
                 }
             }
             // Open inline custom editor directly.
-            KeyCode::Char('s') | KeyCode::Char('S') | KeyCode::Char('o') | KeyCode::Char('O') => {
+            KeyCode::Char('s') | KeyCode::Char('S') => {
                 if let Some(ref mut dec) = self.decisions_mode {
                     dec.highlighted_option = opt_count;
                     dec.custom_editor = Some(CustomAnswerEditor::new());
@@ -2179,11 +2301,10 @@ impl App {
             KeyCode::Char('y') | KeyCode::Char('Y') => {
                 if let Some(rec_num) = selected.recommended {
                     if let Some(opt) = selected.options.iter().find(|o| o.number == rec_num) {
-                        return self.submit_decision_answer(
+                        return self.submit_decision_artifact_answer(
                             store,
                             selected.board,
-                            selected.card_id,
-                            selected.slug,
+                            selected.id,
                             DecisionAnswerInput::Option {
                                 number: opt.number,
                                 label: opt.text.clone(),
@@ -2191,15 +2312,19 @@ impl App {
                         );
                     }
                 }
-                self.status_message = Some("No recommended option on this decision".to_string());
+                self.status_message = Some("No recommended option on this item".to_string());
             }
-            // Toggle full card-context overlay.
+            // Peek linked ticket context overlay.
             KeyCode::Char('v') | KeyCode::Char('V') | KeyCode::Char(' ') => {
-                if let Some(ref mut dec) = self.decisions_mode {
-                    dec.context_open = true;
-                    dec.context_scroll = 0;
+                if selected.ticket.is_some() {
+                    if let Some(ref mut dec) = self.decisions_mode {
+                        dec.context_open = true;
+                        dec.context_scroll = 0;
+                    }
+                    self.status_message = None;
+                } else {
+                    self.status_message = Some("No linked ticket on this item".to_string());
                 }
-                self.status_message = None;
             }
             // Direct option selection: 1-9 aliases.
             KeyCode::Char(c @ '1'..='9') => {
@@ -2210,21 +2335,20 @@ impl App {
                     .find(|o| o.number == num)
                     .or_else(|| selected.options.get(num - 1))
                 {
-                    return self.submit_decision_answer(
+                    return self.submit_decision_artifact_answer(
                         store,
                         selected.board,
-                        selected.card_id,
-                        selected.slug,
+                        selected.id,
                         DecisionAnswerInput::Option {
                             number: opt.number,
                             label: opt.text.clone(),
                         },
                     );
                 } else {
-                    self.status_message = Some(format!("No option #{num} on this decision"));
+                    self.status_message = Some(format!("No option #{num} on this item"));
                 }
             }
-            // Direct option selection: a-i (case-insensitive, non-colliding with j/k/o/q/r/s/u/v/y).
+            // Direct option selection: a-i (case-insensitive; `h` is handled above for queue nav).
             KeyCode::Char(c)
                 if !key
                     .modifiers
@@ -2233,11 +2357,10 @@ impl App {
             {
                 let idx = (c.to_ascii_lowercase() as u8 - b'a') as usize;
                 if let Some(opt) = selected.options.get(idx) {
-                    return self.submit_decision_answer(
+                    return self.submit_decision_artifact_answer(
                         store,
                         selected.board,
-                        selected.card_id,
-                        selected.slug,
+                        selected.id,
                         DecisionAnswerInput::Option {
                             number: opt.number,
                             label: opt.text.clone(),
@@ -2245,7 +2368,7 @@ impl App {
                     );
                 } else {
                     let letter = (b'A' + idx as u8) as char;
-                    self.status_message = Some(format!("No option [{letter}] on this decision"));
+                    self.status_message = Some(format!("No option [{letter}] on this item"));
                 }
             }
             _ => {}
@@ -2269,7 +2392,7 @@ impl App {
                 AppEffect::None
             }
             KeyCode::Enter => {
-                let (board, card_id, slug, text) = {
+                let (board, decision_id, text) = {
                     let Some(dec) = self.decisions_mode.as_ref() else {
                         return AppEffect::None;
                     };
@@ -2281,12 +2404,7 @@ impl App {
                         .as_ref()
                         .map(|e| e.buffer.trim().to_string())
                         .unwrap_or_default();
-                    (
-                        item.board.clone(),
-                        item.card_id.clone(),
-                        item.slug.clone(),
-                        buf,
-                    )
+                    (item.board.clone(), item.id.clone(), buf)
                 };
                 if text.is_empty() {
                     self.status_message =
@@ -2296,11 +2414,10 @@ impl App {
                 if let Some(ref mut dec) = self.decisions_mode {
                     dec.custom_editor = None;
                 }
-                self.submit_decision_answer(
+                self.submit_decision_artifact_answer(
                     store,
                     board,
-                    card_id,
-                    slug,
+                    decision_id,
                     DecisionAnswerInput::FreeText(text),
                 )
             }
@@ -2510,10 +2627,25 @@ impl App {
                     if let Some(undo) = self.undo_state.take() {
                         if now <= undo.expires_at {
                             self.status_message = None;
-                            return AppEffect::UndoDecision(undo.posted);
+                            return undo.posted.into_effect();
                         }
                     }
                     return AppEffect::None;
+                }
+
+                // Click kind filter pills (All / Decisions / Questions).
+                for (pill_rect, pill_kind) in &hit_map.kind_pills {
+                    if rect_contains(*pill_rect) {
+                        if let Some(ref mut dec) = self.decisions_mode {
+                            if dec.kind_filter != *pill_kind {
+                                dec.kind_filter = *pill_kind;
+                                dec.selected_index = 0;
+                                dec.rebuild(store);
+                            }
+                        }
+                        self.status_message = None;
+                        return AppEffect::None;
+                    }
                 }
 
                 // Click board filter pills (disabled in single-board lock mode).
@@ -2533,10 +2665,10 @@ impl App {
                     }
                 }
 
-                // Click `[v] Card context` button.
+                // Click `[v] Ticket` button.
                 if hit_map.context_toggle.is_some_and(rect_contains) {
                     if let Some(ref mut dec) = self.decisions_mode {
-                        if dec.selected_item().is_some() {
+                        if dec.selected_item().and_then(|i| i.ticket.as_ref()).is_some() {
                             dec.context_open = true;
                             dec.context_scroll = 0;
                         }
@@ -2586,11 +2718,10 @@ impl App {
                                 dec.custom_editor = None;
                             }
                             let opt = &selected.options[*opt_idx];
-                            return self.submit_decision_answer(
+                            return self.submit_decision_artifact_answer(
                                 store,
                                 selected.board,
-                                selected.card_id,
-                                selected.slug,
+                                selected.id,
                                 DecisionAnswerInput::Option {
                                     number: opt.number,
                                     label: opt.text.clone(),
